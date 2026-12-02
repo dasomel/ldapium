@@ -79,7 +79,7 @@ def analyze(before,after):
     touched=[t for t in TOKENS if t in changed]
     reset=any(x in changed for x in ("slap_entry2mods","slap_mods_free","diff_done"))
     flag="SLAP_ATTR_IXADD" in changed
-    if reset and flag and len(touched)>=2:
+    if reset and flag and "SLAP_ATTR_IXADD" in touched:
         status="POTENTIAL_FIX_REVIEW_REQUIRED"
         summary="retry_diff changed with modlist/attribute-flag handling signals; human review and regression proof required"
     elif touched: status="RELEVANT_CHANGE_REVIEW_REQUIRED"; summary="tracked retry_diff symbols changed; inspect diff manually"
