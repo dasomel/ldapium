@@ -7,6 +7,10 @@ on:
         description: OpenLDAP release version under review (e.g. 2.6.17)
         required: true
         type: string
+      openldap_sha256:
+        description: SHA-256 of the official OpenLDAP source tarball
+        required: true
+        type: string
       candidate_commit:
         description: Reviewed upstream commit SHA (40 hex characters)
         required: true
@@ -37,10 +41,12 @@ jobs:
         env:
           VERSION: ${{ inputs.openldap_version }}
           COMMIT: ${{ inputs.candidate_commit }}
+          SHA256: ${{ inputs.openldap_sha256 }}
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^2\.6\.[0-9]+$ ]] || { echo "::error::only stable OpenLDAP 2.6.x versions are accepted"; exit 1; }
           [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::candidate_commit must be a full 40-character SHA"; exit 1; }
+          [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::openldap_sha256 must be a 64-character SHA-256"; exit 1; }
           echo "Reviewed upstream candidate: https://git.openldap.org/openldap/openldap/-/commit/$COMMIT"
           echo "OpenLDAP release: $VERSION"
 
