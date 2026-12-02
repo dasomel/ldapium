@@ -49,14 +49,33 @@ jobs:
           [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::openldap_sha256 must be a 64-character SHA-256"; exit 1; }
           echo "Reviewed upstream candidate: https://git.openldap.org/openldap/openldap/-/commit/$COMMIT"
           echo "OpenLDAP release: $VERSION"
+          tag="OPENLDAP_REL_ENG_2_6_${VERSION##*.}"
+          tmp="$(mktemp -d)"
+          git -C "$tmp" init -q
+          git -C "$tmp" remote add origin https://git.openldap.org/openldap/openldap.git
+          git -C "$tmp" fetch --quiet --depth=100 origin "refs/tags/$tag:refs/tags/$tag"
+          git -C "$tmp" fetch --quiet --depth=1 origin "$COMMIT"
+          git -C "$tmp" merge-base --is-ancestor "$COMMIT" "refs/tags/$tag" || {
+            echo "::error::candidate commit is not contained in the selected stable release"; exit 1;
+          }
+          released="$(git -C "$tmp" log -1 --format=%ct "refs/tags/$tag")"
+          now="$(date +%s)"
+          age=$((now - released))
+          (( age >= 604800 )) || {
+            echo "::error::release cooling window has not elapsed (need 7 days after stable tag)"; exit 1;
+          }
+          echo "PASS: candidate is in $tag and release cooling window has elapsed"
+          rm -rf "$tmp"
 
       - name: Build stock OpenLDAP image without LDAPium retry_diff patch
         env:
           VERSION: ${{ inputs.openldap_version }}
+          SHA256: ${{ inputs.openldap_sha256 }}
         run: |
           set -euo pipefail
           docker build --pull \
             --build-arg OPENLDAP_VERSION="$VERSION" \
+            --build-arg OPENLDAP_SHA256="$SHA256" \
             --build-arg APPLY_RETRY_DIFF_PATCH=false \
             -t ldapium:stock image
           test "$(docker image inspect ldapium:stock --format '{{ index .Config.Labels "io.ldapium.openldap.patches" }}')" = "false (ITS#10664 retry_diff); $VERSION + ldapium patches"
