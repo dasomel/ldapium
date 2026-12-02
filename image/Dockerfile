@@ -60,8 +60,8 @@ WORKDIR /usr/src/openldap-${OPENLDAP_VERSION}
 # a partial modlist, so two providers writing the same entry within milliseconds
 # could leave the earlier-CSN node with a deleted attribute or a missing
 # entryCSN/modifyTimestamp. --fuzz=0 makes a version bump fail the build loudly
-# instead of applying to shifted code: rebase the patch, or drop it once
-# upstream fixes this (OpenLDAP ITS number pending).
+# instead of applying to shifted code: rebase the patch. The default applies it;
+# use APPLY_RETRY_DIFF_PATCH=false only for reviewed stock-release validation.
 COPY patches/openldap-2.6.16-its-retry-diff.patch /tmp/its-retry-diff.patch
 RUN if [ "${APPLY_RETRY_DIFF_PATCH}" = "true" ]; then patch -p1 --fuzz=0 < /tmp/its-retry-diff.patch; else echo "Building stock OpenLDAP without LDAPium ITS#10664 patch"; fi
 RUN ./configure \
