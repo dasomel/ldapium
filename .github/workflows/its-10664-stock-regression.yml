@@ -1,0 +1,94 @@
+name: OpenLDAP ITS#10664 stock-image regression
+
+on:
+  workflow_dispatch:
+    inputs:
+      openldap_version:
+        description: OpenLDAP release version under review (e.g. 2.6.17)
+        required: true
+        type: string
+      candidate_commit:
+        description: Reviewed upstream commit SHA (40 hex characters)
+        required: true
+        type: string
+      human_reviewed:
+        description: Confirm the candidate diff was manually reviewed before running stock tests
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: its-10664-stock-regression
+  cancel-in-progress: false
+
+jobs:
+  stock-race:
+    if: inputs.human_reviewed == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate review inputs
+        env:
+          VERSION: ${{ inputs.openldap_version }}
+          COMMIT: ${{ inputs.candidate_commit }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^2\.6\.[0-9]+$ ]] || { echo "::error::only stable OpenLDAP 2.6.x versions are accepted"; exit 1; }
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::candidate_commit must be a full 40-character SHA"; exit 1; }
+          echo "Reviewed upstream candidate: https://git.openldap.org/openldap/openldap/-/commit/$COMMIT"
+          echo "OpenLDAP release: $VERSION"
+
+      - name: Build stock OpenLDAP image without LDAPium retry_diff patch
+        env:
+          VERSION: ${{ inputs.openldap_version }}
+        run: |
+          set -euo pipefail
+          docker build --pull \
+            --build-arg OPENLDAP_VERSION="$VERSION" \
+            --build-arg APPLY_RETRY_DIFF_PATCH=false \
+            -t ldapium:stock image
+          test "$(docker image inspect ldapium:stock --format '{{ index .Config.Labels "io.ldapium.openldap.patches" }}')" = "false (ITS#10664 retry_diff); $VERSION + ldapium patches"
+
+      - name: Race regression — plain attribute modifications
+        env:
+          LDAPIUM_IMAGE: ldapium:stock
+          RACE_MODE: plain
+          RACE_ROUNDS: '200'
+        run: python3 scripts/test/test-replication-write-race-live.py
+
+      - name: Race regression — password modifications
+        env:
+          LDAPIUM_IMAGE: ldapium:stock
+          RACE_MODE: pw
+          RACE_ROUNDS: '200'
+        run: python3 scripts/test/test-replication-write-race-live.py
+
+      - name: Publish validation summary
+        if: always()
+        env:
+          VERSION: ${{ inputs.openldap_version }}
+          COMMIT: ${{ inputs.candidate_commit }}
+        run: |
+          {
+            echo "## ITS#10664 stock-image validation"
+            echo
+            echo "- OpenLDAP: $VERSION"
+            echo "- Reviewed upstream commit: $COMMIT"
+            echo "- Image: ldapium:stock (APPLY_RETRY_DIFF_PATCH=false)"
+            echo "- Required: plain and password race tests both pass with zero persistent divergence."
+            echo "- This workflow does not remove the carried patch or close #471."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  review-required:
+    if: inputs.human_reviewed != true
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          echo "::error::human_reviewed must be explicitly checked after reviewing the upstream diff."
+          exit 1
