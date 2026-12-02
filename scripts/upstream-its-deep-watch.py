@@ -40,13 +40,13 @@ def extract_function(source,label="retry_diff:"):
     pos=source.find(label)
     if pos<0: raise ValueError(f"{label!r} not found")
     candidates=[]
-    for m in re.finditer(r"\\{",source[:pos]):
+    for m in re.finditer(r"\{,source[:pos]):
         start=m.start()
         prefix=source[max(0,start-1000):start]
         tail=re.split(r"[;}]",prefix)[-1].strip()
         # A function declarator has a return type and identifier before '(';
         # control-flow blocks (if/for/while/switch) do not satisfy this shape.
-        if re.search(r"(?:^|\\s)(?:[A-Za-z_]\\w*\\s+)+[*\\s]*[A-Za-z_]\\w*\\s*\\([^;{}]*\\)\\s*$",tail):
+        if re.search(r"(?:^|\s)(?:[A-Za-z_]\w*\s+)+[*\s]*[A-Za-z_]\w*\s*\([^;{}]*\)\s*$",tail):
             candidates.append(start)
     for start in candidates:
         depth=0; i=start; state="code"
@@ -64,9 +64,9 @@ def extract_function(source,label="retry_diff:"):
                         if i>=pos: return source[max(0,start-500):i+1]
                         break
             elif state=="comment" and c=="*" and n=="/": state="code"; i+=2; continue
-            elif state=="line" and c=="\\n": state="code"
+            elif state=="line" and c=="\n": state="code"
             elif state in ("string","char"):
-                if c=="\\\\": i+=2; continue
+                if c=="\\": i+=2; continue
                 if (state=="string" and c=='"') or (state=="char" and c=="'"): state="code"
             i+=1
     raise ValueError("could not identify enclosing C function for retry_diff label")
