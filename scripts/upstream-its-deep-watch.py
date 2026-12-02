@@ -125,12 +125,12 @@ def diff_report(work,label,key,old_sha,new_sha,current):
             f"- Current: https://git.openldap.org/openldap/openldap/-/commit/{new_sha}",
             f"- Tracked symbols: {', '.join(TOKENS)}"]
     if diff:
-        excerpt="\\n".join(diff)[:18000]; tick=chr(96)
+        excerpt="\n".join(diff)[:18000]; tick=chr(96)
         fence=tick*max(3,max((len(m.group(0))+1 for m in re.finditer(r"`+",excerpt)),default=3))
-        report.append(f"{fence}diff\\n{excerpt}\\n{fence}")
+        report.append(f"{fence}diff\n{excerpt}\n{fence}")
     if classification=="POTENTIAL_FIX_REVIEW_REQUIRED":
         report.append("**MANUAL REVIEW REQUIRED.** Heuristic candidate only, not a confirmed fix. Do not remove the carried patch before human review and stock-image regression.")
-    return "\\n\\n".join(report)
+    return "\n\n".join(report)
 
 def self_test():
     before="static int syncrepl_apply(void) {\nretry_diff:\n if ( retry ) { syncrepl_diff_entry(); }\n return 0;\n}\n"
@@ -156,7 +156,7 @@ def main():
                "assignee":re.sub(r"[^A-Za-z0-9_.+-]","_",its["assignee"]),
                "updated":re.sub(r"[^A-Za-z0-9_.+-]","_",its["updated"]),"comments":its["comments"]}
         if not previous:
-            post(f"OpenLDAP ITS#{ITS_ID} deep watcher initialized.\n\n- ITS: {its}\n- master: {master}\n- latest 2.6 release: {release}\n\nNo historical diff was available; future runs compare from this baseline. Automated analysis is heuristic and never authorizes patch removal.",state)
+            post(f"OpenLDAP ITS#{ITS_ID} deep watcher initialized.\n\n- ITS: {its}\n- master: {master}\n- 2.6 branch: {rel26}\n- latest 2.6 release: {release}\n\nNo historical diff was available; future runs compare from this baseline. Automated analysis is heuristic and never authorizes patch removal.",state)
             return 0
         changes=[]
         for label,key,new_sha,current_source in (("master","master",master,current),("2.6 branch","rel26",rel26,rel26_current)):
