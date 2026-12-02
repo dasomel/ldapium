@@ -22,8 +22,12 @@ def fetch_its():
     bug=root.find(".//bug")
     if bug is None or bug.get("error"): raise RuntimeError("Bugzilla returned no ITS record")
     def f(k): return (bug.findtext(k) or "").strip()
+    assignee_node=bug.find("assigned_to")
+    assignee=((assignee_node.get("name") or assignee_node.text or "unknown").strip()
+              if assignee_node is not None else "unknown")
+    if "@" in assignee: assignee="unknown"
     return {"status":f("bug_status") or "unknown","resolution":f("resolution") or "UNRESOLVED",
-            "milestone":f("target_milestone") or "unknown","assignee":f("assigned_to") or "unknown",
+            "milestone":f("target_milestone") or "unknown","assignee":assignee,
             "updated":f("delta_ts") or "unknown","comments":str(len(bug.findall("long_desc")))}
 
 def last_state():
