@@ -5,10 +5,12 @@
 
 ARG OPENLDAP_VERSION=2.6.16
 ARG OPENLDAP_SHA256=8d8452bc3f56aa7a392c62dd377733f83d1314eed6c52fe44028439a3bb4df18
+ARG APPLY_RETRY_DIFF_PATCH=true
 
 FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS builder
 ARG OPENLDAP_VERSION
 ARG OPENLDAP_SHA256
+ARG APPLY_RETRY_DIFF_PATCH
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update \
@@ -58,10 +60,10 @@ WORKDIR /usr/src/openldap-${OPENLDAP_VERSION}
 # a partial modlist, so two providers writing the same entry within milliseconds
 # could leave the earlier-CSN node with a deleted attribute or a missing
 # entryCSN/modifyTimestamp. --fuzz=0 makes a version bump fail the build loudly
-# instead of applying to shifted code: rebase the patch, or drop it once
-# upstream fixes this (OpenLDAP ITS number pending).
+# instead of applying to shifted code: rebase the patch. The default applies it;
+# use APPLY_RETRY_DIFF_PATCH=false only for reviewed stock-release validation.
 COPY patches/openldap-2.6.16-its-retry-diff.patch /tmp/its-retry-diff.patch
-RUN patch -p1 --fuzz=0 < /tmp/its-retry-diff.patch
+RUN if [ "${APPLY_RETRY_DIFF_PATCH}" = "true" ]; then patch -p1 --fuzz=0 < /tmp/its-retry-diff.patch; else echo "Building stock OpenLDAP without LDAPium ITS#10664 patch"; fi
 RUN ./configure \
         --prefix=/usr \
         --sysconfdir=/etc \
@@ -148,6 +150,7 @@ RUN set -eux; \
 
 FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS runtime
 ARG OPENLDAP_VERSION
+ARG APPLY_RETRY_DIFF_PATCH
 
 # docker/metadata-action's labels (applied at build time in build-multiarch.yml)
 # document this project's own image: its version, revision, source repo. They
@@ -155,7 +158,7 @@ ARG OPENLDAP_VERSION
 # version actually compiled in this image, and where its source came from —
 # so `docker inspect` answers "what OpenLDAP is this" without needing this
 # Dockerfile.
-LABEL io.ldapium.openldap.version="${OPENLDAP_VERSION}"       io.ldapium.openldap.source="https://www.openldap.org/software/download/OpenLDAP/openldap-release/openldap-${OPENLDAP_VERSION}.tgz"       io.ldapium.openldap.license="OLDAP-2.8"       io.ldapium.openldap.patches="its-retry-diff (ITS#10664, #432); ${OPENLDAP_VERSION} + ldapium patches"
+LABEL io.ldapium.openldap.version="${OPENLDAP_VERSION}"       io.ldapium.openldap.source="https://www.openldap.org/software/download/OpenLDAP/openldap-release/openldap-${OPENLDAP_VERSION}.tgz"       io.ldapium.openldap.license="OLDAP-2.8"       io.ldapium.openldap.patches="${APPLY_RETRY_DIFF_PATCH} (ITS#10664 retry_diff); ${OPENLDAP_VERSION} + ldapium patches"
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \

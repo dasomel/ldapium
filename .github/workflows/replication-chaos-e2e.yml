@@ -22,7 +22,13 @@ on:
       - "**.md"
       - "docs/**"
       - "research/**"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      apply_retry_diff_patch:
+        description: Build with the carried ITS#10664 patch (set false only for reviewed stock-release validation)
+        required: true
+        type: boolean
+        default: true
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
@@ -50,7 +56,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Build image
-        run: docker build -t ldapium:chaos image
+        run: docker build --build-arg APPLY_RETRY_DIFF_PATCH=${{ github.event_name == 'workflow_dispatch' && github.event.inputs.apply_retry_diff_patch == 'false' && 'false' || 'true' }} -t ldapium:chaos image
 
       - name: Create cluster
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
@@ -656,7 +662,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Build image
-        run: docker build -t ldapium:chaos image
+        run: docker build --build-arg APPLY_RETRY_DIFF_PATCH=${{ github.event_name == 'workflow_dispatch' && github.event.inputs.apply_retry_diff_patch == 'false' && 'false' || 'true' }} -t ldapium:chaos image
 
       - name: Dedicated identity chaos (kill, partition, data-volume loss)
         run: RIDU_ONLY=chaos ./scripts/test/test-replication-identity.sh ldapium:chaos

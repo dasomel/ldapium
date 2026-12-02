@@ -570,6 +570,8 @@ jobs:
       # Fixture-based unit test for entry data drift detection (#121).
       - run: ./scripts/test/test-detect-entry-drift.sh
       - run: ./scripts/test/test-upstream-its-watch.sh
+      - run: python3 -m py_compile scripts/upstream-its-deep-watch.py
+      - run: python3 scripts/upstream-its-deep-watch.py --self-test
 
       # stdlib unittest for the pure bench-generate-lifecycle-ops.py helper
       # (determinism, mix-ratio apportionment, mover/leaver disjoint ranges,
