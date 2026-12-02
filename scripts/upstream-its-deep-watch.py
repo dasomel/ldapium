@@ -40,7 +40,7 @@ def extract_function(source,label="retry_diff:"):
     pos=source.find(label)
     if pos<0: raise ValueError(f"{label!r} not found")
     candidates=[]
-    for m in re.finditer(r"\{,source[:pos]):
+    for m in re.finditer(r"\{",source[:pos]):
         start=m.start()
         prefix=source[max(0,start-1000):start]
         tail=re.split(r"[;}]",prefix)[-1].strip()
