@@ -57,7 +57,7 @@ jobs:
           git -C "$tmp" merge-base --is-ancestor "$COMMIT" "refs/tags/$tag" || {
             echo "::error::candidate commit is not contained in the selected stable release"; exit 1;
           }
-          released="$(git -C "$tmp" for-each-ref --format=%(creatordate:unix) "refs/tags/$tag")"
+          released="$(git -C "$tmp" for-each-ref "--format=%(creatordate:unix)" "refs/tags/$tag")"
           now="$(date +%s)"
           age=$((now - released))
           (( age >= 604800 )) || {
