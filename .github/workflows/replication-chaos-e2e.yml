@@ -56,7 +56,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Build image
-        run: docker build --build-arg APPLY_RETRY_DIFF_PATCH=${{ inputs.apply_retry_diff_patch == false && 'false' || 'true' }} -t ldapium:chaos image
+        run: docker build --build-arg APPLY_RETRY_DIFF_PATCH=${{ github.event_name == 'workflow_dispatch' && github.event.inputs.apply_retry_diff_patch == 'false' && 'false' || 'true' }} -t ldapium:chaos image
 
       - name: Create cluster
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
