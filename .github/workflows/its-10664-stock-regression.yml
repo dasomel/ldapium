@@ -53,12 +53,11 @@ jobs:
           tmp="$(mktemp -d)"
           git -C "$tmp" init -q
           git -C "$tmp" remote add origin https://git.openldap.org/openldap/openldap.git
-          git -C "$tmp" fetch --quiet --depth=100 origin "refs/tags/$tag:refs/tags/$tag"
-          git -C "$tmp" fetch --quiet --depth=1 origin "$COMMIT"
+          git -C "$tmp" fetch --quiet origin "refs/tags/$tag:refs/tags/$tag"
           git -C "$tmp" merge-base --is-ancestor "$COMMIT" "refs/tags/$tag" || {
             echo "::error::candidate commit is not contained in the selected stable release"; exit 1;
           }
-          released="$(git -C "$tmp" log -1 --format=%ct "refs/tags/$tag")"
+          released="$(git -C "$tmp" for-each-ref --format=%(creatordate:unix) "refs/tags/$tag")"
           now="$(date +%s)"
           age=$((now - released))
           (( age >= 604800 )) || {
