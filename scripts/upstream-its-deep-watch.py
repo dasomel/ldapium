@@ -27,7 +27,7 @@ def fetch_its():
             "updated":f("delta_ts") or "unknown","comments":str(len(bug.findall("long_desc")))}
 
 def last_state():
-    raw=run(["gh","api","--paginate",f"repos/{REPO}/issues/{ISSUE}/comments","--jq",".[].body"])
+    raw=run(["gh","api","--paginate",f"repos/{REPO}/issues/{ISSUE}/comments","--jq",'.[] | select(.user.login == "github-actions[bot]") | .body'])
     for body in reversed(raw.splitlines()):
         m=MARKER.search(body)
         if m:
@@ -36,11 +36,19 @@ def last_state():
     return {}
 
 def extract_function(source,label="retry_diff:"):
+    """Return the enclosing C function, not the nested retry label block."""
     pos=source.find(label)
     if pos<0: raise ValueError(f"{label!r} not found")
-    # Brace-aware scan, ignoring C comments and quoted literals.
-    starts=[m.start() for m in re.finditer(r"\{",source[:pos])]
-    for start in reversed(starts):
+    candidates=[]
+    for m in re.finditer(r"\\{",source[:pos]):
+        start=m.start()
+        prefix=source[max(0,start-1000):start]
+        tail=re.split(r"[;}]",prefix)[-1].strip()
+        # A function declarator has a return type and identifier before '(';
+        # control-flow blocks (if/for/while/switch) do not satisfy this shape.
+        if re.search(r"(?:^|\\s)(?:[A-Za-z_]\\w*\\s+)+[*\\s]*[A-Za-z_]\\w*\\s*\\([^;{}]*\\)\\s*$",tail):
+            candidates.append(start)
+    for start in candidates:
         depth=0; i=start; state="code"
         while i<len(source):
             c=source[i]; n=source[i+1] if i+1<len(source) else ""
@@ -53,16 +61,15 @@ def extract_function(source,label="retry_diff:"):
                 elif c=="}":
                     depth-=1
                     if depth==0:
-                        if i>=pos and ")" in source[max(0,start-500):start]:
-                            return source[max(0,start-500):i+1]
+                        if i>=pos: return source[max(0,start-500):i+1]
                         break
             elif state=="comment" and c=="*" and n=="/": state="code"; i+=2; continue
-            elif state=="line" and c=="\n": state="code"
+            elif state=="line" and c=="\\n": state="code"
             elif state in ("string","char"):
-                if c=="\\": i+=2; continue
+                if c=="\\\\": i+=2; continue
                 if (state=="string" and c=='"') or (state=="char" and c=="'"): state="code"
             i+=1
-    return source[max(0,pos-2500):min(len(source),pos+6000)]
+    raise ValueError("could not identify enclosing C function for retry_diff label")
 
 def analyze(before,after):
     old,new=extract_function(before),extract_function(after)
