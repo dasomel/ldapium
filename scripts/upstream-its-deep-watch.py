@@ -96,6 +96,11 @@ def git_snapshot(work):
     sha=run(["git","rev-parse","FETCH_HEAD"],work); run(["git","checkout","--quiet","--detach",sha],work)
     return sha,Path(work,SOURCE_PATH).read_text(encoding="utf-8")
 
+def git_branch_snapshot(work,branch):
+    run(["git","fetch","--quiet","--depth=100","origin",branch],work)
+    sha=run(["git","rev-parse","FETCH_HEAD"],work)
+    return sha,run(["git","show",f"{sha}:{SOURCE_PATH}"],work)
+
 def git_previous(work,sha):
     run(["git","fetch","--quiet","--depth=1","origin",sha],work)
     return run(["git","show",f"{sha}:{SOURCE_PATH}"],work)
@@ -112,6 +117,21 @@ def post(body,state):
     marker="<!-- upstream-its-deep-watch state: "+" ".join(f"{k}={v}" for k,v in state.items())+" -->"
     run(["gh","issue","comment",str(ISSUE),"--repo",REPO,"--body",body+"\n\n"+marker],capture=False)
 
+def diff_report(work,label,key,old_sha,new_sha,current):
+    old=git_previous(work,old_sha)
+    classification,summary,diff=analyze(old,current)
+    report=[f"### {label} source analysis: {classification}",summary,
+            f"- Previous: https://git.openldap.org/openldap/openldap/-/commit/{old_sha}",
+            f"- Current: https://git.openldap.org/openldap/openldap/-/commit/{new_sha}",
+            f"- Tracked symbols: {', '.join(TOKENS)}"]
+    if diff:
+        excerpt="\\n".join(diff)[:18000]; tick=chr(96)
+        fence=tick*max(3,max((len(m.group(0))+1 for m in re.finditer(r"`+",excerpt)),default=3))
+        report.append(f"{fence}diff\\n{excerpt}\\n{fence}")
+    if classification=="POTENTIAL_FIX_REVIEW_REQUIRED":
+        report.append("**MANUAL REVIEW REQUIRED.** Heuristic candidate only, not a confirmed fix. Do not remove the carried patch before human review and stock-image regression.")
+    return "\\n\\n".join(report)
+
 def self_test():
     before="static int syncrepl_apply(void) {\nretry_diff:\n if ( retry ) { syncrepl_diff_entry(); }\n return 0;\n}\n"
     assert analyze(before,before)[0]=="NO_RELEVANT_CHANGE"
@@ -127,8 +147,10 @@ def main():
     if args.self_test: self_test(); return 0
     previous=last_state(); its=fetch_its()
     with tempfile.TemporaryDirectory(prefix="ldapium-its-watch-") as work:
-        master,current=git_snapshot(work); release=latest_release(work)
-        state={"master":master,"release":release.replace(".","_"),
+        master,current=git_snapshot(work)
+        rel26,rel26_current=git_branch_snapshot(work,"OPENLDAP_REL_ENG_2_6")
+        release=latest_release(work)
+        state={"master":master,"rel26":rel26,"release":release.replace(".","_"),
                "its":re.sub(r"[^A-Za-z0-9_.+-]","_",its["status"]+"-"+its["resolution"]),
                "milestone":re.sub(r"[^A-Za-z0-9_.+-]","_",its["milestone"]),
                "assignee":re.sub(r"[^A-Za-z0-9_.+-]","_",its["assignee"]),
@@ -137,17 +159,14 @@ def main():
             post(f"OpenLDAP ITS#{ITS_ID} deep watcher initialized.\n\n- ITS: {its}\n- master: {master}\n- latest 2.6 release: {release}\n\nNo historical diff was available; future runs compare from this baseline. Automated analysis is heuristic and never authorizes patch removal.",state)
             return 0
         changes=[]
-        if previous.get("master")!=master:
-            try:
-                old=git_previous(work,previous["master"]); classification,summary,diff=analyze(old,current)
-                changes.append(f"### Upstream source analysis: {classification}\n\n{summary}\n- Previous: https://git.openldap.org/openldap/openldap/-/commit/{previous['master']}\n- Current: https://git.openldap.org/openldap/openldap/-/commit/{master}\n- Tracked symbols: {', '.join(TOKENS)}")
-                if diff:
-                    excerpt="\n".join(diff)[:18000]; tick=chr(96)
-                    fence=tick*max(3,max((len(m.group(0))+1 for m in re.finditer(r"`+",excerpt)),default=3))
-                    changes.append(f"{fence}diff\n{excerpt}\n{fence}")
-                if classification=="POTENTIAL_FIX_REVIEW_REQUIRED":
-                    changes.append("**MANUAL REVIEW REQUIRED.** Heuristic candidate only, not a confirmed fix. Do not remove the carried patch before human review and stock-image regression.")
-            except Exception as exc: changes.append(f"Source diff unavailable: {type(exc).__name__}: {exc}")
+        for label,key,new_sha,current_source in (("master","master",master,current),("2.6 branch","rel26",rel26,rel26_current)):
+            old_sha=previous.get(key)
+            if old_sha!=new_sha:
+                if not old_sha:
+                    changes.append(f"### {label} baseline recorded\\n- Current: https://git.openldap.org/openldap/openldap/-/commit/{new_sha}")
+                else:
+                    try: changes.append(diff_report(work,label,key,old_sha,new_sha,current_source))
+                    except Exception as exc: changes.append(f"{label} source diff unavailable: {type(exc).__name__}: {exc}")
         if previous.get("release")!=state["release"]:
             changes.append(f"### OpenLDAP 2.6 release detected\n- Previous: {previous.get('release')}\n- Current: {release}\nA release tag is not proof of a fix; stock validation requires an explicitly reviewed candidate.")
         if any(previous.get(k)!=state.get(k) for k in ("its","milestone","assignee","updated","comments")):
