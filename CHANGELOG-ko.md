@@ -8,6 +8,17 @@ English | **한국어**
 
 ## [Unreleased]
 
+### Security
+
+- UI backend와 exporter 이미지 빌더의 Go 툴체인을 `golang:1.27.5`(이전 1.27.4)로, `ui/backend/go.mod`를
+  `go 1.26.12`로 올렸습니다: govulncheck가 `ui/backend`에서 도달 가능으로 보고한 표준 라이브러리 취약점
+  5건 — GO-2026-7037·GO-2026-7039(`ReadForm`을 통한 `mime/multipart` 과다 할당과 헤더 고정),
+  GO-2026-7049(HTTPS 프록시 HTTP/2 연결이 대상 authority로 풀링됨), GO-2026-7051(IDNA CPU 과다 사용),
+  GO-2026-7052(`ReverseProxy` trailer CPU 과다 사용). go1.26.12 / go1.27.5(둘 다 2026-12-08 태그)에서
+  수정되었고 `docs/dependency-policy.md`의 예외에 따라 냉각 기간 안에 채택했습니다. GO-2026-7052는
+  `golang.org/x/net/http2` 모듈을 통해서도 도달 가능해 `golang.org/x/net`을 v0.64.0(이전 v0.60.0, 같은
+  trailer·IDNA 수정 포함)으로 올렸고, 이에 따라 `x/crypto` v0.60.0, `x/sys` v0.50.0, `x/text` v0.44.0이 됩니다.
+
 ### Tests and CI
 
 - `govulncheck` 게이트: Go 취약점 DB가 Echo 4.16.3(사용 중)을 수정 버전으로 기록해 GO-2026-6875,
