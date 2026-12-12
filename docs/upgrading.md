@@ -1,0 +1,259 @@
+# Upgrading
+
+How to move an ldapium installation from one release to the next: the general procedure
+first, then a section per release that lists only what an operator has to do or know.
+Everything else a release changed is in [CHANGELOG.md](../CHANGELOG.md).
+
+The chart README owns the detailed upgrade reference
+([Upgrades](../charts/ldapium/README.md#upgrades)); this page puts it in order and adds
+the per-release notes. When the two disagree, the chart README wins.
+
+## Which number is which
+
+- **One git tag `vX.Y.Z` publishes the chart and both images under the same version**:
+  `oci://ghcr.io/dasomel/charts/ldapium:X.Y.Z`, `ghcr.io/dasomel/ldapium:X.Y.Z` and
+  `ghcr.io/dasomel/ldapium-ui:X.Y.Z` ([RELEASING.md](../RELEASING.md)). The chart's
+  `image.tag` and `ui.image.tag` default to the chart version when empty, so upgrading the
+  chart upgrades both images.
+- **`appVersion` is a different fact**: the OpenLDAP release compiled into the server
+  image (`2.6.16` in chart 0.3.2). It is never an image tag. The UI reports it, the chart
+  never pulls by it.
+- While the project is on 0.x, a minor release may break compatibility; the release notes
+  say so when it does.
+
+## Before every upgrade
+
+`.github/workflows/upgrade-e2e.yml` runs these steps as gates, in this order
+([Preflight](../charts/ldapium/README.md#preflight)):
+
+1. **Take a backup and verify it.** This is the only step that helps if a rollback is not
+   enough.
+
+   ```bash
+   kubectl -n <ns> create job --from=cronjob/<fullname>-backup pre-upgrade-backup
+   kubectl -n <ns> wait --for=condition=complete job/pre-upgrade-backup --timeout=10m
+   kubectl -n <ns> logs job/pre-upgrade-backup | grep 'verified both dumps against it'
+   ```
+
+   The CronJob exists only with `backup.enabled=true`. Without it, run
+   `scripts/backup.sh` and then `scripts/verify-backup.sh <dir>/manifest-<ts>.sha256`,
+   which must print `backup integrity verified`. Keep the backup somewhere other than the
+   cluster you are upgrading.
+
+2. **Render the upgrade before applying it** and confirm the image tags you expect are in
+   the output:
+
+   ```bash
+   helm upgrade <release> oci://ghcr.io/dasomel/charts/ldapium --version <new> \
+     -n <ns> -f values.yaml --dry-run=client
+   ```
+
+   An offline render cannot look up generated Secrets. If the chart refuses with
+   `cannot generate the admin password in an offline render`, pass the credentials
+   explicitly or use `--dry-run=server`
+   ([GitOps, `helm template` and dry-runs](../charts/ldapium/README.md#gitops-helm-template-and-dry-runs-explicit-credentials-required)).
+
+3. **Check version consistency** when you upgrade from a checkout of this repository:
+   `./scripts/check-versions.sh` fails when the chart version, the default image tags,
+   `docker-compose.yml` and `appVersion` disagree.
+
+4. **Read the per-release sections below** for every release between the installed
+   version and the target.
+
+5. **Know your rollback.** `helm history <release> -n <ns>` shows the revisions;
+   `helm rollback <release>` with no revision goes to the previous one.
+
+## Upgrading with Helm
+
+```bash
+helm upgrade <release> oci://ghcr.io/dasomel/charts/ldapium --version <new> \
+  -n <ns> -f values.yaml
+kubectl -n <ns> rollout status statefulset/<fullname>
+helm test <release> -n <ns> --logs
+```
+
+- **Pass your full values file; do not rely on `--reuse-values`.** It does not pick up
+  chart defaults added since the installed revision, so a new setting silently arrives
+  empty (`RECORD_TO_DIRECTORY=` in the backup CronJob was a real case). See
+  [Three `helm` footguns](../charts/ldapium/README.md#three-helm-footguns-hit-for-real-while-operating-this-chart).
+- **With `backup.enabled=true`, wait on the StatefulSet rather than `--wait`**, which can
+  hang on the backup PVC under a `WaitForFirstConsumer` storage class.
+- **What it costs.** With `replicaCount > 1` the StatefulSet replaces one pod at a time
+  behind the PodDisruptionBudget, and the Service keeps a writable endpoint throughout.
+  A single-replica install is unavailable for one pod restart; schedule the window
+  ([What a rolling upgrade costs](../charts/ldapium/README.md#what-a-rolling-upgrade-costs)).
+- **What is tested.** An OpenLDAP patch release inside 2.6.x and a chart version forward
+  are upgraded in place on every CI run. A major OpenLDAP jump (2.5.x → 2.6.x) is not
+  tested; treat it as a restore. Dropping an overlay or module that the live `cn=config`
+  still references stops slapd from starting
+  ([What is known to upgrade in place](../charts/ldapium/README.md#what-is-known-to-upgrade-in-place)).
+- **Settings that do not follow.** Many server settings are written to `cn=config` at
+  first bootstrap only (TLS, size and time limits, password hash, unique attributes,
+  password policy, `LDAP_DB_MAX_SIZE`, audit and accesslog settings, anonymous read
+  base). Changing their chart values on upgrade changes nothing on an existing volume.
+  Hardening and optional-module settings are reconciled on every start
+  ([image/README.md](../image/README.md#other-bootstrap-only-settings)).
+
+### Docker Compose
+
+`docker-compose.yml` pins both images through `OPENLDAP_IMAGE` and `UI_IMAGE`
+(`ghcr.io/dasomel/ldapium:<version>` and `ghcr.io/dasomel/ldapium-ui:<version>`, overridable
+in `.env`; see `.env.example`). To upgrade, take and verify a backup, set both variables to
+the new version, then `docker compose pull` and `docker compose up -d`. The `ldap-config`
+and `ldap-data` named volumes are kept. The per-release notes below apply to Compose as
+they do to Helm, with the environment variable in place of the chart value.
+
+### Air-gapped installs
+
+Build a bundle for the new version and upgrade with the same script
+([air-gap.md](air-gap.md#upgrade-and-rollback)):
+
+```bash
+scripts/offline-install.sh --bundle ./bundle-<new> --verify-only
+scripts/offline-install.sh --bundle ./bundle-<new> --release <release> \
+  --namespace <ns> --upgrade ...
+```
+
+Rollback needs no network: the previous revision's images are still on the nodes from the
+bundle that installed it.
+
+## Rolling back
+
+**A failed upgrade, same data.** `helm rollback <release> -n <ns>` returns the release to
+the last deployed revision. With the default `OrderedReady` pod management a pod that
+already started on the broken template keeps the StatefulSet waiting, so
+`helm rollback --wait` can time out. Delete the server pods still on the bad image and let
+the controller recreate them from the restored template, as `upgrade-e2e.yml` does; the
+commands are in [troubleshooting.md](troubleshooting.md#helm-install-and-upgrade). This is
+the rollback CI tests: back to the previous revision, not to an older release.
+
+**Downgrading the server image is not tested.** A database written by a newer `slapd` is
+not guaranteed readable by an older one, and an older image does not ignore attributes a
+newer one wrote to `cn=config`. Roll back to an older release by restoring the backup
+taken before the upgrade, not by pointing the tag backwards
+([Rollback and downgrade](../charts/ldapium/README.md#rollback-and-downgrade)). Two known
+cases need a step on the **new** image first:
+
+- `ldap.modules.ppmEnabled` (default `true`, `LDAP_PPM_ENABLED`) and the opt-in modules
+  write module paths into `cn=config`. An image without them crash-loops with
+  `lt_dlopen ... file not found`. Set `ldap.modules.ppmEnabled=false` and every opt-in
+  module to `false`, restart once on the new image, then roll back
+  ([image/README.md](../image/README.md#rollback-and-downgrade)).
+- `LDAP_PAGED_TOTAL_LIMIT` (`ldap.limits.pagedTotal`, added in 0.2.0) writes an
+  `olcLimits` rule that an older image does not remove. Set it to `off` and restart once
+  before moving to an image that predates it.
+
+**Restoring.** Offline with `slapadd` into empty volumes: the single-node procedure is
+[Restoring](../charts/ldapium/README.md#restoring). On a replicated deployment restore one
+node and let the others refill from it, never all of them from the same backup
+([Restoring a replicated deployment](../charts/ldapium/README.md#restoring-a-replicated-deployment)).
+With `replication.identity=dedicated`, reconcile the replication credential after the
+restore ([migration.md](migration.md#restore-credential-reconciliation-dedicated-replication)).
+
+## Release notes for upgraders
+
+Each section lists only the changes that need an action or break something that worked
+before. "No action required" means the CHANGELOG states that the upgrade is an
+image/chart version bump.
+
+### 0.1.0 → 0.1.1
+
+No action required. The CHANGELOG states no behaviour or configuration changes.
+
+### 0.1.x → 0.2.0
+
+This is the release with breaking changes. Read the whole
+[0.2.0 entry](../CHANGELOG.md) if you use the HTTP API, machine bearer auth or backups.
+
+**Server and directory**
+
+- **Accesslog operations.** The image refuses to start when the accesslog overlay is
+  enabled and `LDAP_ACCESSLOG_OPS` contains `extended` or `all` (#398): OpenLDAP's
+  accesslog overlay aborts slapd on the first Password Modify. Change it (chart
+  `audit.accessLog.ops`) to `writes reads bind` before upgrading. There is no override.
+- **Password-policy ACL (#399, #400) is bootstrap-only.** New installs stop a user from
+  choosing its own `pwdPolicySubentry` and from writing its own `pwdReset`,
+  `pwdStartTime`, `pwdEndTime` and `pwdAccountLockedTime`. Existing volumes keep their
+  stored `olcAccess` until you add or replace the rule by hand with one `ldapmodify` per
+  node; see [Access control (ACL)](../image/README.md#access-control-acl). Users who relied
+  on writing these attributes on their own entry get Insufficient access (50) once the
+  rule is in place; there is no escape hatch.
+- **Kept config volume, lost data volume** now refuses to start in every mode with a
+  message naming the missing database directory and the recovery: delete both the data
+  and the config claim of that node (#387).
+- **New opt-in settings, off by default:** `LDAP_PAGED_TOTAL_LIMIT`
+  (`ldap.limits.pagedTotal`), `LDAP_REPLICATION_IDENTITY` (`replication.identity`, default
+  `admin`, which changes nothing). If you enable `LDAP_PAGED_TOTAL_LIMIT`, note its
+  rollback step above.
+- **New warning.** In admin replication mode the entrypoint logs a `WARNING:` when
+  `LDAP_REPLICATION_PASSWORD` differs from the admin password: peers reject that bind
+  (rc 49) and replication stalls. If you see it, unset the variable or set
+  `LDAP_REPLICATION_BIND_DN` to a dedicated account.
+
+**Web UI and HTTP API**
+
+- **Origin gate (breaking for some non-browser clients).** Every state-changing `/api`
+  request (`POST`/`PUT`/`PATCH`/`DELETE`, login and logout included) that carries an
+  `Origin` header is refused with 403 `origin_mismatch` unless it is the server's own
+  origin. Requests without `Origin` are unaffected. Clients whose HTTP library adds
+  `Origin` must stop sending it. Behind a reverse proxy, keep `Host` and forward the scheme
+  (`X-Forwarded-Proto`); a proxy that rewrites `Host` makes ordinary browser writes fail.
+  There is no switch.
+- **`UI_TRUSTED_PROXIES` with an explicit CIDR list** now trusts only the listed ranges for
+  `X-Forwarded-For`; the implicit trust of loopback, link-local and private networks is
+  gone. If you relied on it, list every proxy CIDR (`private` and `none` are unchanged).
+- **Users and Groups lists** page through the cursor API. Search is server-side and
+  matches only `uid`/`cn`/`mail`/`displayName` (users) and `cn`/`description` (groups);
+  the list no longer shows a total count.
+- **Backup API compatibility.** `states[kind].status` can be `cancelled`; the 409
+  `backup_busy` body gains `active_job_id` and `active_kind`; a failure to record a start
+  or cancel request is now 503 `persistence_unavailable` instead of 422; the
+  `backup_started` log line carries `actor_fp` instead of `actor`. Update clients and log
+  parsers that treat these as closed sets.
+- **`GET /metrics` on the public UI port is a 404** (it used to fall through to
+  `index.html`). Metrics are served only by the opt-in `METRICS_ADDR` listener (chart
+  `ui.metrics.enabled`). Enabling `ui.metrics.enabled` adds a NetworkPolicy that makes the
+  UI pods default-deny for ingress; the HTTP port stays open unless
+  `ui.networkPolicy.httpFrom` narrows it, and `ui.metrics.networkPolicy.from` must not be
+  empty.
+
+**Machine bearer auth (only if you run it)**
+
+- **Re-apply the `W_data` / `W_lock` ACL fragments on every node** (roll back the old
+  fragments first, section 7 of [machine-write-account.md](machine-write-account.md)):
+  `write-lock.ldif` grants `W_lock` only `add` on `pwdAccountLockedTime`, and
+  `write-data.ldif` moves `description` into its own group-only rule.
+  `scripts/check-machine-write-acl.sh` reports the old fragments as a mismatch.
+- **Machine `deleteUser` and modrdn are narrowed** once the v2c LDAP rules are installed:
+  they only reach entries created through `W_data`; anything else is 403 `forbidden`.
+- **Machine `setPassword` (v2c) is opt-in** (`MACHINE_WRITE_CRED_ENABLED`) and requires
+  `LDAP_PASSWORD_MIN_LENGTH>=12` among its premises; see section 8 of
+  [machine-write-account.md](machine-write-account.md).
+
+### 0.2.0 → 0.2.1
+
+No action required. The CHANGELOG states no behaviour or configuration changes.
+
+### 0.2.1 → 0.3.0
+
+No action required: no configuration change. The server image now carries an OpenLDAP
+2.6.15 syncrepl `retry_diff` patch for a multi-provider data-loss race (#432, #434), so its
+binaries are modified upstream code; `appVersion` stays `2.6.15`. Optional:
+`replication.check.divergence.enabled` (default `false`) makes the replication check
+CronJob compare recently changed entries across providers; it needs the check itself
+(`replication.check.enabled`, which requires `replication.identity=dedicated`). See
+[ha-profile.md](ha-profile.md#scheduled-check-helm-cronjob).
+
+### 0.3.0 → 0.3.1
+
+No action required: no configuration change. Optional: `UI_BASE_PATH` (chart
+`ui.basePath`) serves the UI under a context path. If you enable it, the proxy must forward
+the prefix unchanged, the SSO client's redirect URIs must include the prefix, and session
+and SSO cookies are scoped to the prefix
+([troubleshooting.md](troubleshooting.md#ui-login-sso-and-ui_base_path)).
+
+### 0.3.1 → 0.3.2
+
+No action required: no configuration change. OpenLDAP moves from 2.6.15 to 2.6.16
+(`appVersion` `2.6.16`), a patch release inside 2.6.x, which is the upgrade path CI tests
+in place on every run.

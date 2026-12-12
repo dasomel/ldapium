@@ -1,0 +1,509 @@
+# Troubleshooting
+
+A symptom-first index into the failure modes this repository already documents, fixes or
+tests for. Each entry names the likely cause, how to confirm it, and the fix, then links to
+the document that owns the detail. Nothing here replaces those documents; when an entry and
+its linked document disagree, the linked document wins.
+
+Placeholders used below: `<ns>` is the release namespace, `<release>` the Helm release name,
+and `<fullname>` the chart's resource prefix (`<release>-ldapium` by default; CI's release
+`directory` gives `directory-ldapium`). The server container is named `openldap`, the UI
+container `ui`.
+
+## Contents
+
+- [First steps](#first-steps)
+- [Server start-up and configuration validation](#server-start-up-and-configuration-validation)
+- [TLS](#tls)
+- [Replication](#replication)
+- [Backup, verify and restore](#backup-verify-and-restore)
+- [UI login, SSO and `UI_BASE_PATH`](#ui-login-sso-and-ui_base_path)
+- [HTTP API errors](#http-api-errors)
+- [Machine bearer authentication and write gates](#machine-bearer-authentication-and-write-gates)
+- [Helm install and upgrade](#helm-install-and-upgrade)
+- [Air-gapped installs](#air-gapped-installs)
+
+## First steps
+
+These four commands answer most "it does not work" reports before anything else:
+
+```bash
+kubectl -n <ns> get pods -l app.kubernetes.io/name=ldapium -o wide
+kubectl -n <ns> logs <fullname>-0 -c openldap --previous   # a crash-looping server: why it exited
+kubectl -n <ns> logs deploy/<fullname>-ui -c ui              # UI start-up refusals and request logs
+helm test <release> --namespace <ns> --logs                  # end-to-end directory check
+```
+
+- The image's own refusals are printed as `[entrypoint] ERROR: <reason>` and exit 1 before
+  slapd starts (`die()` in `image/entrypoint.sh`). `--previous` shows the run that failed.
+- `helm test` binds as the admin, writes and deletes a scratch entry, and checks that the
+  `memberof` and `unique` overlays are really loaded and that a replicated write reaches
+  every pod. A failed test pod is kept on purpose: its log is the report. See
+  [Verifying an install](../charts/ldapium/README.md#verifying-an-install).
+- For a redacted snapshot of health, replication and backup state to attach to an issue,
+  use `scripts/export-incident-evidence.sh` ([incident-evidence.md](incident-evidence.md)).
+
+## Server start-up and configuration validation
+
+The entrypoint validates the whole environment before it touches a volume, so most bad
+settings show up as a crash loop with one `[entrypoint] ERROR:` line. The table lists the
+refusals operators hit most often; the message text is quoted from `image/entrypoint.sh`.
+Every variable is described in [image/README.md](../image/README.md#environment-variables).
+
+| Log line (abridged) | Cause | Fix |
+|---|---|---|
+| `LDAP_ROOT_DN must start with 'dc='` | Root DN of another shape | Use a `dc=` root DN. |
+| `LDAP_ADMIN_DN must sit under LDAP_ROOT_DN ... escape the commas` | Usually `helm --set ldap.adminDN=cn=admin,dc=...`: `--set` split the DN on its commas | Escape the commas (`\,`) or move DN values into a `-f values.yaml` file. |
+| `LDAP_ADMIN_DN must use 'cn=' as its RDN attribute` | Admin DN with another RDN attribute | Use `cn=<name>,<root DN>`. |
+| `LDAP_REPLICATION_ENABLED requires an explicit shared LDAP_ADMIN_PASSWORD ...` | Replication on, no admin password supplied, so the node would generate its own | Supply one shared admin password to every node (`auth.adminPassword` / `auth.existingSecret`). |
+| `existing LDAP configuration requires its original admin password` | Config volume already bootstrapped but no password supplied | Supply the original password. A new one would not match the stored rootpw. |
+| `LDAP_ADMIN_PASSWORD_FILE is set but not readable` / `... is empty` | Secret mount missing, wrong key, or empty file | Check the Secret and its key (`auth.existingSecretKey`, default `admin-password`). |
+| `LDAP_ACCESSLOG_OPS contains extended or all ...` | The accesslog overlay aborts slapd on the first Password Modify (#398); refused since 0.2.0 | Use `writes reads bind`. There is no override. |
+| `LDAP_DISALLOW_ANON_BIND=true contradicts LDAP_ANONYMOUS_READ_BASE` (same for `LDAP_REQUIRE_AUTHC`) | Anonymous read needs anonymous binds/operations | Unset one of the two. |
+| `LDAP_REQUIRE_TLS=true requires every LDAP_REPLICATION_PEERS entry to use ldaps://` | Peers would refuse plaintext syncrepl | Enable TLS so the chart renders `ldaps://` peers, or leave `requireTls` off. |
+| `cannot auto-derive LDAP_SERVER_ID: hostname '...' does not end in a numeric ordinal` | Replicated container outside a StatefulSet | Set `LDAP_SERVER_ID` explicitly (1..4095). |
+| `LDAP_SERVER_ID (N) exceeds the number of entries in LDAP_REPLICATION_PEERS (M)` | serverID must be the node's 1-based position in the peer list | Make the peer list contain every node, self included, in ordinal order. |
+| `LDAP_DYNLIST_ENABLED=true is not supported with LDAP_REPLICATION_ENABLED`; `LDAP_NESTGROUP_FLAGS with member-values/memberof-values is not supported ...` | Computed values would enter the syncrepl stream | Disable the overlay or use `member-filter`/`memberof-filter`. |
+| `LDAP_TLS_CERT_FILE not readable` / `LDAP_TLS_KEY_FILE not readable` / `LDAP_TLS_CA_FILE not readable` | TLS Secret missing a key or mounted elsewhere | See [TLS](#tls). |
+| `LDAP_TLS_EC_NAME is not a curve known to this OpenSSL` | A curve name slapd would fail on at the next boot | Pick one from `openssl ecparam -list_curves`, or leave it empty. |
+| `LDAP_PAGED_TOTAL_LIMIT must be a positive number up to 2147483647, 'unlimited', or 'off'`; `an olcLimits rule for the selector 'users' is not the shape this setting manages ...`; `paged-total reconcile failed; refusing to start` | Invalid value, or an operator-written `users` rule the setting cannot own | See [Paged-search total](../image/README.md#paged-search-total-ldap_paged_total_limit). |
+| `/etc/openldap/slapd.d is non-empty but unmarked — refusing to bootstrap over unknown state` | Config volume has content but no bootstrap marker, typically after a hand restore that removed the dotfile marker | Re-create the marker as in [Restoring](../charts/ldapium/README.md#restoring), step 5. |
+| `the configuration volume (...) is kept but the database directory ... is missing ...` | Data volume lost or replaced while the config volume survived (#387) | Delete **both** the data and the config claim of that ordinal; a replicated node refills from its peers, a standalone node must be restored. See [migration.md](migration.md#data-volume-lost-config-volume-kept). |
+| `temporary slapd did not become ready within 30s` / `temporary slapd exited during startup` | First-boot bootstrap could not start slapd | Read the slapd lines above it in the same log. |
+| `LDAP_REPLICATION_IDENTITY=... ` or `replication identity ... refused: ...` | Non-admin replication identity mode precondition failed | See [Replication identity refusals](#replication-identity-refusals). |
+
+Other start-up problems that do not produce an `ERROR:` line:
+
+- **A setting has no effect on an existing volume.** TLS settings, `LDAP_SIZE_LIMIT`,
+  `LDAP_TIME_LIMIT`, `LDAP_PASSWORD_HASH`, `LDAP_UNIQUE_ATTRIBUTES`, the password-policy
+  knobs, `LDAP_DB_MAX_SIZE`, `LDAP_AUDIT_*`, `LDAP_ACCESSLOG_*` and
+  `LDAP_ANONYMOUS_READ_BASE` are written at bootstrap only. Changing them later does
+  nothing until `cn=config` (or `cn=default,ou=policies,...`) is edited by hand. The
+  hardening and optional-module variables, by contrast, are reconciled on every start.
+  See [TLS caveat](../image/README.md#tls-caveat) and
+  [Other bootstrap-only settings](../image/README.md#other-bootstrap-only-settings).
+- **ACL fixes from 0.2.0 are missing on an upgraded volume.** The #399/#400 rules that stop
+  a user writing its own `pwdPolicySubentry` and ppolicy state are bootstrap-only. Check
+  `olcAccess` and add or replace the rule by hand as shown under
+  [Access control (ACL)](../image/README.md#access-control-acl).
+- **slapd crash-loops after rolling back to an older image** with
+  `lt_dlopen(/usr/lib/openldap/ppm.so) failed: file not found`. The newer image wrote the
+  ppm module into `cn=config`. Restart once on the newer image with `LDAP_PPM_ENABLED=false`
+  (chart `ldap.modules.ppmEnabled=false`) and every opt-in module off, then roll back; or
+  restore a backup. See [Rollback and downgrade](../image/README.md#rollback-and-downgrade).
+- **slapd starts but an overlay is not loaded.** slapd does not refuse to start with an
+  overlay missing; only `helm test` notices (`memberOf` missing, duplicate `uid`/`mail`
+  accepted). The same is true of a module dropped from the image while `cn=config` still
+  references it, which instead stops slapd and stalls the rollout
+  ([What is known to upgrade in place](../charts/ldapium/README.md#what-is-known-to-upgrade-in-place)).
+- **`WARNING: could not set the open-file limit`.** `LDAP_MAX_OPEN_FILES` (chart
+  `ldap.maxOpenFiles`) is above the container's hard limit; slapd keeps the inherited one.
+- **Writes fail as the directory fills up.** `LDAPiumMDBUsageHigh` fires at 80 % of the map
+  size. `ldap.dbMaxSize` cannot be grown while slapd runs; plan a restart
+  ([Alerts](../charts/ldapium/README.md#alerts-and-what-to-do-when-one-fires)).
+
+## TLS
+
+Runbook: [charts/ldapium/README.md#tls](../charts/ldapium/README.md#tls).
+
+**Clients or peers fail the handshake after enabling TLS.**
+
+- Cause: certificates are verified strictly (`LDAPTLS_REQCERT=demand`). An unknown CA, an
+  expired certificate or a name the certificate does not cover is refused, never downgraded
+  to plaintext. The certificate must cover both the Service name
+  (`<fullname>.<ns>.svc.<clusterDomain>`) and the per-pod headless name
+  (`*.<fullname>-headless.<ns>.svc.<clusterDomain>`), which is what syncrepl uses.
+- Check: `openssl x509 -in tls.crt -noout -subject -ext subjectAltName -dates`, and that the
+  Secret holds `tls.crt`, `tls.key` and, when `tls.caFile` is set, `ca.crt`.
+- Fix: reissue the certificate with both names, update the Secret and restart.
+
+**`tls.enabled=true` on an existing install did nothing.**
+
+- Cause: TLS settings are written to `cn=config` at bootstrap only
+  ([TLS caveat](../image/README.md#tls-caveat)).
+- Fix: start from a fresh volume with TLS enabled, or edit the `olcTLS*` attributes of
+  `cn=config` by hand.
+
+**A renewed certificate is not being served.**
+
+- Cause: slapd reads key material once at start-up; updating the Secret changes the files,
+  not the running process.
+- Fix: `kubectl -n <ns> rollout restart statefulset/<fullname>` and
+  `kubectl -n <ns> rollout status statefulset/<fullname>`. A single-replica install is
+  unavailable for one pod restart. See
+  [Renewing a certificate](../charts/ldapium/README.md#renewing-a-certificate).
+
+**Replication broke while replacing the CA.**
+
+- Cause: the CA was replaced in one step, so already-restarted pods present certificates
+  the others do not trust yet.
+- Fix: publish a `ca.crt` holding both CAs and restart, then swap the leaf certificates and
+  restart, then drop the old CA (the two-step procedure in the chart README).
+
+**The chart refuses to render with `ldap.hardening.requireTls`.**
+
+- `requires tls.enabled=true (and tls.existingSecret)`: enable TLS first.
+- `conflicts with metrics.enabled`: the exporter sidecar binds over plaintext
+  `ldap://127.0.0.1:389`. Disable one of the two.
+- `with ui.ldap.url on plain ldap:// needs ui.ldap.startTLS=true (or an ldaps:// URL)`.
+
+**Mutual TLS refuses to start.** `LDAP_TLS_MUTUAL_AUTH=true` requires `LDAP_TLS_ENABLED=true`,
+`LDAP_TLS_CA_FILE`, and non-empty `LDAP_TLS_AUTHZ_REGEXP`/`LDAP_TLS_AUTHZ_DN`. Use a CA
+dedicated to this directory's client certificates
+([TLS caveat](../image/README.md#tls-caveat)).
+
+**No certificate expiry alert ever fires.** `LDAPiumTLSCertificateExpiringSoon` is rendered
+only when `tlsCertificateExpirationExpr` is set; there is no built-in certificate metric.
+
+## Replication
+
+Design and failure matrix: [ha-profile.md](ha-profile.md#failure-modes-detection-and-recovery-matrix).
+Image behaviour: [image/README.md#replication](../image/README.md#replication).
+
+**Replication stalls silently with `rc 49` on the consumer.**
+
+- Cause (admin identity, the default): the replication password differs from the admin
+  password while replication still binds as the admin DN. Since 0.2.0 the entrypoint logs
+  `WARNING: LDAP_REPLICATION_PASSWORD differs from the admin password while replication
+  binds as the admin DN; peers will reject the bind (rc 49) ...` but still starts.
+- Cause (`dedicated` identity): the `cn=replicator` entry is missing, or its password does
+  not match the replication Secret (for example after restoring a backup taken before a
+  rotation). A wrong credential shows as `rc 49` on that consumer, not at start-up.
+- Check: grep the server logs for `rc 49` / `WARNING:`; compare `contextCSN` on each node
+  with `ldapsearch -b <root DN> -s base contextCSN`.
+- Fix: unset `LDAP_REPLICATION_PASSWORD` (or use a dedicated bind DN) in admin mode; in
+  `dedicated` mode fix the Secret or run `scripts/replication-identity.sh reconcile`
+  ([Restore credential reconciliation](migration.md#restore-credential-reconciliation-dedicated-replication)).
+
+**`LDAPiumReplicationLag` or `LDAPiumContextCSNDivergence` fires.**
+
+- Cause: a peer is behind (warning, 30 s) or `contextCSN` diverged for minutes (critical,
+  300 s): TLS mismatch, DNS failure, disk exhaustion, clock skew, or a network partition.
+- Check: `contextCSN` on each provider as above; the lagging pod's syncrepl errors in its
+  log; NTP on the nodes.
+- Fix: correct the underlying fault; restarting the lagging pod makes syncrepl reconnect
+  and resynchronize. See [Alerts](../charts/ldapium/README.md#alerts-and-what-to-do-when-one-fires).
+
+**Two providers hold different versions of one entry and no alert fires.**
+
+- Cause: the same entry was written on two providers within milliseconds. Stock OpenLDAP
+  2.6.15/2.6.16 can then leave the earlier-CSN node with a wrong entry (upstream ITS#10664,
+  #432). Both `contextCSN` values cover both writes, so `LDAPiumContextCSNDivergence` stays
+  silent. Since 0.3.0 the image carries a fix (`image/patches/`), so this applies to images
+  built without it. Separately, after a partition heals, same-entry conflicts resolve by
+  `entryCSN` last-write-wins with no error record.
+- Check: the earlier-CSN node logs `syncrepl_entry: rid=… be_modify <dn> (122)` then `(0)`;
+  compare `ldapsearch -b <dn> -s base '*' '+'` on both providers. To catch it periodically,
+  enable `replication.check.divergence.enabled` (below). Discarded CSNs appear as
+  `replication-conflict-raw` records in `scripts/export-audit-log.sh` output
+  ([audit-event-schema.md](audit-event-schema.md)).
+- Fix: rewrite the entry from the provider holding the later `entryCSN` and intact
+  operational attributes; the new write replicates and converges the other node. A restart
+  does not fix it. Point writers at one provider where possible.
+
+**A user's password change or lockout made on one node was undone.** With
+`LDAP_LASTBIND_ENABLED` (chart `ldap.lastBind.enabled`) a bind writes `pwdLastSuccess`,
+whose newer `entryCSN` can win last-write-wins. The chart refuses lastbind together with
+replication unless `ldap.lastBind.allowWithReplication=true` accepts that risk; keep it off
+on multi-provider deployments.
+
+**A pod crash-loops with an MDB error, or its data volume was lost.** Delete that ordinal's
+claims and let it refill from its peers by initial syncrepl refresh. If only the data volume
+was lost, delete both the data and the config claim (see the start-up table above).
+
+### Replication check CronJob and `LDAPiumReplicationCheckFailed`
+
+Reference: [Scheduled check](ha-profile.md#scheduled-check-helm-cronjob).
+
+- **Rendering fails.** `replication.check.enabled requires replication.identity=dedicated`
+  and `requires replication.check.image.repository`. The server image has no `python3`;
+  build the derived image described in ha-profile.md.
+- **The alert never fires.** It needs `metrics.prometheusRule.enabled` and
+  kube-state-metrics (`kube_job_status_failed`). `failedJobsHistoryLimit` must stay at
+  least 1 so a failed Job is not pruned before it is scraped.
+- **The alert fired.** Read the newest failed Job:
+  `kubectl -n <ns> get jobs` then `kubectl -n <ns> logs job/<fullname>-replication-check-<id>`.
+  Exit 1 is a defect (stable entries differ, `FAIL: divergence detected for dn="..."`, an
+  identity configuration predicate failed); exit 2 means evidence could not be established
+  (for example an unreachable node). Logs carry counts, DNs and attribute names, never
+  values or hashes.
+- **The check fails on a healthy cluster under write load.** `--require-converged`
+  (`replication.check.requireConverged`, default `true`) fails when CSNs keep changing for
+  five passes; retry in a quiet interval, or set it to `false` to only warn.
+- **Divergence candidates are capped.** More than `replication.check.divergence.maxCandidates`
+  (default 500) recently changed entries prints a WARN and checks the first N. Keep
+  `windowMinutes` at least the schedule interval plus grace (default 45 for `*/30`).
+- Run on demand: `kubectl -n <ns> create job --from=cronjob/<fullname>-replication-check manual-1`.
+- The CronJob mounts the administrator Secret; restrict RBAC on the namespace.
+
+### Replication identity refusals
+
+`LDAP_REPLICATION_IDENTITY` (`replication.identity`) refuses non-admin modes with fixed
+messages before writing anything. The usual ones:
+
+| Message (abridged) | Fix |
+|---|---|
+| `... requires LDAP_REPLICATION_ENABLED=true` | Only meaningful on a replicated cluster. |
+| `LDAP_REPLICATION_IDENTITY=prepare refuses to bootstrap serverID 1 ...` | Start new clusters in `admin`, switch to `prepare` afterwards. |
+| `prepare replicates as the admin identity; unset LDAP_REPLICATION_PASSWORD ...` | Remove the replication password in `prepare`. |
+| `dedicated requires an explicit LDAP_REPLICATION_PASSWORD ...`; `replication password failed the hygiene check: ...` | Supply the operator-created credential (≥ 32 printable ASCII characters, ≥ 10 distinct, no quote/backslash, different from the admin password). |
+| `dedicated requires LDAP_TLS_ENABLED=true` / `requires LDAP_TLS_CA_FILE ...` / `requires LDAP_REPLICATION_PEERS to be ... ldaps://<host>[:<port>] entries` | Replication must run over verified LDAPS. |
+| `cannot be combined with LDAP_TLS_MUTUAL_AUTH`; `refused: olcTLSVerifyClient is not 'never'`, `olcAuthzRegexp is stored`, `olcAuthIDRewrite is stored`, `olcAuthzPolicy is not 'none'`, `an entry carries authzTo/authzFrom` | Remove the mapping/proxy configuration first; see the preconditions in [migration.md](migration.md#dedicated-replication-identity-transition-opt-in-partial). |
+| `refused: cn=replicator,... already exists on this node but the identity ACL is not installed` | `scripts/replication-identity.sh retire --yes`, then restart. |
+
+The chart adds its own render-time refusals, for example
+`replication.identity=dedicated requires tls.enabled, tls.caFile and tls.existingSecret`
+and `replication.existingSecret is dedicated-only; remove it when rolling back identity to
+admin/prepare`. This mode is effective but not yet a supported production mode; read the
+status in [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) before using it.
+
+## Backup, verify and restore
+
+Procedures: [Backup / Restore](../charts/ldapium/README.md#backup--restore),
+[migration.md](migration.md), and `scripts/backup.sh --help` outside Kubernetes.
+
+**Is the last backup usable?**
+
+- Check the Job log: a good run ends with
+  `wrote manifest-<ts>.sha256 and verified both dumps against it`.
+  `kubectl -n <ns> create job --from=cronjob/<fullname>-backup preflight-backup` takes one on
+  demand.
+- Check the files where they are: `scripts/verify-backup.sh <dir>/manifest-<ts>.sha256`
+  prints `backup integrity verified: ... (N file(s))` or fails on `manifest not found`,
+  `manifest contains no SHA-256 entries` or a `sha256sum -c` mismatch. It runs inside the
+  server image too (`docker run ... /bin/bash /scripts/verify-backup.sh`, see
+  [image/README.md](../image/README.md)).
+- The UI and the directory record each run in `ou=operations`; a run whose status could not
+  be recorded logs `WARNING: could not record backup status to the directory` but the backup
+  itself succeeded.
+
+**`LDAPiumBackupFailed` or `LDAPiumBackupStale` fires, or never fires.** Read
+`kubectl -n <ns> logs job/<fullname>-backup-<id>`: the run could not reach the directory or
+could not write the PVC. `Stale` also catches a CronJob that stopped being created. Both
+rules read kube-state-metrics series and silently never fire without it.
+
+**A backup setting added by a newer chart is silently off.** `helm upgrade --reuse-values`
+sends new keys as empty, for example `RECORD_TO_DIRECTORY=`, which the CronJob reads as
+false. Pass your full values file instead (see [Helm](#helm-install-and-upgrade)).
+
+**`scripts/restore.sh` refuses.**
+
+| Message | Fix |
+|---|---|
+| `refusing restore: --confirm-offline is required` | Stop slapd (scale the StatefulSet to 0) and pass `--confirm-offline`. |
+| `refusing restore: target config/data is not empty ...` | Restore into empty directories; `--force-empty` only after confirming the target is offline. |
+| `backup manifest not found` / `manifest must belong to backup-dir` | Point `--backup-dir` at the directory holding the manifest, or pass `--manifest`. |
+| `data backup missing from manifest` / `config backup missing from manifest` | The manifest does not list both dumps; use a complete backup. |
+| `restore requires exactly one ldapium dc= data suffix` | The dump is not a single-suffix ldapium backup. |
+
+**A restored replicated cluster lost the restore again.** Restoring ordinal `-0` alone is not
+enough: the other replicas still hold the post-incident state and win by CSN. Scale to 0,
+delete the claims of every other ordinal, restore `-0`, start `-0` alone and verify, then
+scale up so the others refill from it. Never load the same backup into every pod. See
+[Restoring a replicated deployment](../charts/ldapium/README.md#restoring-a-replicated-deployment).
+
+**A restored server refuses to boot** with `... non-empty but unmarked`: recreate the
+bootstrap marker (start-up table above). With `dedicated` replication, also reconcile the
+identity credential before starting peers
+([migration.md](migration.md#restore-credential-reconciliation-dedicated-replication)).
+
+## UI login, SSO and `UI_BASE_PATH`
+
+Configuration: [ui/README.md](../ui/README.md#configuration-environment-variables). Provider
+and failure policy: [auth-provider-policy.md](auth-provider-policy.md).
+
+**The UI refuses to start.** The UI logs the variable it rejects. Common ones:
+`SESSION_SECRET` shorter than 32 bytes (the chart refuses `ui.session.secret` shorter than
+that), an unsafe `SESSION_SECRET_STORE` or `UI_IDEMPOTENCY_KEY_FILE` path (it needs a 0700
+directory and 0600 file owned by the UI user), an invalid `UI_BASE_PATH` or
+`CORS_ALLOWED_ORIGINS`, `METRICS_ADDR` equal to the listen address, and the machine
+authentication rules below.
+
+**The UI pod is Ready but nothing works.** The UI readiness probe is `/api/auth/config`,
+which never touches LDAP, so the UI reports Ready while the directory is down. Check LDAP
+reachability with the unauthenticated `GET /api/health/ldap` (`{"reachable": true|false}`,
+HTTP 200/503).
+
+**Bare-uid login fails; full-DN login works.** Resolving a uid uses an anonymous search with
+`LDAP_USER_SEARCH_FILTER` under `LDAP_USER_SEARCH_BASE`. It fails when anonymous search is
+not allowed on that attribute (for example `LDAP_ANONYMOUS_READ_BASE` excludes the users, or
+anonymous binds are disabled; the chart refuses `ldap.hardening.disallowAnonBind` /
+`requireAuthc` together with a `ui.ldap.userSearchFilter`).
+
+**Login answers 429 `login_rate_limited` for many users at once.** The limiter is per source
+IP. Behind a proxy that `UI_TRUSTED_PROXIES` does not trust, every client shares the proxy's
+budget. Since 0.2.0 an explicit CIDR list trusts only the listed ranges (no implicit private
+networks); list every proxy CIDR. See
+[Login throttling and trusted proxies](../ui/README.md#login-throttling-and-trusted-proxies).
+
+**Saving a user or group fails with 403 `origin_mismatch` (`request origin not allowed`).**
+Since 0.2.0 every state-changing `/api` request carrying an `Origin` header must come from
+the server's own origin, computed from the request `Host` and scheme (TLS or
+`X-Forwarded-Proto`). A proxy that rewrites `Host`, or terminates TLS without forwarding the
+scheme, breaks ordinary browser writes. Preserve `Host` and send `X-Forwarded-Proto: https`.
+Non-browser clients whose HTTP library adds `Origin` must drop it. There is no switch, and
+`CORS_ALLOWED_ORIGINS` does not open writes. See [ui-operations.md](ui-operations.md).
+
+**SSO login returns to `/login?sso_error=<reason>`.** The reason is one of the fixed values
+in [auth-provider-policy.md](auth-provider-policy.md): `access_denied`, `not_authorized`
+(the Keycloak user lacks `SSO_ADMIN_ROLE`, default `ldap-admin`),
+`authentication_failed`, `directory_account_not_found` (`preferred_username` did not
+resolve to exactly one LDAP `uid`), `invalid_state`, `invalid_origin` (the origin is not in
+`SSO_CALLBACK_ORIGINS` / `ui.sso.callbackOrigins`). Each outcome is also one structured
+`{"event":"auth",...}` log line with the same `reason`. An unreachable Keycloak does not
+fall back to the password form; LDAP login and SSO are mutually exclusive by configuration.
+
+**SSO works, but UI actions are denied.** SSO mode binds as `LDAP_SERVICE_ACCOUNT_DN`, not as
+the Keycloak user, so that account needs ACLs for the full UI scope; the project never
+provisions it.
+
+**After setting `UI_BASE_PATH` (`ui.basePath`, 0.3.1+):**
+
+- Everything outside the prefix answers 404 and `<prefix>` redirects (308) to `<prefix>/`.
+  The proxy must forward the prefix unchanged; do not strip or rewrite it.
+  `X-Forwarded-Prefix` is never used.
+- The chart refuses an ingress path outside the prefix
+  (`ui.ingress path ... must start with ui.basePath ...`) and a prefix with characters
+  other than `A-Z a-z 0-9 . _ ~ -` per segment.
+- SSO fails until the IdP's redirect URI includes the prefix
+  (`<origin><base-path>/api/sso/callback`) and the post-logout URI is
+  `<origin><base-path>/login`.
+- Session and SSO cookies are scoped to the prefix.
+- The separate `METRICS_ADDR` listener keeps serving plain `/metrics`.
+
+**`GET /metrics` on the UI port returns 404.** By design since 0.2.0: metrics are served
+only by the opt-in second listener (`METRICS_ADDR`, chart `ui.metrics.enabled`). Enabling
+`ui.metrics.enabled` also adds a NetworkPolicy that makes the UI pods default-deny for
+ingress; `ui.networkPolicy.httpFrom` decides who reaches the HTTP port.
+
+## HTTP API errors
+
+Every `/api` error is one envelope with `error`, `code`, `requestId` and `retryable`; look
+the `requestId` up in the UI log for the cause. The full code table is in
+[api.md](api.md); operator notes in [ui-operations.md](ui-operations.md).
+
+| Status · `code` | Usual cause | What to do |
+|---|---|---|
+| 412 `revision_conflict` | The entry's `entryCSN` changed since it was read. Failed binds (ppolicy failure records) and, with lastbind on, every bind also change it | Re-read and retry with the new `etag`. A high rate of `ldapium_ui_api_errors_total{code="revision_conflict"}` points at bookkeeping writes. |
+| 422 `idempotency_unsupported` | `Idempotency-Key` sent to a server with idempotency off, including a chart with `ui.idempotency.enabled=true` but `ui.replicaCount` above 1 (it then renders off and `NOTES.txt` warns) | Run one UI replica, or stop sending the key. |
+| 409 `idempotency_outcome_unknown` | The first attempt's result is unknown, or the fingerprint key file was lost | Read the resource to see what happened. |
+| 503 `idempotency_capacity` | Store full (10,000 records, 1,000 per identity) | Retry after `Retry-After`. |
+| 422 `size_limit_exceeded` on cursor lists | A non-root identity hit `LDAP_SIZE_LIMIT` (default 10000), which caps the whole paged search | Narrow with `q`, call as the admin DN, or set `LDAP_PAGED_TOTAL_LIMIT` (`ldap.limits.pagedTotal`). |
+| 500 `internal` on cursor lists | The identity cannot read `entryUUID` on some listed entry; the log says `entryUUID of "<dn>" is not readable by this identity` | Grant `read` on `entryUUID` (and `entryCSN` for item ETags). |
+| 400 `cursor_invalid` | Cursor from another session, resource or `q`, a re-login, or a rotated `SESSION_SECRET` | Restart the traversal. |
+| 503 `scan_timeout` / 422 `scan_limit_exceeded` | Cursor scan over 30 s or over 100000 candidates | Narrow with `q`. |
+| 400 `current_password_rejected` | slapd answered result 53 to a self password change with `oldPassword`; ambiguous by design | See the code's entry in [api.md](api.md). |
+| 409 `backup_busy` | A backup is already running; the body names `active_job_id` | Wait or cancel that job. |
+
+## Machine bearer authentication and write gates
+
+Machine bearer access is **off by default** (`MACHINE_AUTH_ENABLED`, chart
+`ui.machineAuth.enabled`), and machine writes have their own switch, also off
+(`MACHINE_WRITE_ENABLED`, `ui.machineAuth.write.enabled`). With them off, an
+`Authorization` header is ignored. Operator guides:
+[machine-auth-operations.md](machine-auth-operations.md),
+[machine-keycloak-client.md](machine-keycloak-client.md),
+[machine-ldap-account.md](machine-ldap-account.md),
+[machine-write-account.md](machine-write-account.md); contract in [api.md](api.md).
+
+**The UI refuses to start after enabling machine auth.** Start-up stops with a message naming
+the variable when: `UI_TRUSTED_PROXIES` is the default `private` (set the ingress CIDR list
+or `none`); the issuer is not `https`; `MACHINE_OIDC_AUDIENCE` is `account`; the bind DN
+matches the admin, the service account or a rootdn; `MACHINE_LDAP_ROOT_DNS` is
+comma-joined instead of `;`-separated; a duration is out of bounds;
+`MACHINE_ALLOWED_CLIENTS` is malformed or names the SSO browser client. The chart catches
+several of these at render time (`ui.machineAuth.enabled=true requires: ...`,
+`ui.machineAuth.issuerURL must use https`). An unreachable issuer at start-up is **not**
+fatal: it is logged at ERROR and retried.
+
+| Symptom | Likely cause | Check / fix |
+|---|---|---|
+| Every bearer call is 401 `token_invalid` | No audience mapper, so `aud` is only `account`; `MACHINE_OIDC_ISSUER_URL` differs from the token `iss` byte for byte (a trailing `/` counts); client not in `MACHINE_ALLOWED_CLIENTS` | The audit line's `reason` field says which rule failed ([audit-event-schema.md](audit-event-schema.md)). Fix the Keycloak client per [machine-keycloak-client.md](machine-keycloak-client.md). |
+| 401 `token_expired` | Token past `exp` plus `MACHINE_CLOCK_SKEW` | Fetch a new token and retry once. |
+| 400 on a bearer call | The request also carried the `ldapium_session` cookie, or sent `Authorization` to a login/logout/SSO path | Do not mix cookies and bearer tokens. |
+| 403 `scope_denied` on a write | `MACHINE_WRITE_ENABLED` is off (the default), the operation is never machine-callable (unlock, `PUT`, backups, profiles, `entry/move`, `getMe`), or the scope is missing from token scope ∩ client ceiling | Expected unless writes were deliberately enabled for that client. |
+| 403 `scope_denied` on `getEntry`/`listTree` | The DN is outside `LDAP_BASE_DN` (`cn=config`, `cn=accesslog`, `cn=Monitor`) | Machine principals cannot read those. |
+| 429 `machine_rate_limited`, even with a valid token | Per-IP failure throttle, checked before any signature work, or the verified client's rate/concurrency budget. Limits are per replica | Wait `Retry-After`. Fix the failing caller. The throttle is `MACHINE_AUTH_FAILURE_LIMIT` / `MACHINE_AUTH_FAILURE_WINDOW` (default `10` / `1m`); a correctly configured `UI_TRUSTED_PROXIES` keeps one client from sharing another's budget. |
+| 503 with `Retry-After` | JWKS/discovery unreachable beyond the cache (`MACHINE_JWKS_CACHE_TTL` + `MACHINE_JWKS_MAX_STALE`), global slots exhausted, or the machine LDAP bind failed / timed out (no fallback identity) | Check issuer reachability from the UI pods and the machine account's bind. Cookie login is unaffected. |
+| 503 on every authenticated machine call with revocation on | The revocation snapshot is missing or stale: the sentinel was not initialized or heartbeats stopped (`MACHINE_REVOCATION_SENTINEL_MAX_AGE` + `MACHINE_REVOCATION_MAX_STALE`, about 5 m 15 s by default) | Run `scripts/machine-revocation.sh init` once and schedule `heartbeat`; see the revocation section of [machine-auth-operations.md](machine-auth-operations.md). |
+| A disabled Keycloak client's token still works | Disabling the client or rotating its secret only stops new tokens; issued tokens stay valid until they expire | Remove the client from `MACHINE_ALLOWED_CLIENTS` (or disable the feature), replace **all** UI replicas, confirm no old pod remains, then act in Keycloak. |
+
+**The machine write switch refuses to start or render.** `MACHINE_WRITE_ENABLED=true`
+requires `MACHINE_AUTH_ENABLED`, `UI_IDEMPOTENCY_ENABLED` (so one UI replica), the
+`MACHINE_WRITE_DATA_BIND_DN`/`_PASSWORD` identity, the write limits and at least one
+`MACHINE_WRITE_SUBTREES` client with a write scope. The chart refuses
+`ui.machineAuth.write.enabled=true` without `ui.idempotency.enabled=true` and with
+`ui.replicaCount` above 1. A ceiling naming `directory.users.unlock` always fails start-up.
+
+**Machine writes misbehave after upgrading to 0.2.0.** Operators who installed the `W_data` /
+`W_lock` ACL fragments must re-apply them on every node (`write-lock.ldif` now grants `add`
+only; `write-data.ldif` moved `description` into its own rule). `scripts/check-machine-write-acl.sh`
+reports the old fragments as a mismatch. With the v2c rules installed, machine
+`deleteUser` only reaches entries `W_data` created (403 `forbidden` otherwise).
+
+**Machine `setPassword` answers 503 or start-up is refused with `MACHINE_WRITE_CRED_ENABLED`.**
+The `W_cred` compartment has run-time premise checks, at start-up and every 60 s, that
+refuse start-up or answer 503 on password operations when a premise does not hold, for
+example the main database lacking `olcAddContentAcl: TRUE`, or the `W_cred` password policy
+allowing lockout, failure counting, expiry or forced change (`wcred_policy_*` reasons). v2c
+also needs `LDAP_PASSWORD_MIN_LENGTH>=12`. The chart refuses
+`ui.machineAuth.write.cred.enabled=true` next to `audit.enabled=true` (the auditlog overlay
+would write every password hash to the slapd log) or an `audit.accessLog.ops` holding
+`extended`/`all`. See section 8 of [machine-write-account.md](machine-write-account.md).
+
+## Helm install and upgrade
+
+Reference: [charts/ldapium/README.md](../charts/ldapium/README.md) and
+[upgrading.md](upgrading.md).
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `cannot generate the admin password in an offline render (helm template, ArgoCD/Flux, --dry-run=client ...)` | `lookup` is empty when rendering without the cluster, including `helm install --create-namespace` into a new namespace | Set `auth.existingSecret` or `auth.adminPassword`, or create the namespace first. `--dry-run=server` can look up. |
+| `cannot generate the UI session secret in an offline render ...` | Same rule for `<fullname>-ui-session` | Set `ui.session.existingSecret` or `ui.session.secret`. |
+| `admin Secret not found on upgrade; refusing to generate a new password ...` | The admin Secret was deleted, or an `existingSecret` release was upgraded with `--reset-values` | Restore the Secret or pass the **original** password. |
+| A newly added chart value is silently empty after upgrade | `--reuse-values` does not pick up new defaults | Upgrade with your full `-f values.yaml`. |
+| A DN value is truncated or a strange key appears | `--set` splits on bare commas, also inside DNs | Escape commas (`\,`) or use a values file. |
+| `helm install --wait` hangs with `backup.enabled=true` | The backup PVC stays `Pending` under `WaitForFirstConsumer` until the CronJob first runs | Wait on `kubectl -n <ns> rollout status statefulset/<fullname>` instead. |
+| `networkPolicy.ingressFrom is empty ...` / `ui.metrics.networkPolicy.from is empty ...` | An empty `from` list would allow every source | List the allowed peers or disable the policy. |
+| `ldap.lastBind.enabled with replication ...` / `ldap.modules.dynlistEnabled is not supported with replication ...` | Unsafe with multi-provider replication | Disable the option or replication. |
+| After `helm reinstall` with a different release name, the admin password does not work | The kept Secret (`helm.sh/resource-policy: keep`) belongs to the old release name | Pass the original password via `auth.existingSecret`/`auth.adminPassword`. |
+
+**A failed upgrade does not roll back; `helm rollback --wait` times out.** With the default
+`OrderedReady` pod management, a pod that already tried the broken template keeps the
+StatefulSet waiting for it to become Ready. This is what `upgrade-e2e.yml` does:
+
+```bash
+helm rollback <release> -n <ns> --timeout 5m          # no revision: the last deployed one
+kubectl -n <ns> get pods -l app.kubernetes.io/name=ldapium,app.kubernetes.io/component=server \
+  -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.containers[0].image}{"\n"}{end}'
+kubectl -n <ns> delete pod <pod-still-on-the-bad-image> --wait=false
+kubectl -n <ns> rollout status statefulset/<fullname> --timeout=5m
+```
+
+**`helm test` fails.** Its table lists what each check catches: Service/DNS wiring, a wrong
+admin Secret, an incomplete bootstrap, an overlay that is not loaded, or replication that is
+configured but not converging. `tests.write=false` limits it to read-only checks;
+`tests.timeoutSeconds` (default 60) is the wait budget.
+
+## Air-gapped installs
+
+Procedure: [air-gap.md](air-gap.md).
+
+- **`scripts/offline-install.sh --bundle ./bundle --verify-only` fails.** A file no longer
+  matches `SHA256SUMS` or is missing; the bundle lacks a chart, an image archive or an SBOM;
+  or `bundle-manifest.json` does not name the release, both images and the chart version.
+  Rebuild or re-copy the bundle; do not install it.
+- **Pods fail to start with an image error after install.** The install uses
+  `imagePullPolicy=Never` on purpose, so an archive that did not load fails instead of
+  pulling. On clusters whose nodes do not share the local Docker daemon, load the archives
+  with the runtime's own tool (`ctr -n k8s.io images import`, `crictl`, a local registry);
+  `--kind-cluster NAME` covers kind.
+- **A bundle with `"source": "local-build"`.** Built with `--from-local-images`; it carries
+  no signed attestations. Do not promote it.
+- **Trivy fails on the disconnected host.** Without `--skip-db-update` (and
+  `--skip-java-db-update`) it tries to refresh its database and fails closed. Carry the
+  cache over as described in air-gap.md and record when it was refreshed.
+- **Machine bearer calls answer 503 in the air gap.** The UI pods must reach the issuer's
+  discovery document and `jwks_uri` over `https`, and the issuer's certificate must chain to
+  a CA already in the UI image's trust store; there is no setting for an extra CA bundle.
+  Allow egress from the UI pods to the issuer if the cluster restricts it.

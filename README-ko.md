@@ -248,6 +248,8 @@ make check
 | [docs/ADOPTION-GUIDE.md](docs/ADOPTION-GUIDE.md) | 도입 경로와 첫 성공 기준 |
 | [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) | 병합된 기능과 검증 범위 |
 | [docs/architecture.md](docs/architecture.md) | 런타임 경계, HA 토폴로지, Helm/Compose 차이 |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | 증상별 문제 해결: 기동 거부, TLS, 복제, 백업, UI 로그인, 머신 인증, Helm, 폐쇄망 |
+| [docs/upgrading.md](docs/upgrading.md) | 업그레이드 절차, 사전 점검, 롤백, 릴리스별 업그레이드 노트 |
 | [docs/api.md](docs/api.md) | HTTP API 계약, 머신 bearer 인증 |
 | [docs/ui-operations.md](docs/ui-operations.md) | UI 백엔드 운영(metrics, Origin 게이트, 조건부 쓰기, 멱등 키) |
 | [docs/auth-provider-policy.md](docs/auth-provider-policy.md) | LDAP bind와 Keycloak SSO, 실패 시 동작 |
