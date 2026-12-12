@@ -10,6 +10,16 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ## [Unreleased]
 
+### Security
+
+- Go toolchain `golang:1.27.5` (was 1.27.4) for the UI backend and exporter image builders,
+  and `go 1.26.12` in `ui/backend/go.mod`: five standard-library advisories that govulncheck
+  reports as reachable from `ui/backend` — GO-2026-7037 and GO-2026-7039 (`mime/multipart`
+  allocations and header pinning via `ReadForm`), GO-2026-7049 (HTTPS proxy HTTP/2 connection
+  pooled under the target authority), GO-2026-7051 (IDNA CPU use) and GO-2026-7052
+  (`ReverseProxy` trailer CPU use). Fixed in go1.26.12 / go1.27.5, both tagged 2026-12-08;
+  adopted inside the cooling window per `docs/dependency-policy.md`.
+
 ### Tests and CI
 
 - `govulncheck` gate: removed the GO-2026-6875 and GO-2026-6872 exclusions now that the Go
