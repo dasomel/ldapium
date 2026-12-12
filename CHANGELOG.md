@@ -16,6 +16,17 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   vulnerability database records Echo 4.16.3 as the fix (already in use); the gate failed on them
   as stale entries.
 
+### Documentation
+
+- `docs/troubleshooting.md`: a symptom-first index of start-up refusals, TLS, replication,
+  backup and restore, UI login and SSO, HTTP API errors, machine bearer auth, Helm and air-gap
+  failures, each with the cause, the check and the fix, linking to the detailed docs.
+- `docs/upgrading.md`: the image and chart upgrade procedure, preflight, rollback and per-release
+  upgrade notes from 0.1.0 to 0.3.2.
+- `docs/architecture.md`: sections on the UI backend API, machine bearer access and the scoped
+  write path, the replication identity and divergence checks, the chart's replication wiring,
+  and audit export and metrics, with Mermaid diagrams.
+
 ## [0.3.2] — 2026-11-13
 
 Security and maintenance release: the Go toolchain fix below, OpenLDAP 2.6.16, and refreshed

@@ -354,6 +354,8 @@ restore, machine bearer auth, machine write, and generated credentials + API edg
 | [docs/ADOPTION-GUIDE.md](docs/ADOPTION-GUIDE.md) | Choosing an entry path and what counts as a first success |
 | [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) | What is merged and how each part was verified |
 | [docs/architecture.md](docs/architecture.md) | Runtime boundaries, HA topology, Helm versus Compose |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Symptom-first troubleshooting: start-up refusals, TLS, replication, backup, UI login, machine auth, Helm, air gap |
+| [docs/upgrading.md](docs/upgrading.md) | Upgrade procedure, preflight, rollback and per-release upgrade notes |
 | [docs/api.md](docs/api.md) | HTTP API contract, machine bearer authentication (Korean) |
 | [docs/ui-operations.md](docs/ui-operations.md) | Operating the UI backend: metrics, Origin gate, conditional writes, idempotency keys (Korean) |
 | [docs/auth-provider-policy.md](docs/auth-provider-policy.md) | LDAP bind versus Keycloak SSO and failure behaviour |
