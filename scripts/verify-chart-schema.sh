@@ -11,7 +11,10 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-KUBERNETES_VERSION="1.32.0"
+# Validate against the oldest schema the chart has been held to and the newest
+# Kubernetes minor the e2e kind clusters run (kind v0.33.0's default node image
+# is v1.37.0); override with KUBERNETES_VERSIONS="x.y.z ..." to try others.
+KUBERNETES_VERSIONS="${KUBERNETES_VERSIONS:-1.32.0 1.37.4}"
 ADMIN_DN='cn=admin\,dc=example\,dc=org'
 ADMIN_PASSWORD="schema-validation-not-a-secret"
 # The UI session Secret is not generated in an offline render, so the ui profile
@@ -32,16 +35,20 @@ validate() {
 	local profile=$1
 	shift
 
-	helm template "$profile" charts/ldapium \
+	local rendered kubernetes_version
+	rendered=$(helm template "$profile" charts/ldapium \
 		--set-string "ldap.adminDN=$ADMIN_DN" \
 		--set-string "auth.adminPassword=$ADMIN_PASSWORD" \
-		"$@" |
-		kubeconform \
-			-strict \
-			-summary \
-			-kubernetes-version "$KUBERNETES_VERSION"
+		"$@")
 
-	printf 'PASS: %s\n' "$profile"
+	for kubernetes_version in $KUBERNETES_VERSIONS; do
+		printf '%s\n' "$rendered" |
+			kubeconform \
+				-strict \
+				-summary \
+				-kubernetes-version "$kubernetes_version"
+		printf 'PASS: %s (Kubernetes %s)\n' "$profile" "$kubernetes_version"
+	done
 }
 
 validate defaults

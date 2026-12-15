@@ -1318,7 +1318,8 @@ would mint its own view of "current" and they would conflict permanently.
 
 Rendered chart manifests are schema-validated by
 [`scripts/verify-chart-schema.sh`](../../scripts/verify-chart-schema.sh), which
-CI runs for the default, replicated, TLS, and UI profiles.
+CI runs for the default, replicated, TLS, and UI profiles against the Kubernetes
+1.32.0 and 1.37.4 schemas.
 
 ## Known gaps
 

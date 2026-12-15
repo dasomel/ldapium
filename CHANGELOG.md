@@ -10,6 +10,27 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ## [Unreleased]
 
+### Images
+
+- Debian `trixie-slim` base re-pinned to `8aa5a7b` in both images (#501, #503) and in the
+  SSSD e2e client fixture (`tests/sssd-client/Dockerfile`, which Dependabot does not watch).
+- UI frontend dependency group refreshed: lucide-react 1.80.0, react-router-dom 7.18.7,
+  Vite 8.3.8, Playwright 1.65.1, oxlint 1.95.0 and others (#504).
+
+### Changed
+
+- UI backend: `github.com/coreos/go-oidc/v3` 3.22.0, `github.com/go-jose/go-jose/v4` 4.1.9,
+  `github.com/labstack/echo/v4` 4.16.6 and `golang.org/x/oauth2` 0.38.0 (#508). All four were
+  published more than seven days ago; `golang.org/x/{crypto,net,text}` releases from 2026-12-09
+  wait for the cooling window in `docs/dependency-policy.md`.
+
+### Tests and CI
+
+- `scripts/verify-chart-schema.sh` validates every rendered profile against the Kubernetes
+  1.37.4 schema as well as 1.32.0 (`KUBERNETES_VERSIONS` overrides the list). The kind e2e
+  clusters already run Kubernetes 1.37.0, kind v0.33.0's default node image.
+- GitHub Actions updated (#505).
+
 ## [0.3.3] — 2026-12-15
 
 Security and maintenance release: the Go toolchain and `golang.org/x/net` fixes below for

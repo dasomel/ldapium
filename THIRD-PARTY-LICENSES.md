@@ -36,13 +36,13 @@ SBOM attached to that release, or:
 | `github.com/Azure/go-ntlmssp` | MIT | [link](https://github.com/Azure/go-ntlmssp/blob/v0.1.1/LICENSE) |
 | `github.com/beorn7/perks/quantile` | MIT | [link](https://github.com/beorn7/perks/blob/v1.0.1/LICENSE) |
 | `github.com/cespare/xxhash/v2` | MIT | [link](https://github.com/cespare/xxhash/blob/v2.3.0/LICENSE.txt) |
-| `github.com/coreos/go-oidc/v3/oidc` | Apache-2.0 | [link](https://github.com/coreos/go-oidc/blob/v3.21.0/LICENSE) |
+| `github.com/coreos/go-oidc/v3/oidc` | Apache-2.0 | [link](https://github.com/coreos/go-oidc/blob/v3.22.0/LICENSE) |
 | `github.com/go-asn1-ber/asn1-ber` | MIT | [link](https://github.com/go-asn1-ber/asn1-ber/blob/v1.5.8/LICENSE) |
-| `github.com/go-jose/go-jose/v4` | Apache-2.0 | [link](https://github.com/go-jose/go-jose/blob/v4.1.8/LICENSE) |
-| `github.com/go-jose/go-jose/v4/json` | BSD-3-Clause | [link](https://github.com/go-jose/go-jose/blob/v4.1.8/json/LICENSE) |
+| `github.com/go-jose/go-jose/v4` | Apache-2.0 | [link](https://github.com/go-jose/go-jose/blob/v4.1.9/LICENSE) |
+| `github.com/go-jose/go-jose/v4/json` | BSD-3-Clause | [link](https://github.com/go-jose/go-jose/blob/v4.1.9/json/LICENSE) |
 | `github.com/go-ldap/ldap/v3` | MIT | [link](https://github.com/go-ldap/ldap/blob/v3.4.15/LICENSE) |
 | `github.com/google/uuid` | BSD-3-Clause | [link](https://github.com/google/uuid/blob/v1.6.0/LICENSE) |
-| `github.com/labstack/echo/v4` | MIT | [link](https://github.com/labstack/echo/blob/v4.16.3/LICENSE) |
+| `github.com/labstack/echo/v4` | MIT | [link](https://github.com/labstack/echo/blob/v4.16.6/LICENSE) |
 | `github.com/labstack/gommon` | MIT | [link](https://github.com/labstack/gommon/blob/v0.5.0/LICENSE) |
 | `github.com/mattn/go-colorable` | MIT | [link](https://github.com/mattn/go-colorable/blob/v0.1.15/LICENSE) |
 | `github.com/mattn/go-isatty` | MIT | [link](https://github.com/mattn/go-isatty/blob/v0.0.22/LICENSE) |
@@ -56,7 +56,7 @@ SBOM attached to that release, or:
 | `github.com/valyala/fasttemplate` | MIT | [link](https://github.com/valyala/fasttemplate/blob/v1.2.2/LICENSE) |
 | `golang.org/x/crypto` | BSD-3-Clause | [link](https://cs.opensource.google/go/x/crypto/+/v0.60.0:LICENSE) |
 | `golang.org/x/net` | BSD-3-Clause | [link](https://cs.opensource.google/go/x/net/+/v0.64.0:LICENSE) |
-| `golang.org/x/oauth2` | BSD-3-Clause | [link](https://cs.opensource.google/go/x/oauth2/+/v0.37.0:LICENSE) |
+| `golang.org/x/oauth2` | BSD-3-Clause | [link](https://cs.opensource.google/go/x/oauth2/+/v0.38.0:LICENSE) |
 | `golang.org/x/sys/unix` | BSD-3-Clause | [link](https://cs.opensource.google/go/x/sys/+/v0.50.0:LICENSE) |
 | `golang.org/x/text` | BSD-3-Clause | [link](https://cs.opensource.google/go/x/text/+/v0.44.0:LICENSE) |
 | `golang.org/x/time/rate` | BSD-3-Clause | [link](https://cs.opensource.google/go/x/time/+/v0.15.0:LICENSE) |
@@ -112,17 +112,17 @@ SBOM attached to that release, or:
 | `cookie@1.1.1` | https://github.com/jshttp/cookie |
 | `detect-node-es@1.1.0` | https://github.com/thekashey/detect-node |
 | `get-nonce@1.0.1` | https://github.com/theKashey/get-nonce |
-| `lucide-react@1.68.0` | https://github.com/lucide-icons/lucide |
+| `lucide-react@1.80.0` | https://github.com/lucide-icons/lucide |
 | `react-dom@19.3.1` | https://github.com/react/react |
 | `react-remove-scroll-bar@2.3.8` | https://github.com/theKashey/react-remove-scroll-bar |
 | `react-remove-scroll@2.7.2` | https://github.com/theKashey/react-remove-scroll |
-| `react-router-dom@7.18.5` | https://github.com/remix-run/react-router |
-| `react-router@7.18.5` | https://github.com/remix-run/react-router |
+| `react-router-dom@7.18.7` | https://github.com/remix-run/react-router |
+| `react-router@7.18.7` | https://github.com/remix-run/react-router |
 | `react-style-singleton@2.2.3` | https://github.com/theKashey/react-style-singleton |
 | `react@19.3.1` | https://github.com/react/react |
 | `scheduler@0.28.0` | https://github.com/react/react |
 | `set-cookie-parser@2.7.3` | https://github.com/nfriedly/set-cookie-parser |
-| `tailwind-merge@3.7.0` | https://github.com/dcastil/tailwind-merge |
+| `tailwind-merge@3.7.1` | https://github.com/dcastil/tailwind-merge |
 | `tslib@2.8.1` | https://github.com/Microsoft/tslib |
 | `use-callback-ref@1.3.3` | https://github.com/theKashey/use-callback-ref |
 | `use-sidecar@1.1.3` | https://github.com/theKashey/use-sidecar |

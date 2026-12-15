@@ -8,6 +8,27 @@ English | **한국어**
 
 ## [Unreleased]
 
+### Images
+
+- 두 이미지의 Debian `trixie-slim` 베이스를 `8aa5a7b`로 다시 고정했습니다(#501, #503). Dependabot이
+  감시하지 않는 SSSD e2e 클라이언트 fixture(`tests/sssd-client/Dockerfile`)도 같은 digest로 맞췄습니다.
+- UI 프런트엔드 의존성 그룹 갱신: lucide-react 1.80.0, react-router-dom 7.18.7, Vite 8.3.8,
+  Playwright 1.65.1, oxlint 1.95.0 등(#504).
+
+### Changed
+
+- UI 백엔드: `github.com/coreos/go-oidc/v3` 3.22.0, `github.com/go-jose/go-jose/v4` 4.1.9,
+  `github.com/labstack/echo/v4` 4.16.6, `golang.org/x/oauth2` 0.38.0(#508). 네 모듈 모두 배포 후
+  7일이 지났습니다. 2026-12-09에 나온 `golang.org/x/{crypto,net,text}` 릴리스는
+  `docs/dependency-policy.md`의 cooling window가 지날 때까지 보류합니다.
+
+### Tests and CI
+
+- `scripts/verify-chart-schema.sh`가 렌더링한 모든 프로파일을 Kubernetes 1.32.0과 함께 1.37.4
+  스키마로도 검증합니다(`KUBERNETES_VERSIONS`로 목록 변경 가능). kind e2e 클러스터는 이미 kind
+  v0.33.0의 기본 노드 이미지인 Kubernetes 1.37.0에서 실행됩니다.
+- GitHub Actions 갱신(#505).
+
 ## [0.3.3] — 2026-12-15
 
 보안·유지보수 릴리스입니다: UI 백엔드에서 도달 가능한 표준 라이브러리 취약점 5건에 대한 아래 Go 툴체인과
