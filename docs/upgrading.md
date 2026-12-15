@@ -257,3 +257,9 @@ and SSO cookies are scoped to the prefix
 No action required: no configuration change. OpenLDAP moves from 2.6.15 to 2.6.16
 (`appVersion` `2.6.16`), a patch release inside 2.6.x, which is the upgrade path CI tests
 in place on every run.
+
+### 0.3.2 → 0.3.3
+
+No action required: no configuration change. OpenLDAP stays at 2.6.16; the UI backend and
+exporter are rebuilt with Go 1.27.5 and `golang.org/x/net` v0.64.0 for reachable
+standard-library advisories.

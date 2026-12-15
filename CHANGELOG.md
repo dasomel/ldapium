@@ -10,6 +10,13 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ## [Unreleased]
 
+## [0.3.3] — 2026-12-15
+
+Security and maintenance release: the Go toolchain and `golang.org/x/net` fixes below for
+five standard-library advisories reachable from the UI backend, plus new troubleshooting and
+upgrading guides. No configuration change is required; upgrading from 0.3.2 is an image/chart
+version bump. `appVersion` stays `2.6.16`.
+
 ### Security
 
 - Go toolchain `golang:1.27.5` (was 1.27.4) for the UI backend and exporter image builders,
@@ -986,6 +993,7 @@ rather than assumed.
   live directory and its failure modes verified, but the CI wiring around it
   is new.
 
+[0.3.3]: https://github.com/dasomel/ldapium/releases/tag/v0.3.3
 [0.3.2]: https://github.com/dasomel/ldapium/releases/tag/v0.3.2
 [0.3.1]: https://github.com/dasomel/ldapium/releases/tag/v0.3.1
 [0.3.0]: https://github.com/dasomel/ldapium/releases/tag/v0.3.0

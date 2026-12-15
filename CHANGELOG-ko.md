@@ -8,6 +8,12 @@ English | **한국어**
 
 ## [Unreleased]
 
+## [0.3.3] — 2026-12-15
+
+보안·유지보수 릴리스입니다: UI 백엔드에서 도달 가능한 표준 라이브러리 취약점 5건에 대한 아래 Go 툴체인과
+`golang.org/x/net` 수정, 새 문제 해결·업그레이드 가이드가 포함됩니다. 설정 변경은 필요 없으며 0.3.2에서는
+이미지/chart 버전만 올리면 됩니다. `appVersion`은 `2.6.16` 그대로입니다.
+
 ### Security
 
 - UI backend와 exporter 이미지 빌더의 Go 툴체인을 `golang:1.27.5`(이전 1.27.4)로, `ui/backend/go.mod`를
@@ -237,6 +243,7 @@ OpenLDAP는 이제 업스트림 2.6.15에 패치 하나를 더한 것이므로 �
 - 0.1.0은 첫 릴리스이므로 기존 버전에서의 upgrade path를 약속하지 않습니다.
 - e2e workflow는 새로 구성되었으므로 독립 환경에서 지속적인 검증이 필요합니다.
 
+[0.3.3]: https://github.com/dasomel/ldapium/releases/tag/v0.3.3
 [0.3.2]: https://github.com/dasomel/ldapium/releases/tag/v0.3.2
 [0.3.1]: https://github.com/dasomel/ldapium/releases/tag/v0.3.1
 [0.3.0]: https://github.com/dasomel/ldapium/releases/tag/v0.3.0
