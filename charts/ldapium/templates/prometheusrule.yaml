@@ -77,7 +77,7 @@ spec:
             replica: {{ $peer | quote }}
           annotations:
             summary: "LDAPium replication peer has not received this provider's writes"
-            description: "{{ "{{ $labels.pod }}" }} holds a contextCSN of its own, but {{ $peer }} has reported none for it for {{ $missingFor }}."
+            description: "{{ "{{ $labels.pod }}" }} holds a contextCSN of its own, but the exporter has had no replication delta for {{ $peer }} for {{ $missingFor }}."
         {{- end }}
         {{- end }}
         {{- end }}

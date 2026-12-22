@@ -227,6 +227,9 @@ that file is trusted, with it empty only the system roots (a ca.crt in the Secre
 */}}
 {{- define "ldapium.exporterCAFile" -}}
 {{- if and .Values.tls.enabled .Values.tls.caFile .Values.metrics .Values.metrics.enabled (eq (include "ldapium.replicationEnabled" .) "true") -}}
+{{- if or (eq .Values.tls.caFile .Values.tls.keyFile) (eq (base .Values.tls.caFile) "tls.key") -}}
+{{- fail "tls.caFile points at the private key; it must be a CA certificate (the metrics sidecar gets a copy of it)." -}}
+{{- end -}}
 {{- .Values.tls.caFile -}}
 {{- end -}}
 {{- end -}}

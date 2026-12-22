@@ -71,3 +71,10 @@ trust "caFile shipped in the image: no mount" \
 out=$(sidecar "${tls[@]}" --set tls.caFile=/etc/openldap/tls/ca.crt --set metrics.enabled=false)
 [[ "$out" == "$none" ]] || { echo "FAIL: metrics off: got $out" >&2; exit 1; }
 echo "PASS: metrics off: no sidecar, no CA volume"
+for key in tls.key server.key; do
+  if err=$(sidecar "${tls[@]}" --set tls.keyFile="/etc/openldap/tls/$key" --set tls.caFile="/etc/openldap/tls/$key" 2>&1); then
+    echo "FAIL: caFile set to the private key ($key) rendered" >&2; exit 1
+  fi
+  [[ "$err" == *"points at the private key"* ]] || { echo "FAIL: $key: unexpected error: $err" >&2; exit 1; }
+done
+echo "PASS: caFile set to the private key is refused"

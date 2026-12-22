@@ -8,6 +8,14 @@ English | **한국어**
 
 ## [Unreleased]
 
+### Security
+
+- `openldap_exporter`를 v2.9.32(이전 v2.9.18)로 올려 서버 이미지의 바이너리에 `golang.org/x/net` v0.64.0
+  (이전 v0.57.0)과 `golang.org/x/crypto` v0.60.0(이전 v0.56.0)이 포함됩니다. 2026-12-17 Trivy 스캔은 이전
+  x/net에서 CVE-2026-97047, CVE-2026-97044, CVE-2026-78661, CVE-2026-78669(HIGH) 등을 보고했습니다(#514).
+  exporter에서 도달 가능한지는 확인되지 않았습니다. `image/Dockerfile`의 별도 `golang.org/x/crypto`
+  override는 제거했습니다.
+
 ### Images
 
 - 두 이미지의 Debian `trixie-slim` 베이스를 `8aa5a7b`로 다시 고정했습니다(#501, #503). Dependabot이
@@ -28,6 +36,14 @@ English | **한국어**
   스키마로도 검증합니다(`KUBERNETES_VERSIONS`로 목록 변경 가능). kind e2e 클러스터는 이미 kind
   v0.33.0의 기본 노드 이미지인 Kubernetes 1.37.0에서 실행됩니다.
 - GitHub Actions 갱신(#505).
+
+### Fixed
+
+- 모니터링: 새 경보 `LDAPiumReplicationPeerMissing`은 provider에 자체 쓰기가 있는데 설정된 peer가 이를 한 번도
+  받지 못했을 때 울립니다(serverID 1-9). exporter에 그런 peer의 series가 없어 지연·불일치 경보로는 알 수
+  없던 경우입니다(#520).
+- 모니터링: 메트릭 sidecar가 `ldaps://` peer를 `tls.caFile`로 검증합니다. 이전에는 사설 CA를 쓰면 peer에
+  접속하지 못해 복제 메트릭과 경보에 데이터가 없었습니다(#521).
 
 ## [0.3.3] — 2026-12-15
 
