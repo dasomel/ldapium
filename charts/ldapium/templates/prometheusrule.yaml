@@ -49,6 +49,41 @@ spec:
             summary: "LDAPium contextCSN divergence is critical"
             description: "At least one replication peer contextCSN has diverged by more than the critical threshold from the local provider."
 
+        {{- /* The exporter has no openldap_replication_delta series for a peer that holds no
+        contextCSN of the local serverID, so the two rules above cannot see it. Expected pairs come
+        from the same peer list the exporter gets; "own contextCSN present" excludes a provider that
+        never took a write. Needs the `pod` target label (Prometheus Operator adds it).
+        Not rendered with tls.enabled: the sidecar mounts no CA, so it cannot verify an ldaps://
+        peer and every delta would be missing. Only serverID 1-9: the exporter parses the hex SID
+        as decimal, so from 10 up it drops or misreads the node's own SID. */}}
+        {{- if and (eq (include "ldapium.replicationEnabled" .) "true") (not .Values.tls.enabled) }}
+        {{- $root := . }}
+        {{- $missingFor := .Values.metrics.prometheusRule.replicationPeerMissingFor | default "15m" }}
+        {{- range $i, $self := splitList "," (include "ldapium.replicationPeers" .) }}
+        {{- if lt $i 9 }}
+        {{- range $j, $peer := splitList "," (include "ldapium.replicationPeers" $root) }}
+        {{- if ne $i $j }}
+        {{- $selector := printf "namespace=%q,service=\"%s-metrics\",pod=\"%s-%d\"" $root.Release.Namespace (include "ldapium.fullname" $root) (include "ldapium.fullname" $root) $i }}
+        - alert: LDAPiumReplicationPeerMissing
+          expr: |
+            max by (namespace, service, pod) (openldap_monitor_replication{ {{- $selector }},id="{{ printf "%03x" (add1 $i) }}",type="gt"})
+            unless on (namespace, service, pod)
+            openldap_replication_delta{ {{- $selector }},replica="{{ $peer }}"}
+          for: {{ $missingFor }}
+          labels:
+            severity: critical
+            release: {{ $root.Release.Name }}
+            pod: {{ printf "%s-%d" (include "ldapium.fullname" $root) $i | quote }}
+            replica: {{ $peer | quote }}
+          annotations:
+            summary: "LDAPium replication peer has not received this provider's writes"
+            description: "{{ "{{ $labels.pod }}" }} holds a contextCSN of its own, but {{ $peer }} has reported none for it for {{ $missingFor }}."
+        {{- end }}
+        {{- end }}
+        {{- end }}
+        {{- end }}
+        {{- end }}
+
         - alert: LDAPiumConnectionSaturation
           # `ignoring(dn)` is load-bearing. Both sides are the same metric
           # distinguished only by dn, so a plain division finds no matching
