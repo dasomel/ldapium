@@ -457,6 +457,7 @@ jobs:
             --set tls.enabled=true \
             --set tls.existingSecret=ldapium-tls \
             --set tls.caFile=/etc/openldap/tls/ca.crt \
+            --set metrics.enabled=true \
             --wait --timeout 5m
       - name: Verify LDAPS and strict certificate validation
         env:
@@ -514,6 +515,21 @@ jobs:
               echo "PASS: provider $ordinal converged over LDAPS"
             done
           fi
+
+      - name: Verify the exporter reads its peers over LDAPS
+        if: matrix.replicas > 1
+        run: |
+          set -euo pipefail
+          # A write on provider 1, so that providers 0 and 1 each hold a contextCSN of their own (#521).
+          kubectl -n directory exec directory-ldapium-1 -c openldap -- sh -c \
+            'printf "dn: uid=tls-metrics,dc=example,dc=org\nobjectClass: inetOrgPerson\nuid: tls-metrics\ncn: m\nsn: m\n" | ldapadd -x -H ldap://127.0.0.1 -D "cn=admin,dc=example,dc=org" -w "$LDAP_ADMIN_PASSWORD"'
+          for pod in 0 1; do
+            i=0
+            until [ "$(kubectl get --raw "/api/v1/namespaces/directory/pods/directory-ldapium-${pod}:9330/proxy/metrics" | grep -c '^openldap_replication_delta{replica="ldaps://')" -eq 2 ]; do
+              i=$((i + 1)); [ "$i" -lt 30 ] || { echo "::error::provider $pod has no delta for both peers"; exit 1; }; sleep 5
+            done
+            echo "PASS: provider $pod reports both peers over LDAPS"
+          done
 
       - name: Verify StartTLS on port 389
         run: |

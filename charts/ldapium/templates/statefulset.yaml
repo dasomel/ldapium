@@ -300,6 +300,14 @@ spec:
             - name: LDAP_REPLICATION_ENABLED
               value: "false"
             {{- end }}
+            {{- with include "ldapium.exporterCAFile" . }}
+            # Go reads SSL_CERT_DIR besides SSL_CERT_FILE; an empty path keeps the public roots
+            # out, as syncrepl does when tls.caFile is set.
+            - name: SSL_CERT_FILE
+              value: {{ ternary "/etc/openldap/tls-ca/ca.crt" . (ne (include "ldapium.exporterCAKey" $) "") | quote }}
+            - name: SSL_CERT_DIR
+              value: /nonexistent
+            {{- end }}
           command: ["/bin/sh", "-c"]
           args:
             - |
@@ -323,6 +331,13 @@ spec:
               exec /usr/local/bin/openldap_exporter $args
           resources:
             {{- toYaml .Values.metrics.resources | nindent 12 }}
+          {{- if include "ldapium.exporterCAKey" . }}
+          volumeMounts:
+            # The CA certificate only: the sidecar never sees tls.key.
+            - name: metrics-ca
+              mountPath: /etc/openldap/tls-ca
+              readOnly: true
+          {{- end }}
         {{- end }}
       volumes:
         - name: run
@@ -333,6 +348,16 @@ spec:
         - name: tls
           secret:
             secretName: {{ .Values.tls.existingSecret }}
+        {{- end }}
+        {{- with include "ldapium.exporterCAKey" . }}
+        - name: metrics-ca
+          secret:
+            secretName: {{ $.Values.tls.existingSecret }}
+            # A missing key already stops the openldap container; do not also block the pod's volumes.
+            optional: true
+            items:
+              - key: {{ . | quote }}
+                path: ca.crt
         {{- end }}
         {{- if and .Values.seed.enabled .Values.seed.ldifs }}
         - name: seed

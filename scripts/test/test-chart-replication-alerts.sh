@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# #520: when LDAPiumReplicationPeerMissing is rendered, and for which pod/peer pairs. Helm renders only.
-# The rule's behaviour is covered by tests/prometheus/alerts_test.yaml.
+# Helm renders only, for the exporter's view of its replication peers.
+# #520: when LDAPiumReplicationPeerMissing is rendered, and for which pod/peer pairs (the rule's
+# behaviour is covered by tests/prometheus/alerts_test.yaml).
+# #521: what the metrics sidecar trusts for ldaps:// peers. It must match slapd's syncrepl:
+# tls.caFile when set and only that, otherwise the image's system roots; never the private key.
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -24,7 +27,47 @@ check() {
 
 check "single replica" 0 --set replicaCount=1
 check "replication disabled" 0 --set replicaCount=3 --set replication.enabled=false
-check "TLS replication" 0 --set replicaCount=3 --set tls.enabled=true --set tls.existingSecret=t
+check "TLS replication" 6 --set replicaCount=3 --set tls.enabled=true --set tls.existingSecret=t
 check "two providers" 2 --set replicaCount=2
 check "three providers" 6 --set replicaCount=3
 check "serverID 10 and up are not subjects" 90 --set replicaCount=11
+
+# The metrics container and the pod volumes of the StatefulSet, as JSON.
+sidecar() {
+  helm template alerts "${repo_root}/charts/ldapium" --namespace directory \
+    --set auth.adminPassword=render-only --set metrics.enabled=true --set replicaCount=3 "$@" \
+    --show-only templates/statefulset.yaml |
+    yq -o=json -I=0 '.spec.template.spec | {
+      "env": [.containers[] | select(.name == "metrics") | .env[] | select(.name == "SSL_*") | .name + "=" + .value],
+      "mounts": [.containers[] | select(.name == "metrics") | .volumeMounts // [] | .[] | .name + ":" + .mountPath],
+      "ca": [.volumes[] | select(.name == "metrics-ca") | .secret | .secretName + " " + (.optional | tostring) + " " + (.items[] | .key + ">" + .path)]
+    }'
+}
+
+trust() {
+  local name="$1" want="$2" got
+  shift 2
+  got=$(sidecar "$@")
+  [[ "$got" == "$want" ]] || { echo "FAIL: $name: want $want, got $got" >&2; exit 1; }
+  echo "PASS: $name"
+}
+
+tls=(--set tls.enabled=true --set tls.existingSecret=server-tls)
+none='{"env":[],"mounts":[],"ca":[]}'
+only='"SSL_CERT_DIR=/nonexistent"'
+trust "TLS off: nothing added" "$none" --set tls.caFile=/etc/openldap/tls/ca.crt
+trust "no caFile: system roots, as syncrepl" "$none" "${tls[@]}"
+trust "single replica: nothing added" "$none" "${tls[@]}" --set tls.caFile=/etc/openldap/tls/ca.crt --set replicaCount=1
+trust "replication off: nothing added" "$none" "${tls[@]}" --set tls.caFile=/etc/openldap/tls/ca.crt --set replication.enabled=false
+trust "caFile in the Secret: that key only" \
+  "{\"env\":[\"SSL_CERT_FILE=/etc/openldap/tls-ca/ca.crt\",$only],\"mounts\":[\"metrics-ca:/etc/openldap/tls-ca\"],\"ca\":[\"server-tls true ca.crt>ca.crt\"]}" \
+  "${tls[@]}" --set tls.caFile=/etc/openldap/tls/ca.crt
+trust "caFile under another key" \
+  "{\"env\":[\"SSL_CERT_FILE=/etc/openldap/tls-ca/ca.crt\",$only],\"mounts\":[\"metrics-ca:/etc/openldap/tls-ca\"],\"ca\":[\"server-tls true root.pem>ca.crt\"]}" \
+  "${tls[@]}" --set tls.caFile=/etc/openldap/tls/root.pem
+trust "caFile shipped in the image: no mount" \
+  "{\"env\":[\"SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt\",$only],\"mounts\":[],\"ca\":[]}" \
+  "${tls[@]}" --set tls.caFile=/etc/ssl/certs/ca-certificates.crt
+out=$(sidecar "${tls[@]}" --set tls.caFile=/etc/openldap/tls/ca.crt --set metrics.enabled=false)
+[[ "$out" == "$none" ]] || { echo "FAIL: metrics off: got $out" >&2; exit 1; }
+echo "PASS: metrics off: no sidecar, no CA volume"

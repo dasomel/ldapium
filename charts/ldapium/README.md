@@ -164,6 +164,22 @@ The certificate has to cover both names a peer may connect to: the Service,
 `*.<release>-ldapium-headless.<ns>.svc.<clusterDomain>`, which is the one
 syncrepl uses.
 
+### Private CA, replication and metrics
+
+A private CA needs `tls.caFile`: with it empty, syncrepl verifies peers
+against the image's public roots only and does not read `ca.crt` from the
+Secret, so replication fails. With it set, only that CA file is trusted.
+
+The metrics sidecar follows the same rule, so that it can read its peers'
+`contextCSN` over `ldaps://`. It gets a copy of the CA file alone (never
+`tls.key`); `tls.caFile` must therefore be a key of the TLS Secret
+(`/etc/openldap/tls/<key>`) or a file shipped in the image. The exporter is
+stricter than OpenLDAP in one way: a peer certificate needs a subject
+alternative name, a CN alone is rejected.
+
+The exporter, like `slapd`, loads the CA once: after a CA change, restart the
+pods as below.
+
 ### Renewing a certificate
 
 `slapd` reads its key material once, at startup. Updating the Secret replaces
@@ -1024,7 +1040,7 @@ and nothing here has verified it — check it against your own metric.
 | `LDAPiumExporterDown` | no scrape for 5m | Is the pod up at all? The exporter shares the pod, so this is often "the server is gone", not "metrics are gone". `kubectl get pods`, then the container's logs. |
 | `LDAPiumReplicationLag` | a peer is more than `replicationLagThreshold` seconds behind for `replicationLagFor` | Compare `contextCSN` on each provider (`ldapsearch -b <rootDN> -s base contextCSN`). A peer that is behind and catching up is different from one that has stopped: check its syncrepl errors in the log. |
 | `LDAPiumContextCSNDivergence` | contextCSN delta exceeds `replicationDivergenceThreshold` seconds for `replicationDivergenceFor` | Critical replication desynchronization. Check syncrepl logs on both providers, clock synchronization (NTP), and disk space. |
-| `LDAPiumReplicationPeerMissing` | a provider has a `contextCSN` of its own but a configured peer has reported none for it for `replicationPeerMissingFor` (default 15m): that direction has never replicated, or the exporter restarted while the peer was unreachable | Compare `contextCSN` on both providers and read the peer's syncrepl errors. Allow for a new or wiped node's first sync. **Not rendered with `tls.enabled`** (the exporter has no CA for `ldaps://` peers); covers serverID 1-9 only; needs the `pod` target label, which Prometheus Operator adds. |
+| `LDAPiumReplicationPeerMissing` | a provider has a `contextCSN` of its own but a configured peer has reported none for it for `replicationPeerMissingFor` (default 15m): that direction has never replicated, or the exporter restarted while the peer was unreachable | Compare `contextCSN` on both providers and read the peer's syncrepl errors. Allow for a new or wiped node's first sync. With `tls.enabled`, the exporter trusts what syncrepl trusts (see [TLS](#tls)); unlike OpenLDAP it rejects a certificate that names the peer only in its CN, so peer certificates need SANs. Covers serverID 1-9 only; needs the `pod` target label, which Prometheus Operator adds. |
 | `LDAPiumConnectionSaturation` | connections exceed `connectionSaturationPercent` of the file-descriptor ceiling for 10m | Who is connecting: `cn=Connections,cn=Monitor`. The ceiling comes from the container's open-file limit (`LDAP_MAX_OPEN_FILES`, `ldap.maxOpenFiles`); raise it only after ruling out a client that never closes connections, which is the more common cause. |
 | `LDAPiumBackupFailed` | a backup Job reports failure for `backupFailureFor` | `kubectl logs job/<fullname>-backup-<id>`. The run either could not reach the directory or could not write the PVC; both are in the log. |
 | `LDAPiumBackupStale` | the newest completed backup is older than `backupMaxAgeSeconds`, for 10m | The CronJob may be suspended, unschedulable, or failing before it completes. Note this fires on *age*, so it also catches a CronJob that silently stopped being created at all. |

@@ -53,10 +53,10 @@ spec:
         contextCSN of the local serverID, so the two rules above cannot see it. Expected pairs come
         from the same peer list the exporter gets; "own contextCSN present" excludes a provider that
         never took a write. Needs the `pod` target label (Prometheus Operator adds it).
-        Not rendered with tls.enabled: the sidecar mounts no CA, so it cannot verify an ldaps://
-        peer and every delta would be missing. Only serverID 1-9: the exporter parses the hex SID
+        With TLS the sidecar trusts what syncrepl trusts (ldapium.exporterCAFile), so a peer it
+        cannot verify is one syncrepl cannot verify either. Only serverID 1-9: the exporter parses the hex SID
         as decimal, so from 10 up it drops or misreads the node's own SID. */}}
-        {{- if and (eq (include "ldapium.replicationEnabled" .) "true") (not .Values.tls.enabled) }}
+        {{- if eq (include "ldapium.replicationEnabled" .) "true" }}
         {{- $root := . }}
         {{- $missingFor := .Values.metrics.prometheusRule.replicationPeerMissingFor | default "15m" }}
         {{- range $i, $self := splitList "," (include "ldapium.replicationPeers" .) }}
