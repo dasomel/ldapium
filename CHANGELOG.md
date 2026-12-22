@@ -10,6 +10,15 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ## [Unreleased]
 
+### Security
+
+- `openldap_exporter` v2.9.32 (was v2.9.18), so the binary in the server image carries
+  `golang.org/x/net` v0.64.0 (was v0.57.0) and `golang.org/x/crypto` v0.60.0 (was v0.56.0):
+  the 2026-12-17 Trivy scan reported CVE-2026-97047, CVE-2026-97044, CVE-2026-78661 and
+  CVE-2026-78669 (HIGH) in the old x/net, among other findings (#514). Reachability from
+  the exporter was not established. The separate `golang.org/x/crypto` override in
+  `image/Dockerfile` is gone.
+
 ### Images
 
 - Debian `trixie-slim` base re-pinned to `8aa5a7b` in both images (#501, #503) and in the
