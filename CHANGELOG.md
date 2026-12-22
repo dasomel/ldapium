@@ -40,6 +40,14 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   clusters already run Kubernetes 1.37.0, kind v0.33.0's default node image.
 - GitHub Actions updated (#505).
 
+### Fixed
+
+- Monitoring: new alert `LDAPiumReplicationPeerMissing` fires when a provider has writes of its own
+  but a configured peer never received any (serverID 1-9). The lag and divergence alerts cannot
+  see that case, because the exporter has no series for such a peer (#520).
+- Monitoring: the metrics sidecar now verifies `ldaps://` peers against `tls.caFile`. With a
+  private CA it could not connect to them, so replication metrics and alerts had no data (#521).
+
 ## [0.3.3] — 2026-12-15
 
 Security and maintenance release: the Go toolchain and `golang.org/x/net` fixes below for
