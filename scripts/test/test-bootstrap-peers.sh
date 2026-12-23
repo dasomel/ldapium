@@ -464,6 +464,7 @@ printf 'dn: ou=seeded,%s\nobjectClass: organizationalUnit\nou: seeded\n' "$base"
 
 for cell in ${CELLS:-outage late6 late60 latelong wrongpw partial wronghost sepid kill9 new ordered override tls writes}; do
   echo "== cell $cell"
+  reset
   "cell_$cell"
 done
 
