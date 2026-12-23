@@ -5,11 +5,13 @@
 # new directory only when every peer is proven empty; otherwise it joins or waits.
 #
 # Usage: scripts/test/test-bootstrap-peers.sh [image]
-#   image defaults to ldapium:e2e. Requires Docker. CELLS (default "outage late6 late60
-#   latelong wrongpw partial wronghost sepid kill9 new ordered override tls writes") selects cells; PREFIX
-#   (default ldapium-bp528) names the resources; LATE_LONG (default 200) is the delay of
-#   the latelong cell; RECHECK (default "30 90") the seconds after convergence at which the
-#   nodes are compared again. Only "$PREFIX-*-$$" resources are removed on exit.
+#   image defaults to ldapium:e2e. Requires Docker. CELLS selects cells (default: all, see
+#   the end of the file); JOBS (default 4) cells run at once, each with its own containers
+#   (up to 3 per cell); PREFIX (default ldapium-bp528) names the resources; LATE_LONG
+#   (default 200) is the delay of the latelong cell; RECHECK (default "30 90") the seconds
+#   after convergence at which the nodes are compared again; SEEDED (default 3000) the
+#   entries of the liveness and interrupted cells. Only "$PREFIX-*-$$" resources are
+#   removed on exit.
 set -euo pipefail
 # Never pipe into `grep -q` (SIGPIPE + pipefail): match captured variables.
 
@@ -20,12 +22,15 @@ pw="bootstrapPeersPw1"
 prefix="${PREFIX:-ldapium-bp528}"
 late_long="${LATE_LONG:-200}"
 recheck="${RECHECK:-30 90}"
+jobs_max="${JOBS:-4}"
+seeded="${SEEDED:-3000}"
 net="${prefix}-net-$$"
 certs="${prefix}-certs-$$"
 seed="${prefix}-seed-$$"
 ldapi="ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi"
 override=/var/lib/openldap/run/confirm-new-cluster
 tmp="$(mktemp -d)"
+all_cells="outage late6 late60 latelong wrongpw partial wronghost sepid kill9 new ordered override tls writes existing interrupted liveness unicode ownpos hardening tmpfiles backoff"
 fail=0
 scheme=ldap
 port=389
@@ -37,13 +42,15 @@ node() { printf '%s-n%s-%s' "$prefix" "$1" "$$"; }
 
 remove_node() { # n -> container and its volumes (the "volume lost" case)
   docker rm -fv "$(node "$1")" >/dev/null 2>&1 || true
-  docker volume rm -f "$(node "$1")-cfg" "$(node "$1")-data" >/dev/null 2>&1 || true
+  docker volume rm -f "$(node "$1")-cfg" "$(node "$1")-data" "$(node "$1")-run" >/dev/null 2>&1 || true
 }
 reset() { local i; for i in 1 2 3; do remove_node "$i"; done; scheme=ldap; port=389; }
 # shellcheck disable=SC2317,SC2329 # invoked via the EXIT trap below
 cleanup() {
-  reset
-  docker volume rm -f "$certs" "$seed" >/dev/null 2>&1 || true
+  local c
+  # shellcheck disable=SC2030,SC2031 # each cell renames its resources in its own subshell
+  for c in $all_cells; do (prefix="${prefix}-$c"; reset); done
+  docker volume rm -f "$certs" "$seed" "${seed}-many" >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
   rm -rf "$tmp"
 }
@@ -194,7 +201,7 @@ outage_run() { # label [docker run args...]
   outage_lose_1
   start 1 "$@"
   ready 1
-  sleep 15
+  sleep 8
   expect_waiting 1 "$label"
   docker start "$(node 2)" >/dev/null
   ready 2
@@ -238,7 +245,7 @@ cell_wrongpw() {
   # sessionlog=0: the #524 query would otherwise stop the start for its own reason
   start 1 -e LDAP_REPLICATION_PASSWORD=notTheAdminPassword -e LDAP_REPLICATION_SESSIONLOG=0
   ready 1
-  sleep 30
+  sleep 15
   expect_waiting 1 "wrong replication password"
   if [ "$(dump 2)" = "$before" ] && [ "$(dump 3)" = "$before" ]; then
     ok "wrong replication password: peers kept their data"
@@ -258,7 +265,7 @@ cell_partial() {
   start 2
   ready 1
   ready 2
-  sleep 30
+  sleep 15
   expect_waiting 1 "one peer empty, one down"
   check "one peer empty, one down: node 2 stays empty (rc 32)" test "$(admin_rc 2)" = 32
 }
@@ -272,7 +279,7 @@ cell_wronghost() {
   start 2 -e LDAP_REPLICATION_PEERS="$list"
   ready 1
   ready 2
-  sleep 20
+  sleep 10
   expect_waiting 1 "wrong host in the peer list"
   local l
   l="$(logs 1)"
@@ -292,7 +299,7 @@ cell_sepid() {
   ready 3
   start 1 -e LDAP_REPLICATION_BIND_DN="uid=repl,$base" -e LDAP_REPLICATION_PASSWORD=replicaPeersPw1 -e LDAP_REPLICATION_SESSIONLOG=0
   ready 1
-  sleep 20
+  sleep 10
   local l
   l="$(logs 1)"
   if has "$l" "peer already has the base DIT" && ! has "$l" "loading base DN"; then
@@ -370,15 +377,14 @@ cell_override() {
   # refused while a peer has data: confirmation and data arrive before the next look
   cluster
   outage_lose_1
-  start 1
+  start 1 -v "$(node 1)-run:/var/lib/openldap/run"
   ready 1
   sleep 8
   expect_waiting 1 "override with a data peer"
   docker pause "$(node 1)" >/dev/null
   docker start "$(node 2)" >/dev/null
   ready 2
-  : > "$tmp/confirm"
-  docker cp "$tmp/confirm" "$(node 1):$override"
+  docker run --rm -v "$(node 1)-run:/r" --entrypoint touch "$image" /r/confirm-new-cluster
   docker unpause "$(node 1)" >/dev/null
   has_dir 1 90 || bad "override with a data peer: node 1 never joined"
   docker start "$(node 3)" >/dev/null
@@ -441,7 +447,7 @@ cell_writes() {
   sleep 3
   start 1
   has_dir 1 90 || bad "writes while joining: node 1 never joined"
-  sleep 10
+  sleep 5
   touch "$tmp/stop"
   wait "$writer"
   rm -f "$tmp/stop"
@@ -457,15 +463,303 @@ cell_writes() {
   fi
 }
 
+data_sum() { # n -> checksum of the database file on node n's data volume
+  docker run --rm --entrypoint sh -v "$(node "$1")-data:/d" "$image" -c 'sha256sum /d/mdb/data.mdb 2>/dev/null || echo gone'
+}
+wipe_config() { # n: the configuration volume is lost, the data volume is kept
+  docker rm -f "$(node "$1")" >/dev/null
+  docker volume rm -f "$(node "$1")-cfg" >/dev/null
+}
+exit_of() { # n seconds -> exit code, or "running"
+  local w=0
+  while running "$1" && [ "$w" -lt "$2" ]; do sleep 1; w=$((w + 1)); done
+  if running "$1"; then echo running; else docker inspect -f '{{.State.ExitCode}}' "$(node "$1")"; fi
+}
+solo() { start "$1" -e LDAP_REPLICATION_ENABLED=false "${@:2}"; }
+
+# refuses <label> <node>: it exits, says why, and the database file is byte-identical.
+refuses() {
+  local rc l
+  rc="$(exit_of "$2" 60)"
+  l="$(logs "$2")"
+  if [ "$rc" != running ] && [ "$rc" != 0 ] && has "$l" "already holds a database" && [ "$(data_sum "$2")" = "$sum" ]; then
+    ok "$1: refused, database untouched"
+  else
+    bad "$1: not refused or database changed (exit $rc, now $(data_sum "$2"))"
+    printf '%s\n' "$l" | grep -a entrypoint | tail -8 >&2
+  fi
+}
+
+# A database whose configuration volume is lost must survive every mode.
+cell_existing() {
+  local sum i
+  solo 1
+  has_dir 1 90 || { bad "existing: no directory"; return; }
+  add_device 1 precious
+  docker stop -t 30 "$(node 1)" >/dev/null
+  sum="$(data_sum 1)"
+  wipe_config 1
+  solo 1
+  refuses "standalone, config volume lost" 1
+  docker start "$(node 1)" >/dev/null
+  refuses "standalone, second start" 1
+  docker rm -f "$(node 1)" >/dev/null
+  start 1
+  refuses "serverID 1, peers unreachable" 1
+  # (no session log look: serverID 2 and up would otherwise wait for the refusing node 1)
+  start 2 -e LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false
+  start 3 -e LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false
+  ready 2
+  ready 3
+  start 1
+  refuses "serverID 1, peers empty" 1
+
+  # The documented recovery: a configuration made with a throwaway data volume, then the
+  # kept data volume.
+  docker rm -f "$(node 1)" >/dev/null
+  docker run -d --name "$(node 1)" -v "$(node 1)-cfg:/etc/openldap/slapd.d" \
+    -e LDAP_ROOT_DN="$base" -e LDAP_ADMIN_PASSWORD="$pw" "$image" >/dev/null
+  has_dir 1 90 || bad "recovery: throwaway start failed"
+  docker rm -fv "$(node 1)" >/dev/null
+  solo 1
+  has_dir 1 90 || bad "recovery: node never came up"
+  check "recovery: the kept entry is back" docker exec "$(node 1)" ldapsearch -x -H "$ldapi" -D "$admin" -w "$pw" -b "cn=precious,$base" -s base
+
+  # serverID 2 takes the database over (unchanged), and a failing attempt keeps it.
+  reset
+  solo 2
+  has_dir 2 90 || { bad "existing: no directory"; return; }
+  add_device 2 precious
+  docker stop -t 30 "$(node 2)" >/dev/null
+  sum="$(data_sum 2)"
+  wipe_config 2
+  start 2 -e LDAP_UNIQUE_ATTRIBUTES=noSuchAttribute528
+  i="$(exit_of 2 60)"
+  if [ "$i" != running ] && [ "$i" != 0 ] && has "$(logs 2)" "discarding" && [ "$(data_sum 2)" = "$sum" ]; then
+    ok "serverID 2, failing bootstrap: database untouched"
+  else
+    bad "serverID 2, failing bootstrap (exit $i): $(data_sum 2)"
+  fi
+  start 2 -e LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false
+  has_dir 2 90 || bad "serverID 2: did not take the database over"
+  check "serverID 2 takes over its database" docker exec "$(node 2)" ldapsearch -x -H "$ldapi" -D "$admin" -w "$pw" -b "cn=precious,$base" -s base
+}
+
+many_seed() { # volume with $seeded entries with passwords (hashed on add: slow on purpose)
+  docker volume create "${seed}-many" >/dev/null
+  awk -v n="$seeded" -v b="$base" 'BEGIN {
+    printf "dn: ou=many,%s\nobjectClass: organizationalUnit\nou: many\n\n", b
+    for (i = 1; i <= n; i++) printf "dn: uid=u%d,ou=many,%s\nobjectClass: inetOrgPerson\nuid: u%d\ncn: u%d\nsn: u\nuserPassword: Seeded-password-%d\n\n", i, b, i, i, i
+  }' | docker run --rm -i --user 0 -v "${seed}-many:/s" --entrypoint sh "$image" -c 'cat > /s/10-many.ldif; chmod 644 /s/10-many.ldif'
+}
+count_many() { # n
+  docker exec "$(node "$1")" ldapsearch -x -LLL -H "$ldapi" -D "$admin" -w "$pw" -b "ou=many,$base" -s one -E pr=500/noprompt 1.1 2>/dev/null | grep -c '^dn:' || true
+}
+seeding() { # n: wait until the seed is being applied
+  local w=0
+  until has "$(logs "$1")" "applying seed file"; do
+    [ "$w" -lt 90 ] || return 1
+    sleep 1
+    w=$((w + 1))
+  done
+}
+
+# SIGKILL in the middle of the seed: the next start cleans up what it made and retries.
+cell_interrupted() {
+  local sum
+  many_seed
+  solo 1 -v "${seed}-many:/opt/ldifs:ro"
+  seeding 1 || bad "interrupted: seeding never started"
+  sleep 1
+  docker kill -s KILL "$(node 1)" >/dev/null
+  docker start "$(node 1)" >/dev/null
+  if has_dir 1 300 && [ "$(count_many 1)" = "$seeded" ] && has "$(logs 1)" "was interrupted"; then
+    ok "killed during the seed: retried, all $seeded entries"
+  else
+    bad "killed during the seed: no recovery ($(count_many 1) of $seeded)"
+    logs 1 | grep -a entrypoint | tail -8 >&2
+  fi
+  # a database put there after the kill is not the bootstrap's own: never removed
+  reset
+  solo 2
+  has_dir 2 90 || bad "interrupted: no donor"
+  docker stop -t 30 "$(node 2)" >/dev/null
+  solo 1 -v "${seed}-many:/opt/ldifs:ro"
+  seeding 1 || bad "interrupted: seeding never started"
+  docker kill -s KILL "$(node 1)" >/dev/null
+  docker run --rm --user 0 -v "$(node 2)-data:/from:ro" -v "$(node 1)-data:/to" --entrypoint sh "$image" -c 'rm -rf /to/* && cp -a /from/. /to/'
+  sum="$(data_sum 1)"
+  docker start "$(node 1)" >/dev/null
+  refuses "foreign database after an interrupted bootstrap" 1
+}
+
+# The chart's liveness probe (every 10 s, 3 failures) must not fail while a node that was
+# waiting, and so already Ready, bootstraps and seeds.
+live_until_started() { # n -> sets live_max (longest run of failed probes, seconds) and live_secs
+  local t0 now fail_since=0
+  t0=$(date +%s)
+  live_max=0
+  while ! has "$(logs "$1")" "starting slapd (pid 1)"; do
+    now=$(date +%s)
+    if docker exec "$(node "$1")" ldapwhoami -Y EXTERNAL -H "$ldapi" >/dev/null 2>&1; then
+      fail_since=0
+    else
+      [ "$fail_since" -ne 0 ] || fail_since=$now
+      [ $((now - fail_since)) -le "$live_max" ] || live_max=$((now - fail_since))
+    fi
+    running "$1" || break
+    [ $((now - t0)) -lt 600 ] || break
+    sleep 1
+  done
+  live_secs=$(($(date +%s) - t0))
+}
+cell_liveness() {
+  many_seed
+  local i
+  start 1 -v "${seed}-many:/opt/ldifs:ro"
+  ready 1
+  sleep 5
+  expect_waiting 1 "liveness"
+  start 2
+  start 3
+  live_until_started 1
+  check "waiting node answers the probe while it bootstraps (longest failure ${live_max}s of ${live_secs}s)" test "$live_max" -lt 20
+  has_dir 1 120 || bad "liveness: no directory"
+  check "liveness: all $seeded seeded entries" test "$(count_many 1)" = "$seeded"
+  if docker exec "$(node 1)" sh -c 'ls /tmp/ldapium-wait.* >/dev/null 2>&1'; then bad "liveness: temporary slapd directory left"; else ok "liveness: temporary slapd gone"; fi
+  i="$(docker exec "$(node 1)" sh -c 'cat /proc/[0-9]*/comm' | grep -c '^slapd$' || true)"
+  check "liveness: one slapd process is left (${i})" test "$i" = 1
+}
+
+cell_unicode() {
+  local base="dc=example,o=회사" admin i
+  admin="cn=admin,${base}"
+  for i in 1 2 3; do start "$i" -e LDAP_ROOT_DN="$base"; done
+  for i in 1 2 3; do ready "$i"; done
+  if has_dir 1 120 && has_dir 2 90 && has_dir 3 90; then
+    ok "non-ASCII suffix: a new cluster gets its directory"
+  else
+    bad "non-ASCII suffix: no directory"
+    logs 1 | grep -a entrypoint | tail -5 >&2
+  fi
+}
+
+# serverID 1 is listed nowhere and position 1 holds another node with data.
+cell_ownpos() {
+  local list
+  solo 2
+  has_dir 2 90 || { bad "own position: no directory"; return; }
+  list="ldap://$(node 2):389,ldap://$(node 3):389"
+  start 3 -e LDAP_SERVER_ID=2 -e LDAP_REPLICATION_PEERS="$list"
+  ready 3
+  start 1 -e LDAP_REPLICATION_PEERS="$list"
+  sleep 15
+  local l
+  l="$(logs 1)"
+  if has "$l" "own position" && ! has "$l" "loading base DN"; then
+    ok "own position holds another node's data: no new directory"
+  else
+    bad "own position holds another node's data: not detected"
+    printf '%s\n' "$l" | grep -a entrypoint | tail -5 >&2
+  fi
+}
+
+refused_rc() { # expected label cmd...
+  local want="$1" label="$2" rc=0
+  shift 2
+  "$@" >/dev/null 2>&1 || rc=$?
+  check "$label (rc $rc)" test "$rc" = "$want"
+}
+
+# The temporary slapd: restricted like the real one, anonymous and cn=config writes
+# refused, only a real `touch` confirms, and password files do not survive a kill.
+cell_hardening() {
+  local n a cfg
+  start 1
+  ready 1
+  sleep 5
+  n="$(node 1)"
+  refused_rc 53 "waiting: anonymous search is refused, not 'no such object'" \
+    docker exec "$n" ldapsearch -x -H ldap://localhost -b "$base" -s base
+  cfg="$(docker exec "$n" ldapsearch -x -LLL -H ldap://localhost -D cn=admin,cn=config -w "$pw" -b cn=config -s base)"
+  for a in olcIdleTimeout olcWriteTimeout olcConnMaxPending olcConnMaxPendingAuth olcSockbufMaxIncoming olcSockbufMaxIncomingAuth olcMaxFilterDepth; do
+    if has "$cfg" "$a: "; then ok "waiting: $a is set"; else bad "waiting: $a is not set"; fi
+  done
+  refused_rc 53 "waiting: cn=config is read-only over the network" \
+    docker exec "$n" sh -c "printf 'dn: cn=config\nchangetype: modify\nreplace: olcLogFile\nolcLogFile: $override\n' | ldapmodify -x -H ldap://localhost -D cn=admin,cn=config -w $pw"
+  docker exec "$n" sh -c "echo x > $override"
+  sleep 6
+  docker exec "$n" ln -s /dev/null "$override"
+  sleep 6
+  docker exec -u 0 "$n" touch "$override"
+  sleep 6
+  expect_waiting 1 "non-empty, symlinked and root-owned confirmation files"
+  check "waiting: ignored confirmations are logged" has "$(logs 1)" "ignoring $override"
+}
+
+# A SIGKILL skips every trap: the next start must still remove the password files.
+cell_tmpfiles() {
+  local n count
+  start 1
+  ready 1
+  sleep 5
+  n="$(node 1)"
+  docker kill -s KILL "$n" >/dev/null
+  docker start "$n" >/dev/null
+  ready 1
+  sleep 5
+  count="$(docker exec "$n" find /tmp -name peer-admin-pw | wc -l | tr -d ' ')"
+  check "kill -9: only the running start's password files are in /tmp (${count})" test "$count" = 1
+}
+
+cell_backoff() {
+  # a wrong password for a separate replication account must not be retried every round
+  local i binds
+  solo 2
+  has_dir 2 90 || { bad "backoff: no directory"; return; }
+  printf 'dn: uid=repl,%s\nchangetype: add\nobjectClass: inetOrgPerson\nuid: repl\ncn: repl\nsn: repl\nuserPassword: replicaPeersPw1\n' "$base" | modify 2
+  i="ldap://$(node 1):389,ldap://$(node 2):389"
+  start 1 -e LDAP_REPLICATION_PEERS="$i" -e LDAP_ADMIN_PASSWORD=otherAdminPw1 -e LDAP_REPLICATION_BIND_DN="uid=repl,$base" \
+    -e LDAP_REPLICATION_PASSWORD=wrongReplPw1 -e LDAP_REPLICATION_SESSIONLOG=0
+  ready 1
+  sleep 40
+  binds="$(logs 2 | grep -c "BIND dn=\"uid=repl,$base\" method" || true)"
+  check "rejected replication password: ${binds} bind(s) in 40s" test "$binds" -ge 1 -a "$binds" -le 2
+}
+
 docker network create "$net" >/dev/null
 docker volume create "$seed" >/dev/null
 printf 'dn: ou=seeded,%s\nobjectClass: organizationalUnit\nou: seeded\n' "$base" |
   docker run --rm -i --user 0 -v "${seed}:/s" --entrypoint sh "$image" -c 'cat > /s/10-seed.ldif; chmod 644 /s/10-seed.ldif'
 
-for cell in ${CELLS:-outage late6 late60 latelong wrongpw partial wronghost sepid kill9 new ordered override tls writes}; do
-  echo "== cell $cell"
+# Every cell has its own containers and temporary files, so they run side by side.
+run_cell() {
+  local t0
+  t0=$(date +%s)
+  # shellcheck disable=SC2030,SC2031
+  prefix="${prefix}-$1"
+  tmp="${tmp}/$1"
+  mkdir -p "$tmp"
+  trap reset EXIT
   reset
-  "cell_$cell"
+  "cell_$1"
+  printf 'cell %s took %ss\n' "$1" $(($(date +%s) - t0))
+  exit "$fail"
+}
+cells="${CELLS:-$all_cells}"
+pids=()
+for cell in $cells; do
+  while [ "$(jobs -rp | wc -l)" -ge "$jobs_max" ]; do sleep 2; done
+  echo "== start cell $cell"
+  (run_cell "$cell") > "$tmp/$cell.log" 2>&1 &
+  pids+=("$!")
+done
+i=0
+for cell in $cells; do
+  wait "${pids[$i]}" || fail=1
+  i=$((i + 1))
+  echo "== cell $cell"
+  cat "$tmp/$cell.log"
 done
 
 if [ "$fail" -eq 0 ]; then
