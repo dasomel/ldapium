@@ -2528,7 +2528,7 @@ sessionlog_warn_mixed() {
       on|off) [ "$sl_state" = "$sl_mine" ] || sl_differ="${sl_differ} ${peer} (${sl_state})" ;;
     esac
   done
-  [ -z "$sl_differ" ] || log "WARNING: MIXED syncprov session log: this node (serverID ${LDAP_SERVER_ID}) has it ${sl_mine}, but:${sl_differ}. A lower serverID that keeps a log while a higher one has none can delete good data on every node (issue #524). Do not restart other nodes; follow docs/upgrading.md, \"Replication session log\"."
+  [ -z "$sl_differ" ] || log "WARNING: MIXED syncprov session log: this node (serverID ${LDAP_SERVER_ID}) has it ${sl_mine}, but:${sl_differ}. A lower serverID that keeps a log while a higher one has none can delete good data on every node (issue #524). Do not restart or upgrade other nodes; follow docs/upgrading.md, \"Replication session log\"."
 }
 
 # sessionlog_decide <work-dir>: D524-3. Sets sessionlog_new to the session log size for
@@ -2587,7 +2587,7 @@ sessionlog_decide() {
     IFS=$OLDIFS
     if [ -n "$sl_on" ] && [ -n "$sl_off" ]; then
       rm -f "$sl_pw_file"
-      die "session log: MIXED cluster, not joining: a log is kept by${sl_on} but not by${sl_off}. This mix can delete good data (issue #524). Finish the migration (scripts/replication-sessionlog.sh disable, docs/upgrading.md). If this node must come back first, set LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false and LDAP_REPLICATION_SESSIONLOG=100 if any LOWER-numbered node still keeps a log, else 0, then run disable at once."
+      die "session log: MIXED cluster, not joining: a log is kept by${sl_on} but not by${sl_off}. This mix can delete good data (issue #524). Do NOT run a plain helm upgrade, docker compose up or a rolling restart: a node that restarts while the settings differ can lose data. Follow docs/upgrading.md, \"A node that refuses to start\": bring only this node up with LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false and LDAP_REPLICATION_SESSIONLOG=100 if any LOWER-numbered node still keeps a log, else 0, then run scripts/replication-sessionlog.sh disable at once."
     fi
     if [ "$sl_on_size" -ne 0 ]; then
       sessionlog_new="$sl_on_size"
@@ -2598,7 +2598,7 @@ sessionlog_decide() {
       if [ -n "$sl_insecure" ]; then
         if [ -z "$sessionlog_explicit" ]; then
           rm -f "$sl_pw_file"
-          die "session log: not asking${sl_insecure} — it would send the cn=config admin password in cleartext, and syncrepl does not send that secret here. Use ldaps:// in LDAP_REPLICATION_PEERS, or check every node's olcSpSessionlog yourself and set LDAP_REPLICATION_SESSIONLOG explicitly (chart replication.sessionlog) to that value. A node whose setting differs from its peers can delete good data (issue #524)."
+          die "session log: not asking${sl_insecure} — it would send the cn=config admin password in cleartext, and syncrepl does not send that secret here. Use ldaps:// in LDAP_REPLICATION_PEERS, or check every node's olcSpSessionlog yourself and set LDAP_REPLICATION_SESSIONLOG explicitly (chart replication.sessionlog) to that value. A node whose setting differs from its peers can delete good data (issue #524). Do NOT run a plain helm upgrade, docker compose up or a rolling restart: a node that restarts while the settings differ can lose data. Follow docs/upgrading.md, \"A node that refuses to start\"."
         fi
         log "WARNING: session log: not asked over cleartext:${sl_insecure}; trusting the explicit LDAP_REPLICATION_SESSIONLOG=${LDAP_REPLICATION_SESSIONLOG}. If any node differs, good data can be deleted (issue #524)"
       fi
@@ -2613,7 +2613,7 @@ sessionlog_decide() {
     fi
     if [ "$(date +%s)" -ge "$sl_deadline" ]; then
       rm -f "$sl_pw_file"
-      die "session log: cannot tell what these peers use after ${LDAP_REPLICATION_SESSIONLOG_WAIT}s:${sl_lower_unknown}. Creating a different setting can delete good data (issue #524), so this node does not start. Bring those peers up (refused = the admin password does not open cn=admin,cn=config there, TLS verification failed, the CA file is unusable, or the peer's value is not 1-7 digits), or, after checking every node's olcSpSessionlog yourself, set LDAP_REPLICATION_SESSIONLOG to the same value with LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false."
+      die "session log: cannot tell what these peers use after ${LDAP_REPLICATION_SESSIONLOG_WAIT}s:${sl_lower_unknown}. Creating a different setting can delete good data (issue #524), so this node does not start. Bring those peers up (refused = the admin password does not open cn=admin,cn=config there, TLS verification failed, the CA file is unusable, or the peer's value is not 1-7 digits), or, after checking every node's olcSpSessionlog yourself, set LDAP_REPLICATION_SESSIONLOG to the same value with LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false. Do NOT run a plain helm upgrade, docker compose up or a rolling restart: a node that restarts while the settings differ can lose data. Follow docs/upgrading.md, \"A node that refuses to start\"."
     fi
     sleep 2
   done

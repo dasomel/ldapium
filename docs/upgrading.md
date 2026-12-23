@@ -197,7 +197,9 @@ running release) and finish it before anything restarts:
    It refuses unless all members are up and identical, removes the attribute on all nodes
    starting at serverID 1, makes and removes one test entry, and compares again.
 5. If it stops halfway, restart nothing, bring every node up, run `check`, repair, and run
-   `disable` again. A mixed cluster can delete good data on every node.
+   `disable` again. A mixed cluster can delete good data on every node. If a node cannot
+   come up because it refuses to start, follow
+   [A node that refuses to start](#a-node-that-refuses-to-start); do not use `helm upgrade`.
 
 Without Kubernetes use `--container <name>` once per node (Docker), or `--uri ldaps://...`
 once per node with `--admin-password-file`.
@@ -214,11 +216,103 @@ Afterwards:
   ([#528](https://github.com/dasomel/ldapium/issues/528); not fixed by this change).
 - If replication uses its own bind DN or password over `ldap://`, set
   `replication.sessionlog: 0` explicitly, or new, rebuilt and added pods refuse to start.
-- Over `ldaps://`, a `dedicated` or separate replication identity: the start-up peer query
-  sends the admin password to the peers, which syncrepl does not. Turn it off with
-  `replication.sessionlogPeerCheck: false` if that is not acceptable.
+- With a `dedicated` or separate replication identity, a start does not look for a mix:
+  use `status`. A node **creating** its overlay still asks the peers over `ldaps://` with
+  the admin password, which syncrepl does not send. Turn that off with
+  `replication.sessionlogPeerCheck: false` if it is not acceptable.
 - A returning provider now does a full refresh: about 0.2-0.4 s per 100,000 entries on
   loopback (#524).
+
+#### A node that refuses to start
+
+A new or rebuilt node (empty volume) exits with `session log: MIXED cluster, not joining`,
+`session log: cannot tell what these peers use` or `session log: not asking ...`. Waiting
+is harmless. **Restarting the other nodes is not**: while the settings differ, a restarted
+node can lose changes or delete good data everywhere.
+
+So do **not** run a plain `helm upgrade` with new values, `kubectl rollout restart`, or
+delete another pod. With `RollingUpdate`, a changed pod template makes the StatefulSet
+restart the other pods (at the latest once the stuck pod is replaced and Ready), and it can
+recreate the stuck pod with the old template. The procedure below restarts the stuck node
+only.
+
+**1. Read the setting of every running node.** `status` needs all of them up, so ask each:
+
+```bash
+kubectl -n <ns> exec <pod> -c openldap -- \
+  sh -c "slapcat -n 0 -F /etc/openldap/slapd.d -a '(objectClass=olcSyncProvConfig)' | grep '^olcSp'"
+# Docker: docker exec <container> sh -c "<the same command>"
+```
+
+A node with an `olcSpSessionlog:` line keeps a log. serverID = pod ordinal + 1.
+
+**2. Choose `X` for the stuck node**: the size shown by a node with a **lower** serverID, if
+any of them keeps a log; otherwise `0`.
+
+| Running nodes | `X` | Why |
+|---|---|---|
+| serverID 1 off, some others keep a log (a stopped `disable`) | `0` | No lower node keeps a log, and `0` is where the migration ends. |
+| serverID 1 keeps a log, others off | its size (`100`) | A node without a log above one that keeps it is the combination that deletes data. |
+| The stuck node is serverID 1 | `0` | It has no lower node. A healthy peer must be reachable ([#528](https://github.com/dasomel/ldapium/issues/528)). |
+| All running nodes agree (`cannot tell`, `refused`) | that value (`0` if none keeps one) | Nothing is mixed; skip `disable`. |
+
+`refused` means the query failed for a reason that replication shares: the admin password
+does not open `cn=admin,cn=config` on the peer, or TLS verification failed. Fix that first;
+skipping the query does not make replication work. If the admin password was rotated in the
+Secret but not on the running nodes, put the old value back and rotate after this procedure.
+
+**3. Kubernetes.** Suspend GitOps auto-sync for the release, and do not drain nodes until
+step 5. `<sts>` is the StatefulSet name.
+
+```bash
+# Stop the controller from restarting any pod. This does not restart anything.
+kubectl -n <ns> patch statefulset <sts> --type merge \
+  -p '{"spec":{"updateStrategy":{"type":"OnDelete","rollingUpdate":null}}}'
+kubectl -n <ns> get statefulset <sts> -o jsonpath='{.spec.updateStrategy.type}{"\n"}'  # OnDelete
+
+# Temporary settings in the pod template. Nodes with data ignore them.
+kubectl -n <ns> set env statefulset/<sts> -c openldap \
+  LDAP_REPLICATION_SESSIONLOG=<X> LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false
+
+# Delete the stuck pod only, and wait until it is Ready.
+kubectl -n <ns> delete pod <stuck-pod>
+kubectl -n <ns> get pod <stuck-pod> -w
+```
+
+The chart does not set `updateStrategy`, so a `helm upgrade` leaves `OnDelete` in place;
+still, run none until step 5.
+
+**4. Finish the migration** (not needed if nothing was mixed):
+
+```bash
+scripts/replication-sessionlog.sh check   -n <ns> -r <release>
+scripts/replication-sessionlog.sh disable -n <ns> -r <release>
+```
+
+`disable` refuses until every node is up and identical; repair as in the steps above.
+
+**5. Undo the temporary settings, only after `disable` printed `DONE`** (or, with nothing
+mixed, after every node is up and identical). Until then keep `OnDelete`.
+
+```bash
+kubectl -n <ns> set env statefulset/<sts> -c openldap \
+  LDAP_REPLICATION_SESSIONLOG- LDAP_REPLICATION_SESSIONLOG_PEER_CHECK-
+kubectl -n <ns> patch statefulset <sts> --type merge \
+  -p '{"spec":{"updateStrategy":{"type":"RollingUpdate"}}}'
+kubectl -n <ns> get pods -w   # until every pod is Ready; "rollout status" can return early
+```
+
+If your values already set `replication.sessionlog` or `replication.sessionlogPeerCheck`
+(`helm get values <release>`), set those variables to the chart's values again instead of
+removing them. Restoring `RollingUpdate` restarts the pods whose template differs, at least
+the recovered one. That is safe once no node keeps a log.
+
+**Docker or Compose.** Nothing restarts other containers unless you ask, so recreate the
+stuck one only, with the two variables added to it: with Compose, add them to that service
+and run `docker compose up -d --no-deps <service>`; with `docker run`, remove that container
+and run it again with `-e` for each and the same volumes. Do not restart the others (or the
+Docker daemon). Then run `check` and `disable` with `--container <name>` once per node. The
+variables can stay until that container is next recreated after `disable`.
 
 ### 0.1.0 → 0.1.1
 

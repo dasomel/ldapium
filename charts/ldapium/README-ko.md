@@ -84,6 +84,8 @@ replication을 강제로 켜거나 끄려면 `replication.enabled`를 명시할 
 업그레이드만으로는 바뀌지 않습니다. `replication.sessionlog`(기본 미설정 = 0)와
 `replication.sessionlogPeerCheck`(기본 `true`)는 노드가 overlay를 **만들 때만** 적용됩니다. 복제가 별도
 bind DN/비밀번호를 `ldap://`로 쓰면 `replication.sessionlog: 0`을 명시해야 새 pod가 시작합니다.
+새 pod가 시작을 거부하면 `helm upgrade`나 rolling restart를 하지 말고
+[이 절차](../../docs/upgrading.md#a-node-that-refuses-to-start)를 따르십시오.
 
 ## TLS
 

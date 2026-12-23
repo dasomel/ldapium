@@ -8,7 +8,7 @@
 #   image defaults to ldapium:e2e. Requires Docker, Python 3 and openssl. A "legacy"
 #   cluster (session log on) is made with LDAP_REPLICATION_SESSIONLOG=100, or with
 #   OLD_IMAGE=<image from before #524> to use a real old one. CELLS (default "boot
-#   legacy migrate hidden mixed frozen scale secrets tls restart") selects groups; PREFIX (default ldapium-sl524)
+#   legacy migrate hidden mixed frozen scale secrets tls restart stuck") selects groups; PREFIX (default ldapium-sl524)
 #   names the resources; only "$PREFIX-mig-*-$$" resources are removed on exit.
 set -euo pipefail
 # Never pipe into `grep -q` (SIGPIPE + pipefail): match captured variables.
@@ -488,8 +488,31 @@ cell_restart() {
   expect "$out" "MIXED" "default mode: a restart warns MIXED"
 }
 
+started() { docker inspect -f '{{.State.StartedAt}}' "$(node "$1")" "$(node 3)"; }
+
+cell_stuck() { # docs/upgrading.md, "A node that refuses to start": only that node is recreated
+  local mix x before data
+  for mix in first-off first-on; do
+    legacy_cluster 3
+    if [ "$mix" = first-off ]; then set_log 1 off; x=0; else set_log 2 off; set_log 3 off; x=100; fi
+    data="$(dump 1)"
+    before="$(started 1)"
+    remove_node 2
+    start 2 3 "$image"
+    if wait_up 2; then bad "$mix: the empty node 2 did not refuse"; fi
+    expect "$(logs 2)" "A node that refuses to start" "$mix: the refusal points at the procedure"
+    start 2 3 "$image" -e LDAP_REPLICATION_SESSIONLOG="$x" -e LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false
+    up 2
+    wait_same 3 || bad "$mix: node 2 did not refill"
+    cli disable 3
+    expect "$cli_rc:$(settings 3)" "0:off off off " "$mix: node 2 up with $x, disable finishes"
+    if [ "$(started 1)" = "$before" ]; then ok "$mix: nodes 1 and 3 never restarted"; else bad "$mix: another node restarted"; fi
+    if [ "$(dump 1)" = "$data" ] && wait_same 3; then ok "$mix: no entry lost"; else bad "$mix: data changed"; fi
+  done
+}
+
 docker network create "$net" >/dev/null
-for c in ${CELLS:-boot legacy migrate hidden mixed frozen scale secrets tls restart}; do
+for c in ${CELLS:-boot legacy migrate hidden mixed frozen scale secrets tls restart stuck}; do
   printf -- '--- %s\n' "$c"
   "cell_$c"
 done

@@ -224,7 +224,8 @@ Image behaviour: [image/README.md#replication](../image/README.md#replication).
 
 **A new or rebuilt node exits with `session log: cannot tell what these peers use` or
 `session log: not asking ...`.** It will not guess a setting that could differ from its
-peers. Bring the named peers up and check the admin password and TLS CA; with a separate
+peers. Do not run a plain `helm upgrade` or rolling restart; follow
+[A node that refuses to start](upgrading.md#a-node-that-refuses-to-start). Bring the named peers up and check the admin password and TLS CA; with a separate
 replication identity over `ldap://`, use `ldaps://` or set `LDAP_REPLICATION_SESSIONLOG`
 ([image README](../image/README.md#session-log)).
 

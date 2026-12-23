@@ -19,9 +19,12 @@ English | **한국어**
   `replication.sessionlog`), `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK`, `_WAIT`가 추가됩니다. 새로
   만들거나 재구축하거나 추가한 노드는 peer의 설정을 따르며, 안전하게 물어볼 수 없으면 시작을 거부할 수
   있습니다.
-- peer끼리 세션 로그 설정이 다르면 새 overlay 생성을 거부하고, 저장된 설정이 peer와 다르면 시작할
-  때마다 `MIXED` 경고를 남깁니다. 두 경우 모두 admin 비밀번호를 peer에 보냅니다(`ldaps://`에서는
-  `dedicated` identity도 해당).
+- peer끼리 세션 로그 설정이 다르면 새 overlay 생성을 거부합니다. 이 조회는 admin 비밀번호를 peer에
+  보냅니다(`ldaps://`에서는 `dedicated` identity도 해당). 저장된 설정이 peer와 다르면 시작할 때
+  `MIXED` 경고를 남기지만, 복제가 이미 그 비밀번호로 bind하는 구성에서만 그렇습니다. 그 밖에는
+  `scripts/replication-sessionlog.sh status`를 사용하십시오.
+- 시작을 거부한 노드는 다른 노드를 재시작하지 않고 복구합니다
+  ([안내](docs/upgrading.md#a-node-that-refuses-to-start)). 단순 `helm upgrade`를 쓰지 마십시오.
 - 여기서 고치지 않은 것: 정상 peer에 닿지 않으면 빈 볼륨의 serverID 1을 절대 시작하지 마십시오(#528).
 
 ### Security
