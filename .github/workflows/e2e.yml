@@ -112,6 +112,11 @@ jobs:
       - name: Wiped serverID-1 node resyncs without peer data loss — #206
         run: ./scripts/test/test-wiped-node-resync.sh ldapium:e2e
 
+      - name: serverID 1 creates a directory only when every peer is proven empty — #528
+        env:
+          RECHECK: "30"
+        run: ./scripts/test/test-bootstrap-peers.sh ldapium:e2e
+
       - name: Returning provider loses no change (2 and 3 providers) — #524
         run: ./scripts/test/test-replication-sessionlog-loss.sh ldapium:e2e
 

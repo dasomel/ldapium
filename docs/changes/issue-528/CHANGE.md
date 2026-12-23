@@ -1,0 +1,77 @@
+# Change: serverID 1 creates a new directory only when every peer is proven empty
+
+- Change class: `D` (replication semantics / data safety)
+- Related issue: [#528](https://github.com/dasomel/ldapium/issues/528) (P0); stacked on #527 (#524)
+- Status: `Implemented on branch fix/bootstrap-needs-peers; review pending`
+
+## Problem
+
+serverID 1 on an empty volume looks for the suffix on each peer and reads any failure
+(unreachable, refused, TLS) as "no directory", then runs `slapadd -n 1`. The new tree has
+newer CSNs, so when the peers come back syncrepl removes good entries on every node
+(replication-identity evidence E8).
+
+## Decisions
+
+- **D528-1 - three answers per peer.** serverID 1, empty volume, `admin` identity mode,
+  asks every other peer for the suffix with a base search. *has data*: success with the
+  entry. *empty*: noSuchObject (32) to a bind as the admin rootDN, from a peer whose
+  `cn=config` (read as `cn=admin,cn=config`) has `olcServerID` equal to its list position,
+  the same suffix and that rootDN. *unknown*: everything else (no answer, 49, TLS failure,
+  32 to any other identity, success with 0 entries). Own list position is never asked.
+- **D528-2 - create only on proof.** Any peer has data: join as a consumer. All peers
+  empty: create with the existing offline `slapadd` and seed path, after a second look
+  immediately before. Otherwise wait, with no time limit. A list with no other peer
+  creates at once.
+- **D528-3 - waiting is a throwaway slapd.** The rendered config with the database
+  directories in a temporary directory, no `olcSyncrepl`, no `olcRootPW` on the main
+  database (peers get 49, never "empty"; nobody can write), `cn=admin,cn=config`, the
+  configured TLS and connection restrictions, the normal ports and health socket. The
+  data and config volumes stay untouched. Needed because of `OrderedReady`: pod-0 must
+  be Ready or pod-1 never starts. A `WAITING` line is logged when the state changes and
+  every 60 s. SIGTERM stops it at once.
+- **D528-4 - one-shot override.** `touch /var/lib/openldap/run/confirm-new-cluster` inside
+  the running container. Removed at every start and on use. A peer with data still wins.
+- **D528-5 - unchanged.** `dedicated`, `prepare`, standalone and already bootstrapped nodes.
+- **Credentials (as D524-5).** The admin password goes over `ldap://` only when syncrepl
+  already sends that very secret (else such a peer can only be found to have data, with the
+  replication identity, never to be empty). `ldaps://` is verified; every query is bounded
+  by `timeout`; passwords travel in 0600 files, removed on every exit path.
+
+## Costs and limits
+
+- A new cluster has a directory only after the last node has started. With `OrderedReady`
+  pod-0 is Ready before the directory exists. One node that cannot be scheduled delays it
+  until the override is used.
+- A waiting node is Ready and receives client traffic: admin and user binds fail with 49
+  and there is no directory to search. No way to keep clients away was found that does not
+  also block `OrderedReady` (the same readiness gates both).
+- With a separate replication bind DN or password over `ldap://`, a new cluster cannot be
+  proven empty: use `ldaps://` or the override.
+- All peers must be listed. A node that holds data but is missing from
+  `LDAP_REPLICATION_PEERS` is not asked.
+- A node restored or written to between the last look and the start of the new directory
+  is not covered (seconds).
+
+## Rollback
+
+Revert the image. No stored format changes. An older image restores the old behaviour:
+never start its serverID 1 on an empty volume without a reachable healthy peer.
+
+## Acceptance
+
+`scripts/test/test-bootstrap-peers.sh` (fails on the #527 image), plus kind runs: new
+3-replica install, full outage with pod-0's claims deleted, scale 1 to 3.
+
+## Evidence (2026-12-23, local Docker and kind; not a production cluster)
+
+- `test-bootstrap-peers.sh`: all cells pass. On the #527 image the cells outage, late6,
+  wrongpw, partial, wronghost, kill9, override and tls fail; new, writes and sepid pass
+  there (they guard behaviour that must not change).
+- kind 1.37, chart, 3 replicas: new install; full outage with pod 0's data and config
+  claims deleted (entries and CSNs unchanged, rechecked after 30 s and 90 s); scale 1 to
+  3; pod 0 deleted while not Ready during install (one base entryUUID, twice).
+  `helm install --wait` once returned 2 s before pods 1 and 2 held the directory.
+- Not verified: a real multi-node Kubernetes cluster; a peer that fills up between the
+  two looks (covered only by the second look in code); a disk-full or crash during the
+  creation itself.

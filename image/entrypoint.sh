@@ -938,6 +938,11 @@ if [ "$LDAP_REPLICATION_ENABLED" = "true" ] || [ "$LDAP_REPLICATION_ENABLED" = "
 fi
 
 mkdir -p "$RUN_DIR"
+# D528-4: the "this really is a new cluster" override only counts when it is made while
+# this process runs, so one left in a kept run directory can never stay on.
+CONFIRM_NEW_CLUSTER="${RUN_DIR}/confirm-new-cluster"
+rm -f "$CONFIRM_NEW_CLUSTER"
+rm -rf /tmp/ldapium-wait.*
 
 # ---------------------------------------------------------------------------
 # 2. Shared helper: a temporary background slapd bound only to the local
@@ -972,6 +977,265 @@ stop_temp_slapd() {
     TEMP_SLAPD_PID=""
   fi
   rm -f "$SETUP_LDAPI_SOCK"
+}
+
+# ---------------------------------------------------------------------------
+# 2b. Peer queries. Shared by the new-directory decision (#528) and the session log
+#     choice (#524).
+# ---------------------------------------------------------------------------
+# peer_search <url> <cleartext-ok 0|1> <bind-dn> <password-file> <stderr-file> <seconds>
+# [ldapsearch args]: one bounded, TLS-verified search. Sets ps_state to "" when the peer
+# was asked (ps_rc = exit status = LDAP result code, ps_out = output), insecure when the
+# password may not go there in cleartext, or refused when the CA file is unusable.
+peer_search() {
+  ps_state=""
+  ps_rc=255
+  ps_out=""
+  ps_ca=""
+  # ldapsearch -H takes a LIST of URIs: whitespace could add a cleartext fallback.
+  case "$1" in
+    *[[:space:]]*) ps_state=insecure; return 0 ;;
+    ldaps://*)
+      # libldap reports a missing or broken CA file only as "can't contact".
+      ps_ca="${LDAP_TLS_CA_FILE:-${LDAPTLS_CACERT:-}}"
+      # The image's ENV points LDAPTLS_CACERT at a path that exists only with TLS material
+      # mounted. Nobody named that file, so fall back to the system trust store.
+      if [ -z "${LDAP_TLS_CA_FILE:-}" ] && [ "$ps_ca" = /etc/openldap/tls/ca.crt ] && [ ! -e "$ps_ca" ]; then
+        ps_ca=""
+      fi
+      if [ -n "$ps_ca" ] && ! openssl x509 -in "$ps_ca" -noout >/dev/null 2>&1; then
+        ps_state=refused
+        return 0
+      fi ;;
+    *) [ "$2" = 1 ] || { ps_state=insecure; return 0; } ;;
+  esac
+  ps_url=$1
+  ps_dn=$3
+  ps_pw=$4
+  ps_err=$5
+  ps_secs=$6
+  shift 6
+  ps_rc=0
+  ps_out=$(
+    export LDAPTLS_REQCERT=demand
+    if [ -n "${LDAP_TLS_CA_FILE:-}" ]; then
+      export LDAPTLS_CACERT="$LDAP_TLS_CA_FILE"
+      unset LDAPTLS_CACERTDIR
+    elif [ -z "$ps_ca" ]; then
+      unset LDAPTLS_CACERT
+    fi
+    exec timeout -k 2 "$ps_secs" ldapsearch -x -LLL -o ldif-wrap=no -o nettimeout=3 -l 5 \
+      -H "$ps_url" -D "$ps_dn" -y "$ps_pw" "$@" 2>"$ps_err"
+  ) || ps_rc=$?
+}
+
+# cn=admin,cn=config and the data rootDN are both created from LDAP_ADMIN_PASSWORD
+# (one hash, see the bootstrap), so in the default mode syncrepl carries it already.
+sessionlog_cleartext_rule() {
+  sl_cleartext_ok=0
+  if [ "$LDAP_REPLICATION_IDENTITY" != "dedicated" ] &&
+    [ "$LDAP_REPLICATION_BIND_DN" = "$LDAP_ADMIN_DN" ] &&
+    [ "$LDAP_REPLICATION_PASSWORD" = "$LDAP_ADMIN_PASSWORD" ]; then
+    sl_cleartext_ok=1
+  fi
+}
+
+dn_cmp() { printf '%s' "$1" | sed 's/, */,/g' | tr '[:upper:]' '[:lower:]'; }
+
+# peer_classify <url> <list-position>: D528-1. Writes "<data|empty|unknown> <url> <why>"
+# to $work/peer-class.<position>. "empty" needs proof: noSuchObject to the admin rootDN
+# from a peer whose cn=config shows that position, this suffix and that rootDN. Anything
+# less is "unknown", because slapd also answers noSuchObject to an identity without access.
+peer_classify() {
+  pc_state=unknown
+  pc_err="$work/peer-err.$2"
+  peer_search "$1" "$sl_cleartext_ok" "$LDAP_ADMIN_DN" "$work/peer-admin-pw" "$pc_err" 8 \
+    -b "$LDAP_ROOT_DN" -s base '(objectClass=*)' 1.1
+  case "$ps_state" in
+    insecure) pc_why="the admin password is not sent there in cleartext; use ldaps://" ;;
+    refused) pc_why="unusable CA file" ;;
+    *)
+      case "$ps_rc" in
+        0)
+          pc_why="search succeeded without the entry"
+          if printf '%s\n' "$ps_out" | grep -q '^dn:'; then pc_state=data; pc_why=""; fi ;;
+        32)
+          peer_search "$1" "$sl_cleartext_ok" 'cn=admin,cn=config' "$work/peer-admin-pw" "$pc_err" 8 \
+            -b cn=config '(|(objectClass=olcGlobal)(objectClass=olcMdbConfig))' olcServerID olcSuffix olcRootDN
+          pc_main=$(printf '%s\n' "$ps_out" | sed -n '/^dn: olcDatabase={1}mdb,cn=config$/,/^$/p')
+          if [ "$ps_rc" -ne 0 ]; then
+            pc_why="no suffix, but its cn=config could not be read (rc ${ps_rc})"
+          elif ! printf '%s\n' "$ps_out" | grep -qE "^olcServerID: $2( .*)?\$"; then
+            pc_why="no suffix, but its olcServerID is not ${2} (wrong host in the peer list?)"
+          elif [ "$(dn_cmp "$(printf '%s\n' "$pc_main" | sed -n 's/^olcSuffix: //p')")" != "$(dn_cmp "$LDAP_ROOT_DN")" ] ||
+            [ "$(dn_cmp "$(printf '%s\n' "$pc_main" | sed -n 's/^olcRootDN: //p')")" != "$(dn_cmp "$LDAP_ADMIN_DN")" ]; then
+            pc_why="no suffix, but its suffix or rootDN differs from this node's"
+          else
+            pc_state=empty
+            pc_why=""
+          fi ;;
+        49) pc_why="it rejects the admin password (rc 49): wrong password, or a node that is itself waiting" ;;
+        124|137) pc_why="no answer within the time limit" ;;
+        *)
+          pc_why="rc ${ps_rc}: $(tr '\n' ' ' < "$pc_err" | cut -c1-160)" ;;
+      esac ;;
+  esac
+  # A separate replication identity (whose secret syncrepl already sends there) can
+  # still show that a peer HAS data; it can never show that a peer is empty.
+  if [ "$pc_state" = unknown ] &&
+    { [ "$LDAP_REPLICATION_BIND_DN" != "$LDAP_ADMIN_DN" ] || [ "$LDAP_REPLICATION_PASSWORD" != "$LDAP_ADMIN_PASSWORD" ]; }; then
+    peer_search "$1" 1 "$LDAP_REPLICATION_BIND_DN" "$work/peer-repl-pw" "$pc_err" 8 \
+      -b "$LDAP_ROOT_DN" -s base '(objectClass=*)' 1.1
+    if [ -z "$ps_state" ] && [ "$ps_rc" -eq 0 ] && printf '%s\n' "$ps_out" | grep -q '^dn:'; then
+      pc_state=data
+      pc_why=""
+    fi
+  fi
+  printf '%s %s %s\n' "$pc_state" "$1" "$pc_why" > "$work/peer-class.$2"
+}
+
+# peer_round: ask every other peer at once. Sets pr_data (a peer that has the suffix, or
+# empty) and pr_unknown (the peers not proven empty, with the reason).
+peer_round() {
+  rm -f "$work"/peer-class.*
+  pr_pos=0
+  pr_pids=""
+  OLDIFS=$IFS
+  IFS=','
+  for peer in $LDAP_REPLICATION_PEERS; do
+    IFS=$OLDIFS
+    peer=$(printf '%s' "$peer" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    [ -n "$peer" ] || continue
+    pr_pos=$((pr_pos + 1))
+    [ "$pr_pos" -ne "$LDAP_SERVER_ID" ] || continue
+    ( peer_classify "$peer" "$pr_pos" ) &
+    pr_pids="${pr_pids} $!"
+  done
+  IFS=$OLDIFS
+  # Named PIDs: a bare wait would also wait for the waiting slapd.
+  # shellcheck disable=SC2086
+  [ -z "$pr_pids" ] || wait $pr_pids
+  pr_data=""
+  pr_unknown=""
+  pr_pos=0
+  OLDIFS=$IFS
+  IFS=','
+  for peer in $LDAP_REPLICATION_PEERS; do
+    IFS=$OLDIFS
+    peer=$(printf '%s' "$peer" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    [ -n "$peer" ] || continue
+    pr_pos=$((pr_pos + 1))
+    [ "$pr_pos" -ne "$LDAP_SERVER_ID" ] || continue
+    pr_state=unknown
+    pr_url=$peer
+    pr_why="the query did not finish"
+    [ ! -f "$work/peer-class.$pr_pos" ] || read -r pr_state pr_url pr_why < "$work/peer-class.$pr_pos"
+    case "$pr_state" in
+      data) pr_data=$pr_url ;;
+      empty) ;;
+      *) pr_unknown="${pr_unknown}${pr_unknown:+; }${pr_url} (${pr_why})" ;;
+    esac
+  done
+  IFS=$OLDIFS
+}
+
+# D528-3: while nothing is proven, a throwaway slapd answers on the normal ports and the
+# health socket (with OrderedReady, pod-0 must be Ready or no peer ever starts): the
+# rendered configuration with both databases in a temporary directory, no olcSyncrepl and
+# NO olcRootPW on the main database, so peers get invalidCredentials (never "empty") and
+# nobody can write. The config and data volumes are not touched.
+WAIT_PID=""
+WAIT_DIR=""
+waiting_start() {
+  WAIT_DIR=$(mktemp -d /tmp/ldapium-wait.XXXXXX)
+  mkdir -m 700 "$WAIT_DIR/config" "$WAIT_DIR/data" "$WAIT_DIR/accesslog"
+  sed -e "s|^olcDbDirectory: ${MDB_DIR}\$|olcDbDirectory: ${WAIT_DIR}/data|" \
+    -e "s|^olcDbDirectory: ${ACCESSLOG_DIR}\$|olcDbDirectory: ${WAIT_DIR}/accesslog|" "$cn_config" |
+    awk '/^dn: /{main = ($0 == "dn: olcDatabase={1}mdb,cn=config")} main && /^olcRootPW:/{next} {print}' \
+      > "$WAIT_DIR/cn-config.ldif"
+  slapadd -n 0 -F "$WAIT_DIR/config" -l "$WAIT_DIR/cn-config.ldif"
+  slapmodify -n 0 -F "$WAIT_DIR/config" -l "$cn_config_admin"
+  # The connection restrictions section 3b would apply to the real configuration.
+  {
+    printf 'dn: cn=config\nchangetype: modify\n'
+    if flag_on "$LDAP_REQUIRE_TLS"; then
+      printf 'replace: olcSecurity\nolcSecurity: ssf=128\n-\nreplace: olcLocalSSF\nolcLocalSSF: 128\n-\n'
+    fi
+    if flag_on "$LDAP_DISALLOW_ANON_BIND"; then printf 'replace: olcDisallows\nolcDisallows: bind_anon\n-\n'; fi
+    if flag_on "$LDAP_REQUIRE_AUTHC"; then printf 'replace: olcRequires\nolcRequires: authc\n-\n'; fi
+    printf 'replace: olcIdleTimeout\nolcIdleTimeout: %s\n-\n' "$LDAP_IDLE_TIMEOUT"
+  } > "$WAIT_DIR/restrict.ldif"
+  slapmodify -n 0 -F "$WAIT_DIR/config" -l "$WAIT_DIR/restrict.ldif"
+  if slapcat -n 0 -F "$WAIT_DIR/config" | sed -n '/^dn: olcDatabase={1}mdb,cn=config$/,/^$/p' | grep -qE '^olc(RootPW|Syncrepl)'; then
+    die "the waiting configuration still holds a root password or a consumer; refusing to start"
+  fi
+  # No password in the environment of a process that may run for a long time (#229).
+  env -u LDAP_ADMIN_PASSWORD -u LDAP_REPLICATION_PASSWORD \
+    slapd -F "$WAIT_DIR/config" -h "$LISTEN_URLS" -d "$LDAP_LOG_LEVEL" &
+  WAIT_PID=$!
+}
+
+waiting_stop() {
+  if [ -n "$WAIT_PID" ]; then
+    kill -TERM "$WAIT_PID" 2>/dev/null || true
+    wait "$WAIT_PID" 2>/dev/null || true
+    WAIT_PID=""
+  fi
+  [ -z "$WAIT_DIR" ] || rm -rf "$WAIT_DIR"
+  WAIT_DIR=""
+}
+
+# decide_new_directory: D528-2, serverID 1 with an empty volume. Sets LOAD_BASE_DIT to 0
+# as soon as any peer has data, to 1 only when every peer is proven empty (asked twice,
+# the second time right before creating) or the operator confirmed a new cluster; until
+# then it waits without a time limit and never creates.
+decide_new_directory() {
+  sessionlog_cleartext_rule
+  (umask 077; printf '%s' "$LDAP_ADMIN_PASSWORD" > "$work/peer-admin-pw")
+  (umask 077; printf '%s' "$LDAP_REPLICATION_PASSWORD" > "$work/peer-repl-pw")
+  nd_seen=""
+  nd_logged=0
+  nd_confirmed=0
+  while :; do
+    if [ -f "$CONFIRM_NEW_CLUSTER" ]; then
+      rm -f "$CONFIRM_NEW_CLUSTER"
+      nd_confirmed=1
+    fi
+    peer_round
+    if [ -z "$pr_data" ] && { [ -z "$pr_unknown" ] || [ "$nd_confirmed" = 1 ]; }; then
+      waiting_stop
+      peer_round
+      if [ -z "$pr_data" ] && { [ -z "$pr_unknown" ] || [ "$nd_confirmed" = 1 ]; }; then
+        LOAD_BASE_DIT=1
+        if [ -n "$pr_unknown" ]; then
+          log "WARNING: ${CONFIRM_NEW_CLUSTER} was created: creating a NEW directory although these peers are not proven empty: ${pr_unknown}. If one of them holds data, that data will be deleted when it reconnects."
+        else
+          log "no other peer holds data and every one is empty — creating the new directory"
+        fi
+        break
+      fi
+    fi
+    if [ -n "$pr_data" ]; then
+      [ "$nd_confirmed" = 0 ] || log "the new-cluster confirmation is ignored: a peer has data"
+      log "peer already has the base DIT: ${pr_data} — skipping local slapadd -n 1"
+      LOAD_BASE_DIT=0
+      break
+    fi
+    if [ -z "$WAIT_PID" ]; then
+      waiting_start
+    fi
+    kill -0 "$WAIT_PID" 2>/dev/null || die "the waiting slapd exited"
+    nd_now=$(date +%s)
+    if [ "$pr_unknown" != "$nd_seen" ] || [ $((nd_now - nd_logged)) -ge 60 ]; then
+      log "WAITING: not creating a new directory (issue #528). No peer is known to have data, and not every peer is proven empty: ${pr_unknown}. This node holds no data and rejects binds. Start those peers or fix the reason shown. ONLY if this is a brand-new cluster and no node anywhere holds data, confirm once with: touch ${CONFIRM_NEW_CLUSTER} (docker exec / kubectl exec, in this container)"
+      nd_seen=$pr_unknown
+      nd_logged=$nd_now
+    fi
+    sleep 2 &
+    wait $!
+  done
+  waiting_stop
+  rm -f "$work/peer-admin-pw" "$work/peer-repl-pw"
 }
 
 # ---------------------------------------------------------------------------
@@ -1012,7 +1276,6 @@ if [ ! -f "$MARKER" ]; then
     find "$CONFIG_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
     rm -rf "$MDB_DIR" "$ACCESSLOG_DIR"
   }
-  trap 'rollback_bootstrap' EXIT
   # dash does not run an EXIT trap when the shell is killed by a signal, so the
   # password temp dirs below (work, seed_work) would survive a TERM/INT/HUP.
   # Turning the signal into an `exit` makes the EXIT trap run on that path too.
@@ -1021,20 +1284,6 @@ if [ ! -f "$MARKER" ]; then
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
-
-  # The mdb files live in a subdirectory that THIS process creates, never
-  # directly on the volume's mount point. That is what makes `chmod 700`
-  # reliable: a mount point belongs to root (with the pod's fsGroup as its
-  # group), so a non-root uid cannot chmod it — and it may well arrive
-  # world-writable, which no amount of fsGroup will fix. Observed on k3s with
-  # the local-path provisioner: the mount point is mode 2777, because
-  # local-path creates its host directory 0777 and the kubelet's fsGroup
-  # handling only ADDS group bits and setgid, it never clears "other".
-  # Chmod-ing the mount point therefore either fails (EPERM, crash-loop) or
-  # is not ours to fix. A subdirectory we create ourselves is owned by us,
-  # so 700 always applies, on every provisioner, without root anywhere.
-  mkdir -p "$MDB_DIR"
-  chmod 700 "$MDB_DIR"
 
   # `slappasswd` is a standalone binary, not slapd — it never reads
   # cn=config, so it has no idea {ARGON2} exists unless told. Always pass
@@ -1050,7 +1299,10 @@ if [ ! -f "$MARKER" ]; then
   # on every exit path) and is written with printf (a builtin in dash, so the
   # password is on no process's command line while writing it either).
   work=$(mktemp -d)
-  trap 'rm -rf "$work"; rollback_bootstrap' EXIT
+  # Nothing on the volumes is touched until the peers have been asked (#528), so the
+  # rollback that deletes partial state is armed only after that: a stop while waiting
+  # must not delete anything.
+  trap 'waiting_stop; rm -rf "$work"' EXIT
   admin_pw_file="${work}/admin-pw"
   (umask 077; printf '%s' "$LDAP_ADMIN_PASSWORD" > "$admin_pw_file") || die "cannot write the temporary admin password file"
   ADMIN_PW_HASH=$(slappasswd -o module-path=/usr/lib/openldap -o module-load=argon2 -h "$LDAP_PASSWORD_HASH" -T "$admin_pw_file")
@@ -1276,12 +1528,6 @@ d}" "$cn_config"
   # cn=accesslog satisfies that the same way cn=monitoring,cn=Monitor does
   # for cn=Monitor.
   if [ "$LDAP_ACCESSLOG_ENABLED" = "true" ] || [ "$LDAP_ACCESSLOG_ENABLED" = "1" ]; then
-    # Own subdirectory, not the data volume's mount point — same reasoning
-    # as MDB_DIR above: only a directory this process creates itself can be
-    # reliably chmod 700'd regardless of what the provisioner handed us.
-    mkdir -p "$ACCESSLOG_DIR"
-    chmod 700 "$ACCESSLOG_DIR"
-
     accesslog_db="${work}/accesslog-db.ldif"
     {
       printf 'dn: olcDatabase={2}mdb,cn=config\n'
@@ -1453,31 +1699,19 @@ d}" "$base_structure"
     -e "s|__LDAP_ADMIN_PW_HASH__|${ADMIN_PW_HASH}|g" \
     "$base_structure"
 
-  log "loading cn=config (slapadd -n 0)"
-  slapadd -n 0 -F "$CONFIG_DIR" -l "$cn_config"
-
-  # olcDatabase={0}config,cn=config is created implicitly by slapd itself —
-  # slapadd (add-only) can't touch it, so grant its dedicated admin identity
-  # (cn=admin,cn=config) via an offline MODIFY instead.
-  log "granting cn=config admin identity (slapmodify -n 0)"
-  slapmodify -n 0 -F "$CONFIG_DIR" -l "$cn_config_admin"
-
   # D5: exactly one node may mint the base DIT, or each would create its own
   # entryUUID for the same DN and replication would conflict forever.
-  #
-  # Two rules, both needed:
   #
   #   a) Only serverID 1 is ever allowed to create it. A peer probe alone is
   #      NOT sufficient: when a whole cluster is created at once, every node
   #      probes while every other node is still bootstrapping, every probe
   #      comes back empty, and every node creates its own base entry. This
   #      was observed — a 3-node cold start left node 1 on one entryUUID and
-  #      nodes 2/3 on another. Ordinal-based election has no such race
-  #      because it needs no communication at all.
-  #   b) Even serverID 1 defers if some peer already holds the suffix. That
-  #      covers losing node 1's volume while the others still hold data:
-  #      re-minting the base entry there would collide with the surviving
-  #      copy, so it pulls instead.
+  #      nodes 2/3 on another.
+  #   b) Even serverID 1 creates it only when every peer is proven empty (#528).
+  #      Losing node 1's volume while the others are unreachable looks like a
+  #      new cluster; a new tree there has newer CSNs and replication then
+  #      deletes the good entries everywhere.
   #
   # Nodes other than serverID 1 simply start with an empty database and let
   # syncrepl's initial refresh populate it — the normal consumer path.
@@ -1494,30 +1728,40 @@ d}" "$base_structure"
       log "replication enabled and serverID is ${LDAP_SERVER_ID} (not 1) — not creating the base DIT; syncrepl will populate it (D5a)"
       LOAD_BASE_DIT=0
     else
-      log "replication enabled and serverID is 1 — checking peers for an existing base DIT before creating one (D5b)"
-      peer_pw_file="${work}/peer-pw"
-      (umask 077; printf '%s' "$LDAP_REPLICATION_PASSWORD" > "$peer_pw_file")
-      OLDIFS=$IFS
-      IFS=','
-      for peer in $LDAP_REPLICATION_PEERS; do
-        peer=$(printf '%s' "$peer" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-        [ -n "$peer" ] || continue
-        # Authenticated with the replication identity (the one syncrepl itself
-        # uses): an anonymous probe is refused by peers running
-        # LDAP_DISALLOW_ANON_BIND / LDAP_REQUIRE_AUTHC, which reads as "no base
-        # DIT" and would mint a second, conflicting one. Any failure — refused,
-        # unreachable, wrong credentials — still counts as "no base DIT found",
-        # exactly as before (#203/#204 semantics unchanged).
-        if ldapsearch -x -H "$peer" -D "$LDAP_REPLICATION_BIND_DN" -y "$peer_pw_file" -b "$LDAP_ROOT_DN" -s base -o nettimeout=3 -l 5 '(objectClass=*)' 1.1 >/dev/null 2>&1; then
-          log "peer already has the base DIT: ${peer} — skipping local slapadd -n 1"
-          LOAD_BASE_DIT=0
-          break
-        fi
-      done
-      IFS=$OLDIFS
-      rm -f "$peer_pw_file"
+      log "replication enabled and serverID is 1 — asking every peer before creating a directory (D528)"
+      decide_new_directory
     fi
   fi
+
+  trap 'rm -rf "$work"; rollback_bootstrap' EXIT
+  # The mdb files live in a subdirectory that THIS process creates, never
+  # directly on the volume's mount point. That is what makes `chmod 700`
+  # reliable: a mount point belongs to root (with the pod's fsGroup as its
+  # group), so a non-root uid cannot chmod it — and it may well arrive
+  # world-writable, which no amount of fsGroup will fix. Observed on k3s with
+  # the local-path provisioner: the mount point is mode 2777, because
+  # local-path creates its host directory 0777 and the kubelet's fsGroup
+  # handling only ADDS group bits and setgid, it never clears "other".
+  # Chmod-ing the mount point therefore either fails (EPERM, crash-loop) or
+  # is not ours to fix. A subdirectory we create ourselves is owned by us,
+  # so 700 always applies, on every provisioner, without root anywhere.
+  mkdir -p "$MDB_DIR"
+  chmod 700 "$MDB_DIR"
+
+  if flag_on "$LDAP_ACCESSLOG_ENABLED"; then
+    # Own subdirectory, same reasoning as MDB_DIR above.
+    mkdir -p "$ACCESSLOG_DIR"
+    chmod 700 "$ACCESSLOG_DIR"
+  fi
+
+  log "loading cn=config (slapadd -n 0)"
+  slapadd -n 0 -F "$CONFIG_DIR" -l "$cn_config"
+
+  # olcDatabase={0}config,cn=config is created implicitly by slapd itself —
+  # slapadd (add-only) can't touch it, so grant its dedicated admin identity
+  # (cn=admin,cn=config) via an offline MODIFY instead.
+  log "granting cn=config admin identity (slapmodify -n 0)"
+  slapmodify -n 0 -F "$CONFIG_DIR" -l "$cn_config_admin"
 
   if [ "$LOAD_BASE_DIT" -eq 1 ]; then
     log "loading base DN + admin entry (slapadd -n 1)"
@@ -2428,37 +2672,11 @@ fi
 # connection and then never answers.
 sessionlog_probe() {
   sl_size=""
-  sl_rc=0
-  sl_ca=""
-  # ldapsearch -H takes a LIST of URIs: whitespace could add a cleartext fallback.
-  case "$1" in
-    *[[:space:]]*) sl_state=insecure; return 0 ;;
-    ldaps://*)
-      # libldap reports a missing or broken CA file only as "can't contact".
-      sl_ca="${LDAP_TLS_CA_FILE:-${LDAPTLS_CACERT:-}}"
-      # The image's ENV points LDAPTLS_CACERT at a path that exists only with TLS material
-      # mounted. Nobody named that file, so fall back to the system trust store.
-      if [ -z "${LDAP_TLS_CA_FILE:-}" ] && [ "$sl_ca" = /etc/openldap/tls/ca.crt ] && [ ! -e "$sl_ca" ]; then
-        sl_ca=""
-      fi
-      if [ -n "$sl_ca" ] && ! openssl x509 -in "$sl_ca" -noout >/dev/null 2>&1; then
-        sl_state=refused
-        return 0
-      fi ;;
-    *) [ "$sl_cleartext_ok" = 1 ] || { sl_state=insecure; return 0; } ;;
-  esac
-  sl_out=$(
-    export LDAPTLS_REQCERT=demand
-    if [ -n "${LDAP_TLS_CA_FILE:-}" ]; then
-      export LDAPTLS_CACERT="$LDAP_TLS_CA_FILE"
-      unset LDAPTLS_CACERTDIR
-    elif [ -z "${sl_ca:-}" ]; then
-      unset LDAPTLS_CACERT
-    fi
-    exec timeout -k 2 "$4" ldapsearch -x -LLL -o ldif-wrap=no -o nettimeout=3 -l 5 \
-      -H "$1" -D 'cn=admin,cn=config' -y "$2" -b 'olcDatabase={1}mdb,cn=config' \
-      '(objectClass=olcSyncProvConfig)' olcSpSessionlog 2>"$3"
-  ) || sl_rc=$?
+  peer_search "$1" "$sl_cleartext_ok" 'cn=admin,cn=config' "$2" "$3" "$4" \
+    -b 'olcDatabase={1}mdb,cn=config' '(objectClass=olcSyncProvConfig)' olcSpSessionlog
+  [ -z "$ps_state" ] || { sl_state=$ps_state; return 0; }
+  sl_rc=$ps_rc
+  sl_out=$ps_out
   case "$sl_rc" in
     0) ;;
     49|50) sl_state=refused; return 0 ;;
@@ -2478,17 +2696,6 @@ sessionlog_probe() {
     sl_state=on
   else
     sl_state=off
-  fi
-}
-
-# cn=admin,cn=config and the data rootDN are both created from LDAP_ADMIN_PASSWORD
-# (one hash, see the bootstrap), so in the default mode syncrepl carries it already.
-sessionlog_cleartext_rule() {
-  sl_cleartext_ok=0
-  if [ "$LDAP_REPLICATION_IDENTITY" != "dedicated" ] &&
-    [ "$LDAP_REPLICATION_BIND_DN" = "$LDAP_ADMIN_DN" ] &&
-    [ "$LDAP_REPLICATION_PASSWORD" = "$LDAP_ADMIN_PASSWORD" ]; then
-    sl_cleartext_ok=1
   fi
 }
 
