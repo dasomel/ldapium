@@ -97,3 +97,17 @@ never start its serverID 1 on an empty volume without a reachable healthy peer.
 - Not verified: a real multi-node Kubernetes cluster; a peer that fills up between the
   two looks (covered only by the second look in code); a disk-full or crash during the
   creation itself.
+
+## Evidence after review (2026-12-24, local Docker and kind; not a production cluster)
+
+- `test-bootstrap-peers.sh`: 23 cells pass (`JOBS=1`, 1240 s). The cells for D528-6 to -9 and
+  the base64 and own-position cases fail on the reviewed image (7d406fb).
+- The other replication scripts of the e2e and replication-chaos workflows, the replication
+  python scripts and `test-machine-acl-with-identity.sh` pass on the same image.
+- kind 1.37, chart, 7000 seeded entries with passwords: 3 replicas (seed 81 s, no restart, no
+  probe failure after start-up, 7000 on every node) and 1 replica (no restart).
+- kind: disaster recovery per `docs/ha-profile.md` (14 entries restored on all 3 nodes,
+  none of the throwaway ones, rechecked after 60 s).
+- Not verified: the "lost volumes 0 and 1" recovery from an actual `MIXED` state (not
+  reproduced in Docker); the kind jobs of the CI workflows after these commits.
+
