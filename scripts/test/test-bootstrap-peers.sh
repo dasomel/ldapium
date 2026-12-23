@@ -681,6 +681,7 @@ cell_hardening() {
   n="$(node 1)"
   refused_rc 53 "waiting: anonymous search is refused, not 'no such object'" \
     docker exec "$n" ldapsearch -x -H ldap://localhost -b "$base" -s base
+  check "waiting: anonymous whoami still answers (health checks)" docker exec "$n" ldapwhoami -x -H ldap://localhost
   cfg="$(docker exec "$n" ldapsearch -x -LLL -H ldap://localhost -D cn=admin,cn=config -w "$pw" -b cn=config -s base)"
   for a in olcIdleTimeout olcWriteTimeout olcConnMaxPending olcConnMaxPendingAuth olcSockbufMaxIncoming olcSockbufMaxIncomingAuth olcMaxFilterDepth; do
     if has "$cfg" "$a: "; then ok "waiting: $a is set"; else bad "waiting: $a is not set"; fi

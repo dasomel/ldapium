@@ -1264,15 +1264,16 @@ waiting_start() {
       > "$WAIT_DIR/cn-config.ldif"
   slapadd -n 0 -F "$WAIT_DIR/config" -l "$WAIT_DIR/cn-config.ldif"
   slapmodify -n 0 -F "$WAIT_DIR/config" -l "$cn_config_admin"
-  # The restrictions of section 3b, plus: no anonymous operations (an empty database would
-  # answer "no such object", which reads as "this entry does not exist") and a read-only
+  # The restrictions of section 3b, plus: no anonymous operations on the directory (an empty
+  # database would answer "no such object", which reads as "this entry does not exist";
+  # anonymous whoami, which health checks use, still works) and a read-only
   # cn=config (cn=admin,cn=config could otherwise make slapd create files here, over the
   # network, including the confirmation file).
   hd_dump=/dev/null
   {
     printf 'dn: cn=config\nchangetype: modify\n'
     hardening_global
-    printf 'replace: olcRequires\nolcRequires: authc\n-\n'
+    printf '\ndn: olcDatabase={1}mdb,cn=config\nchangetype: modify\nreplace: olcRequires\nolcRequires: authc\n-\n'
     printf '\ndn: olcDatabase={0}config,cn=config\nchangetype: modify\nreplace: olcReadOnly\nolcReadOnly: TRUE\n'
   } > "$WAIT_DIR/restrict.ldif"
   slapmodify -n 0 -F "$WAIT_DIR/config" -l "$WAIT_DIR/restrict.ldif"
