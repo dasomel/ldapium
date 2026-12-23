@@ -133,17 +133,20 @@ and [OpenLDAP 2.6 Load Balancing with lloadd](https://www.openldap.org/doc/admin
      secure rsync) continuously mirrors the backup PVC contents to the secondary disaster
      recovery site.
   3. **Disaster Declaration and Secondary Cluster Deployment**: Upon loss of the primary site,
-     the operator deploys the ldapium Helm chart to the secondary Kubernetes cluster with
-     `replicaCount: 1` and the primary's `ldap.rootDN`, admin password and TLS settings. No
-     `config-*`/`data-*` claim of this release may exist from an earlier install; delete any
-     (`kubectl get pvc`). The directory this creates is thrown away in the next step.
-  4. **Offline Restore into Ordinal 0**: scale the StatefulSet to 0 and follow the restore
-     procedure in `charts/ldapium/README.md` with ordinal `-0`'s claims
-     (`config-<fullname>-0`, `data-<fullname>-0`) in a throwaway pod: wipe both, `slapadd`
-     `cn=config` and the data, create the `.bootstrapped` marker, fix ownership (999:999).
-  5. **Scale to the target size**: `helm upgrade` with the final `replicaCount` (e.g. 3).
-     Ordinals `-1` and up start on new, empty claims and copy the data from ordinal `-0`. Compare
-     the entry count of every node before declaring the site up.
+     the operator deploys the ldapium Helm chart to the secondary Kubernetes cluster with the
+     final `replicaCount` (e.g. 3) and the primary's `ldap.rootDN`, admin password and TLS
+     settings. No `config-*`/`data-*` claim of this release may exist from an earlier install;
+     delete any (`kubectl get pvc`). Wait until every pod holds the base DN. That directory is
+     thrown away below. Put the shipped files on a volume of this cluster.
+  4. **Offline Restore into Ordinal 0**: scale the StatefulSet to 0, delete the `config-*` and
+     `data-*` claims of **every ordinal except `-0`**, and run `scripts/restore.sh
+     --confirm-offline --force-empty` in a pod or Job (as root) that mounts
+     `config-<fullname>-0`, `data-<fullname>-0` and the backup files, with `verify-backup.sh`
+     next to it (the `3-node backup → bad delete → restore → resync` job in
+     `.github/workflows/backup-restore.yml` shows the Job).
+  5. **Scale back up**: scale to 1, check the data on pod `-0`, then scale to the target size.
+     The other ordinals start empty and copy from `-0`. Compare the entry count of every node
+     before declaring the site up.
 
   Do **not** use `replicaCount: 1` to start over on an empty ordinal 0 while claims of other
   ordinals still exist. `replicaCount: 1` turns replication off, so an empty pod `-0` creates a
