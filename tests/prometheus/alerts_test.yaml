@@ -299,3 +299,164 @@ tests:
       - eval_time: 35m
         alertname: LDAPiumMDBUsageHigh
         exp_alerts: []
+
+  - interval: 1m
+    name: a peer that never received this provider's writes fires
+    input_series:
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1",id="001",type="gt"}'
+        values: "1.797981376e+09+0x30"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1",id="002",type="gt"}'
+        values: "1.797981376e+09+0x30"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LDAPiumReplicationPeerMissing
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LDAPiumReplicationPeerMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-1
+              replica: ldap://alerts-ldapium-0.alerts-ldapium-headless.directory.svc.cluster.local:389
+              release: alerts
+            exp_annotations:
+              summary: "LDAPium replication peer has not received this provider's writes"
+              description: "alerts-ldapium-1 holds a contextCSN of its own, but the exporter has had no replication delta for ldap://alerts-ldapium-0.alerts-ldapium-headless.directory.svc.cluster.local:389 for 15m."
+          - exp_labels:
+              severity: critical
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-1
+              replica: ldap://alerts-ldapium-2.alerts-ldapium-headless.directory.svc.cluster.local:389
+              release: alerts
+            exp_annotations:
+              summary: "LDAPium replication peer has not received this provider's writes"
+              description: "alerts-ldapium-1 holds a contextCSN of its own, but the exporter has had no replication delta for ldap://alerts-ldapium-2.alerts-ldapium-headless.directory.svc.cluster.local:389 for 15m."
+
+  - interval: 1m
+    name: one missing peer out of two is named
+    input_series:
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1",id="002",type="gt"}'
+        values: "1.797981376e+09+0x30"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1",replica="ldap://alerts-ldapium-2.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x30"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LDAPiumReplicationPeerMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-1
+              replica: ldap://alerts-ldapium-0.alerts-ldapium-headless.directory.svc.cluster.local:389
+              release: alerts
+            exp_annotations:
+              summary: "LDAPium replication peer has not received this provider's writes"
+              description: "alerts-ldapium-1 holds a contextCSN of its own, but the exporter has had no replication delta for ldap://alerts-ldapium-0.alerts-ldapium-headless.directory.svc.cluster.local:389 for 15m."
+
+  - interval: 1m
+    name: a provider that never took a write does not alert
+    input_series:
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",id="001",type="gt"}'
+        values: "1.797981376e+09+0x30"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-1.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x30"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-2.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x30"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1",id="001",type="gt"}'
+        values: "1.797981376e+09+0x30"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2",id="001",type="gt"}'
+        values: "1.797981376e+09+0x30"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LDAPiumReplicationPeerMissing
+        exp_alerts: []
+
+  - interval: 1m
+    name: healthy providers with every delta never alert
+    input_series:
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",id="001",type="gt"}'
+        values: "1.797981376e+09+0x30"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",id="002",type="gt"}'
+        values: "1.797981376e+09+0x30"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",id="003",type="gt"}'
+        values: "1.797981376e+09+0x30"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1",id="001",type="gt"}'
+        values: "1.797981376e+09+0x30"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1",id="002",type="gt"}'
+        values: "1.797981376e+09+0x30"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1",id="003",type="gt"}'
+        values: "1.797981376e+09+0x30"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2",id="001",type="gt"}'
+        values: "1.797981376e+09+0x30"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2",id="002",type="gt"}'
+        values: "1.797981376e+09+0x30"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2",id="003",type="gt"}'
+        values: "1.797981376e+09+0x30"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-1.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x30"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-2.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x30"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1",replica="ldap://alerts-ldapium-0.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x30"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1",replica="ldap://alerts-ldapium-2.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x30"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2",replica="ldap://alerts-ldapium-0.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x30"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2",replica="ldap://alerts-ldapium-1.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x30"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LDAPiumReplicationPeerMissing
+        exp_alerts: []
+
+  - interval: 1m
+    name: a peer that catches up within the hold time does not alert
+    input_series:
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",id="001",type="gt"}'
+        values: "1.797981376e+09+0x30"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-2.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x30"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-1.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "_x10 0+0x20"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LDAPiumReplicationPeerMissing
+        exp_alerts: []
+
+  - interval: 1m
+    name: missing peers in another namespace do not fire here
+    input_series:
+      - series: 'openldap_monitor_replication{namespace="other-directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",id="001",type="gt"}'
+        values: "1.797981376e+09+0x30"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LDAPiumReplicationPeerMissing
+        exp_alerts: []
+
+  - interval: 1m
+    name: another namespace's delta does not hide a missing peer here
+    input_series:
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",id="001",type="gt"}'
+        values: "1.797981376e+09+0x30"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-2.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x30"
+      - series: 'openldap_replication_delta{namespace="other-directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-1.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x30"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LDAPiumReplicationPeerMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-0
+              replica: ldap://alerts-ldapium-1.alerts-ldapium-headless.directory.svc.cluster.local:389
+              release: alerts
+            exp_annotations:
+              summary: "LDAPium replication peer has not received this provider's writes"
+              description: "alerts-ldapium-0 holds a contextCSN of its own, but the exporter has had no replication delta for ldap://alerts-ldapium-1.alerts-ldapium-headless.directory.svc.cluster.local:389 for 15m."

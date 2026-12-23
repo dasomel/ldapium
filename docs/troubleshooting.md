@@ -184,6 +184,17 @@ Image behaviour: [image/README.md#replication](../image/README.md#replication).
 - Fix: correct the underlying fault; restarting the lagging pod makes syncrepl reconnect
   and resynchronize. See [Alerts](../charts/ldapium/README.md#alerts-and-what-to-do-when-one-fires).
 
+**`LDAPiumReplicationPeerMissing` fires.**
+
+- Cause: this provider has writes of its own, but the exporter never read a `contextCSN` for
+  them from the named peer. Either that direction has never replicated, or the exporter
+  restarted while the peer was unreachable. With TLS, a peer certificate without a SAN also
+  causes it.
+- Check: `contextCSN` on both providers as above; the peer's syncrepl errors; `dial failed`
+  in the `metrics` container's log.
+- Fix: correct the peer's replication or certificate. A new or wiped node clears it once its
+  first sync completes.
+
 **Two providers hold different versions of one entry and no alert fires.**
 
 - Cause: the same entry was written on two providers within milliseconds. Stock OpenLDAP

@@ -10,6 +10,7 @@ on:
       - "charts/**"
       - "tests/prometheus/**"
       - "scripts/render-alert-rules.sh"
+      - "scripts/test/test-chart-replication-alerts.sh"
       - ".github/workflows/metrics-e2e.yml"
   push:
     branches: [main]
@@ -231,6 +232,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: Check which replication alerts render
+        run: scripts/test/test-chart-replication-alerts.sh
       - name: Render the chart's alert rules
         run: scripts/render-alert-rules.sh
       - name: Run the fault-injection cases

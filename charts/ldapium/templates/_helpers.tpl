@@ -220,6 +220,31 @@ TLS for clients while silently using plaintext for syncrepl.
 {{- join "," $peers -}}
 {{- end -}}
 
+{{/*
+The CA file the metrics exporter must trust for its ldaps:// peers, or "" to leave Go's default
+(the image's system roots). Mirrors slapd's syncrepl (measured, #521): with tls.caFile set only
+that file is trusted, with it empty only the system roots (a ca.crt in the Secret is not used).
+*/}}
+{{- define "ldapium.exporterCAFile" -}}
+{{- if and .Values.tls.enabled .Values.tls.caFile .Values.metrics .Values.metrics.enabled (eq (include "ldapium.replicationEnabled" .) "true") -}}
+{{- if or (eq .Values.tls.caFile .Values.tls.keyFile) (eq (base .Values.tls.caFile) "tls.key") -}}
+{{- fail "tls.caFile points at the private key; it must be a CA certificate (the metrics sidecar gets a copy of it)." -}}
+{{- end -}}
+{{- .Values.tls.caFile -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Secret key behind tls.caFile when it is a file of the TLS Secret mount, else "" (a file shipped
+in the image, which the sidecar reads at the same path).
+*/}}
+{{- define "ldapium.exporterCAKey" -}}
+{{- $file := include "ldapium.exporterCAFile" . -}}
+{{- if regexMatch "^/etc/openldap/tls/[^/]+$" $file -}}
+{{- base $file -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Data volume size in bytes for LDAP_DB_MAX_SIZE. */}}
 {{- define "ldapium.dataVolumeBytes" -}}
 {{- $s := .Values.persistence.data.size | toString -}}

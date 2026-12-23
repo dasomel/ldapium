@@ -20,6 +20,9 @@ metrics:
     replicationLagFor: 5m
     replicationDivergenceThreshold: 300
     replicationDivergenceFor: 5m
+    # How long a peer may hold none of a provider's contextCSN (including its first
+    # sync) before LDAPiumReplicationPeerMissing fires.
+    replicationPeerMissingFor: 15m
     exporterDownFor: 5m
     connectionSaturationPercent: 80
     backupMaxAgeSeconds: 93600
