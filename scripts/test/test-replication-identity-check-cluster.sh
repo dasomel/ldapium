@@ -90,6 +90,10 @@ for n in "$n1" "$n2" "$n3"; do
   docker volume create "${n}-data" >/dev/null
   start "$n" "$sid" admin
 done
+# serverID 1 creates the directory only once every listed peer is up (#528).
+# shellcheck disable=SC2317,SC2329 # invoked through poll
+has_dir() { docker exec "$1" ldapsearch -x -H ldap://localhost -D "$admin" -w "$pw" -b "$base" -s base dn; }
+poll has_dir "$n1" || { bad "n1 never got the directory"; exit 1; }
 sid=0
 for n in "$n1" "$n2" "$n3"; do sid=$((sid + 1)); start "$n" "$sid" prepare; done
 

@@ -77,6 +77,8 @@ class Node(Slapd):
     ensure(res.returncode == 0, res.stderr)
 
     def ready():
+      if self.sid == 1:  # its peer starts later, so the new cluster has to be confirmed (#528)
+        l.run(['docker', 'exec', self.name, 'touch', '/var/lib/openldap/run/confirm-new-cluster'])
       put = l.run(['docker', 'exec', '-i', self.name, 'sh', '-c', 'umask 077; cat > /tmp/.pw-admin'], input=self.admin_password)
       return put.returncode == 0 and self.admin_tool('ldapsearch', ['-b', BASE_DN, '-s', 'base']).returncode == 0
     l.wait_until(ready, self.name + ' readiness (the base DIT arrives by syncrepl on serverID 2)', 120)

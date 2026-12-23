@@ -219,11 +219,23 @@ else
   dump_tail "$c3"
 fi
 
-# --- Case 4: serverID 1, no reachable peer, still seeds normally. ---------
+# --- Case 4: serverID 1 with no reachable peer seeds once a new cluster is confirmed (#528). ---
 c4="t203-c4-$$"
 containers+=("$c4")
 docker run -d --name "$c4" --hostname ols-0 "${common_env[@]}" "${repl_env[@]}" "t203-good-$$" >/dev/null
 
+# The node waits instead of creating; confirm the new cluster, then wait for the real slapd.
+for _ in $(seq 1 "$ready_timeout"); do
+  c4_logs="$(docker logs "$c4" 2>&1)"
+  case "$c4_logs" in *"WAITING:"*) break ;; esac
+  sleep 1
+done
+docker exec "$c4" touch /var/lib/openldap/run/confirm-new-cluster
+for _ in $(seq 1 "$ready_timeout"); do
+  c4_logs="$(docker logs "$c4" 2>&1)"
+  case "$c4_logs" in *"starting slapd (pid 1)"*) break ;; esac
+  sleep 1
+done
 status4="$(wait_ready_or_exited "$c4" "$ready_timeout")"
 if [ "$status4" = "ready" ]; then
   ok "serverID 1 (no reachable peer): came up"

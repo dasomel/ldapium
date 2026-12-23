@@ -138,6 +138,10 @@ start_node "$n1" 1 admin
 poll ready "$n1" || { bad "n1 never ready"; exit 1; }
 start_node "$n2" 2 admin
 poll ready "$n2" || { bad "n2 never ready"; exit 1; }
+# serverID 1 creates the directory only once every listed peer is up (#528).
+# shellcheck disable=SC2317,SC2329 # invoked through poll
+has_dir() { docker exec "$1" ldapsearch -x -H ldap://localhost -D "$admin" -w "$pw" -b "$base" -s base dn; }
+poll has_dir "$n1" || { bad "n1 never got the directory"; exit 1; }
 add_user "$n1" alice
 poll has_uid "$n2" alice || bad "alice never replicated to n2"
 for n in "$n1" "$n2"; do restart_node "$n" prepare; done

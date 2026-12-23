@@ -52,6 +52,12 @@ data_hash() {
   docker exec "$1" ldapsearch -x -LLL -o ldif-wrap=no -H ldap://localhost -D "$admin" -y /certs/adminpw -b "$base" '(objectClass=*)' entryUUID userPassword objectClass uid cn sn mail | python3 -c 'import hashlib,sys; rows=["\n".join(sorted(line for line in block.splitlines() if line and not line.startswith("#"))) for block in sys.stdin.read().split("\n\n")]; print(hashlib.sha256("\n\n".join(sorted(row for row in rows if row)).encode()).hexdigest())'
 }
 start "${nodes[0]}" 1 admin
+# Its peers are not running, so the new cluster has to be confirmed (#528); wait for pid 1.
+docker exec "${nodes[0]}" touch /var/lib/openldap/run/confirm-new-cluster
+for ((i=0;i<120;i++)); do
+  [ "$(docker exec "${nodes[0]}" cat /proc/1/comm 2>/dev/null)" = slapd ] && docker exec "${nodes[0]}" ldapwhoami -x -H ldap://localhost >/dev/null 2>&1 && break
+  sleep 1
+done
 uuid=$(entry_uuid "${nodes[0]}"); [ -n "$uuid" ] || { echo 'FAIL baseline UUID missing'; exit 1; }
 docker rm -f "${nodes[0]}" >/dev/null
 start "${nodes[0]}" 1 prepare

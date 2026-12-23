@@ -61,15 +61,41 @@ start() { # n count image [docker run args...]
     -e LDAP_SERVER_ID="$n" -e LDAP_REPLICATION_PEERS="$(peers "$count")" "$@" "$img" >/dev/null
 }
 
-wait_up() { # n -> 0 when slapd answers, 1 when the container exited
-  local w=0
+answers() { # n -> the health socket answers (a serverID-1 node waiting for its peers too, #528)
+  docker exec "$(node "$1")" ldapwhoami -Y EXTERNAL -H ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi >/dev/null 2>&1
+}
+wait_up() { # n -> 0 when the real slapd (pid 1) answers, 1 when the container exited
+  local w=0 comm
   while [ "$w" -lt 150 ]; do
-    docker exec "$(node "$1")" ldapwhoami -Y EXTERNAL -H ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi >/dev/null 2>&1 && return 0
+    comm="$(docker exec "$(node "$1")" cat /proc/1/comm 2>/dev/null || true)"
+    [ "$comm" = slapd ] && answers "$1" && return 0
     [ "$(docker inspect -f '{{.State.Running}}' "$(node "$1")" 2>/dev/null)" = true ] || return 1
     sleep 1
     w=$((w + 1))
   done
   return 1
+}
+wait_answers() { local w=0; until answers "$1" || [ "$w" -ge 150 ]; do sleep 1; w=$((w + 1)); done; }
+wait_dir() { # n -> the directory is there
+  local w=0
+  until docker exec "$(node "$1")" ldapsearch -x -H ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi \
+    -D "$admin" -w "$pw" -b "$base" -s base 1.1 >/dev/null 2>&1; do
+    [ "$w" -lt 120 ] || { bad "node $1 never got the directory"; exit 1; }
+    sleep 1
+    w=$((w + 1))
+  done
+}
+confirm_new() { # n: confirm a new cluster whose peers are not there to be proven empty (#528)
+  wait_answers "$1"
+  docker exec "$(node "$1")" touch /var/lib/openldap/run/confirm-new-cluster
+}
+waiting_without_directory() { # n -> waits, and has written nothing
+  local w=0 out files
+  until out="$(logs "$1")"; has "$out" "WAITING:" || [ "$w" -ge 60 ]; do sleep 1; w=$((w + 1)); done
+  sleep 5
+  out="$(logs "$1")"
+  files="$(docker exec "$(node "$1")" sh -c 'ls -A /etc/openldap/slapd.d' 2>/dev/null || echo gone)"
+  has "$out" "WAITING:" && [ -z "$files" ] && ! has "$out" "loading base DN"
 }
 up() { wait_up "$1" || { bad "node $1 did not start"; docker logs --tail 20 "$(node "$1")" >&2; exit 1; }; }
 logs() { docker logs "$(node "$1")" 2>&1; }
@@ -118,7 +144,11 @@ boot_cluster() { # count image [args] -> sequential boot, seeded and converged
   reset
   for i in $(seq 1 "$count"); do
     start "$i" "$count" "$img" "$@"
+    wait_answers "$i"
+  done
+  for i in $(seq 1 "$count"); do
     up "$i"
+    wait_dir "$i"
   done
   for i in $(seq 1 "$count"); do
     printf 'dn: cn=seed%s,%s\nchangetype: add\nobjectClass: device\n' "$i" "$base" | modify "$i"
@@ -148,7 +178,7 @@ cell_boot() {
   expect "$(settings 3)" "off off off " "new cluster, sequential boot: no node keeps a session log"
   reset
   for i in 1 2 3; do start "$i" 3 "$image"; done
-  for i in 1 2 3; do up "$i"; done
+  for i in 1 2 3; do up "$i"; wait_dir "$i"; done
   expect "$(settings 3)" "off off off " "new cluster, simultaneous boot: no node keeps a session log"
 }
 
@@ -393,6 +423,7 @@ cell_secrets() {
   local sep=(-e LDAP_REPLICATION_BIND_DN="cn=repl,${base}" -e LDAP_REPLICATION_PASSWORD="separateReplPw1")
   reset
   start 1 2 "$image" "${sep[@]}" -e LDAP_REPLICATION_SESSIONLOG=0
+  confirm_new 1
   up 1
   start 2 2 "$image" "${sep[@]}"
   if wait_up 2; then bad "separate identity over ldap:// without an explicit setting started"; else ok "separate identity over ldap://: unknown peers, node refuses to start"; fi
@@ -434,6 +465,7 @@ cell_tls() {
   make_certs
   reset
   tls_start 1 ca.crt -e LDAP_REPLICATION_SESSIONLOG=100
+  confirm_new 1
   up 1
   tls_start 2 wrong.crt -e LDAPTLS_REQCERT=never
   if wait_up 2; then bad "wrong CA: node 2 started (stored $(stored 2))"; else ok "ldaps:// with the wrong CA is unknown: node 2 refuses (inherited LDAPTLS_REQCERT=never ignored)"; fi
@@ -446,11 +478,12 @@ cell_tls() {
   # serverID 1 rebuilt with a CA that cannot verify a live peer must not assume a new cluster
   remove_node 1
   tls_start 1 wrong.crt
-  if wait_up 1; then bad "serverID 1 with the wrong CA started (stored $(stored 1))"; else ok "serverID 1 refuses when a live peer cannot be verified"; fi
+  if waiting_without_directory 1; then ok "serverID 1 creates nothing when a live peer cannot be verified"; else bad "serverID 1 with the wrong CA started or wrote"; fi
   # a CA file that is missing, on a node that only uses it as a client
   remove_node 1
   tls_start 1 missing.crt -e LDAP_TLS_ENABLED=false
-  if wait_up 1; then bad "serverID 1 with a missing CA file started (stored $(stored 1))"; else ok "a missing CA file counts as refused, not as an absent peer"; fi
+  if waiting_without_directory 1; then ok "a missing CA file is not taken for an empty or absent peer"; else bad "serverID 1 with a missing CA file started or wrote"; fi
+  expect "$(logs 1)" "unusable CA file" "and the CA file is named as the reason"
 }
 
 config_binds() { # n -> cn=admin,cn=config bind lines in that node's log
@@ -463,8 +496,10 @@ restart_binds() { # [identity args] -> node 2 restarts beside a peer that differ
   local before
   reset
   tls_start 1 ca.crt "$@" -e LDAP_REPLICATION_SESSIONLOG=0
-  up 1
+  wait_answers 1
   tls_start 2 ca.crt "$@"
+  up 1
+  wait_dir 1
   up 2
   [ "$(config_binds 1)" -gt 0 ] || bad "creating the overlay did not ask the peer (the bind count proves nothing)"
   set_log 1 100 # now the two differ, so a start-time look would warn

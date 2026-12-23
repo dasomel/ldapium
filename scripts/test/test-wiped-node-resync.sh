@@ -60,6 +60,16 @@ uids() { # node -> sorted uid list (empty on error)
     -b "$base" '(objectClass=inetOrgPerson)' uid 2>/dev/null | sed -n 's/^uid: //p' | sort | tr '\n' ' ' || true
 }
 
+wait_uids_base() { # node -> 0 once the admin can read the suffix
+  local w=0
+  while [ "$w" -lt "$timeout_s" ]; do
+    docker exec "$1" ldapsearch -x -H ldap://localhost -D "$admin" -w "$pw" -b "$base" -s base 1.1 >/dev/null 2>&1 && return 0
+    sleep 1
+    w=$((w + 1))
+  done
+  return 1
+}
+
 add_user() { # node uid
   docker exec -i "$1" ldapadd -x -H ldap://localhost -D "$admin" -w "$pw" >/dev/null <<LDIF
 dn: uid=$2,${base}
@@ -84,11 +94,12 @@ wait_uids() { # node "expected list" -> 0 when equal
 docker network create "$net" >/dev/null
 for v in "${vols[@]}"; do docker volume create "$v" >/dev/null; done
 
-# Node 1 first (no reachable peer => it mints the base DIT), then node 2.
+# Node 1 creates the base DIT only once node 2 has answered that it is empty (#528).
 start_node "$n1" 1
 wait_ready "$n1" || { bad "node1 never became ready"; exit 1; }
 start_node "$n2" 2
 wait_ready "$n2" || { bad "node2 never became ready"; exit 1; }
+wait_uids_base "$n1" || { bad "node1 never created the directory"; exit 1; }
 add_user "$n1" alice
 want="alice bob eve "
 wait_uids "$n2" "alice " || bad "initial sync: alice did not reach node2"
