@@ -23,6 +23,10 @@ metrics:
     # How long a peer may hold none of a provider's contextCSN (including its first
     # sync) before LDAPiumReplicationPeerMissing fires.
     replicationPeerMissingFor: 15m
+    # How long the exporter must keep failing to reach an LDAP server before
+    # LDAPiumReplicationPeerUnreachable fires. Keep it above the failure span of a
+    # rolling restart plus 3m.
+    replicationPeerUnreachableFor: 10m
     exporterDownFor: 5m
     connectionSaturationPercent: 80
     backupMaxAgeSeconds: 93600

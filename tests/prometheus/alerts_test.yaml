@@ -460,3 +460,168 @@ tests:
             exp_annotations:
               summary: "LDAPium replication peer has not received this provider's writes"
               description: "alerts-ldapium-0 holds a contextCSN of its own, but the exporter has had no replication delta for ldap://alerts-ldapium-1.alerts-ldapium-headless.directory.svc.cluster.local:389 for 15m."
+
+  - interval: 1m
+    name: a partition that drops packets fires while the frozen delta keeps the other replication alerts quiet
+    input_series:
+      - series: 'openldap_dial{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",result="fail"}'
+        values: "_x5 1+1x30"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-1.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x36"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-2.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x36"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: LDAPiumReplicationPeerUnreachable
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LDAPiumReplicationPeerUnreachable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-0
+              release: alerts
+            exp_annotations:
+              summary: "LDAPium replication peer is unreachable"
+              description: "alerts-ldapium-0: the exporter has kept failing to connect or bind to an LDAP server for 10m, so its replication deltas may be stale. Neither the counters nor the exporter log name the server: test each peer from this pod."
+      - eval_time: 30m
+        alertname: LDAPiumReplicationLag
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LDAPiumContextCSNDivergence
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LDAPiumReplicationPeerMissing
+        exp_alerts: []
+
+  - interval: 30s
+    name: a partition that refuses connections fires
+    input_series:
+      - series: 'openldap_dial{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",result="fail"}'
+        values: "_x10 1+1x40"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-1.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x50"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-2.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x50"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LDAPiumReplicationPeerUnreachable
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: LDAPiumReplicationPeerUnreachable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-0
+              release: alerts
+            exp_annotations:
+              summary: "LDAPium replication peer is unreachable"
+              description: "alerts-ldapium-0: the exporter has kept failing to connect or bind to an LDAP server for 10m, so its replication deltas may be stale. Neither the counters nor the exporter log name the server: test each peer from this pod."
+
+  - interval: 30s
+    name: an exporter restart during a partition does not restart the wait
+    input_series:
+      - series: 'openldap_dial{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",result="fail"}'
+        values: "1+1x16 _x2 1+1x20"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-1.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x40"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-2.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x40"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: LDAPiumReplicationPeerUnreachable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-0
+              release: alerts
+            exp_annotations:
+              summary: "LDAPium replication peer is unreachable"
+              description: "alerts-ldapium-0: the exporter has kept failing to connect or bind to an LDAP server for 10m, so its replication deltas may be stale. Neither the counters nor the exporter log name the server: test each peer from this pod."
+
+  - interval: 1m
+    name: rejected binds to a peer fire too
+    input_series:
+      - series: 'openldap_bind{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",result="fail"}'
+        values: "_x5 1+1x30"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-1.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x36"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-2.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x36"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LDAPiumReplicationPeerUnreachable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-0
+              release: alerts
+            exp_annotations:
+              summary: "LDAPium replication peer is unreachable"
+              description: "alerts-ldapium-0: the exporter has kept failing to connect or bind to an LDAP server for 10m, so its replication deltas may be stale. Neither the counters nor the exporter log name the server: test each peer from this pod."
+
+  - interval: 30s
+    name: a rolling restart of the other replicas does not alert
+    input_series:
+      - series: 'openldap_dial{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",result="fail"}'
+        values: "_x10 1+1x11 12+0x40"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-1.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x62"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-2.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x62"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LDAPiumReplicationPeerUnreachable
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: LDAPiumReplicationPeerUnreachable
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: LDAPiumReplicationPeerUnreachable
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: LDAPiumReplicationPeerUnreachable
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: LDAPiumReplicationPeerUnreachable
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LDAPiumReplicationPeerUnreachable
+        exp_alerts: []
+
+  - interval: 30s
+    name: healthy providers never report an unreachable peer
+    input_series:
+      - series: 'openldap_dial{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",result="ok"}'
+        values: "1+1x60"
+      - series: 'openldap_bind{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",result="ok"}'
+        values: "3+3x60"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-1.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x60"
+      - series: 'openldap_replication_delta{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",replica="ldap://alerts-ldapium-2.alerts-ldapium-headless.directory.svc.cluster.local:389"}'
+        values: "0+0x60"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: LDAPiumReplicationPeerUnreachable
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LDAPiumReplicationPeerUnreachable
+        exp_alerts: []
+
+  - interval: 1m
+    name: dial failures in another namespace do not fire here
+    input_series:
+      - series: 'openldap_dial{namespace="other-directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",result="fail"}'
+        values: "1+1x30"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LDAPiumReplicationPeerUnreachable
+        exp_alerts: []
