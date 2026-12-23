@@ -8,7 +8,7 @@
 #   image defaults to ldapium:e2e. Requires Docker, Python 3 and openssl. A "legacy"
 #   cluster (session log on) is made with LDAP_REPLICATION_SESSIONLOG=100, or with
 #   OLD_IMAGE=<image from before #524> to use a real old one. CELLS (default "boot
-#   legacy migrate scale secrets tls") selects groups; PREFIX (default ldapium-sl524)
+#   legacy migrate hidden mixed frozen scale secrets tls") selects groups; PREFIX (default ldapium-sl524)
 #   names the resources; only "$PREFIX-mig-*-$$" resources are removed on exit.
 set -euo pipefail
 # Never pipe into `grep -q` (SIGPIPE + pipefail): match captured variables.
@@ -236,16 +236,31 @@ cell_migrate() {
   fi
   expect "$(settings 3)" "100 100 100 " "nothing changed by the refusal"
 
-  # repair on the node holding the good copy
+  # repair: a lost modification on the node with the good copy, a missed delete on the
+  # node that still has the entry
+  expect "$cli_out" "delete it on" "the advice covers a missed delete"
   printf 'dn: cn=changedB,%s\nchangetype: modify\nreplace: description\ndescription: new\n' "$base" | modify 1
   printf 'dn: cn=addedB,%s\nchangetype: modify\nreplace: description\ndescription: repaired\n' "$base" | modify 1
-  wait_same 3 || bad "repair on the good node did not converge"
-  before="$(dump 1)"
+  printf 'dn: cn=removedB,%s\nchangetype: delete\n' "$base" | modify 2 2>/dev/null || true # already gone if n2 got it
+  wait_same 3 || bad "repair did not converge"
+  # a test entry left behind by an interrupted run is removed, not reported
+  printf 'dn: cn=sessionlog-canary-0123456789ab,%s\nchangetype: add\nobjectClass: applicationProcess\n' "$base" | modify 1
+  wait_same 3 || bad "leftover canary did not replicate"
+  before="$(dump 1 | grep -v sessionlog-canary)"
   cli disable 3
   expect "$cli_rc:$cli_out" "0:" "disable succeeds on a healthy cluster"
   expect "$cli_out" "DONE: no node keeps a session log" "disable reports completion"
   expect "$(settings 3)" "off off off " "every node lost the session log"
-  if [ "$(dump 1)" = "$before" ]; then ok "disable left the data as it was (test write removed)"; else bad "disable changed data"; fi
+  if [ "$(dump 1)" = "$before" ]; then ok "disable left the data as it was (test writes removed)"; else bad "disable changed data"; fi
+
+  # only the returning node restarts: the writer's in-memory log must already be retired
+  people 1 C
+  wait_same 3 || bad "post-migration data did not converge"
+  docker stop -t 30 "$(node 2)" >/dev/null
+  offline_ops C
+  docker start "$(node 2)" >/dev/null
+  up 2
+  if wait_same 3; then ok "after migration a returning provider misses nothing (writer never restarted)"; else bad "after migration node 2 still diverges"; fi
 
   # halfway: the state an interrupted run leaves (serverID 1 done, the rest not)
   for i in 2 3; do
@@ -263,15 +278,98 @@ cell_migrate() {
 
   for i in 1 2 3; do docker restart -t 30 "$(node "$i")" >/dev/null; up "$i"; done
   expect "$(settings 3)" "off off off " "restart after migration keeps it off"
-  people 1 C
-  wait_same 3 || bad "post-migration data did not converge"
-  docker stop -t 30 "$(node 2)" >/dev/null
-  offline_ops C
-  docker start "$(node 2)" >/dev/null
-  up 2
-  if wait_same 3; then ok "after migration a returning provider misses nothing"; else bad "after migration node 2 still diverges"; fi
   cli check 3
   expect "$cli_rc:$cli_out" "0:" "check agrees"
+}
+
+# modify through ManageDsaIT, for referral entries
+manage() { docker exec -i "$(node "$1")" ldapmodify -M -x -H ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi -D "$admin" -w "$pw" >/dev/null; }
+
+set_log() { # node value|off: change the stored setting online, as cn=admin,cn=config
+  local op
+  if [ "$2" = off ]; then op="delete: olcSpSessionlog"; else op="replace: olcSpSessionlog
+olcSpSessionlog: $2"; fi
+  docker exec -i "$(node "$1")" sh -c 'f=$(mktemp); printf %s "$LDAP_ADMIN_PASSWORD" >"$f"
+    dn=$(slapcat -n 0 -F /etc/openldap/slapd.d -a "(objectClass=olcSyncProvConfig)" | sed -n "s/^dn: //p")
+    printf "dn: %s\nchangetype: modify\n%s\n" "$dn" "$1" |
+      ldapmodify -x -H ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi -D cn=admin,cn=config -y "$f"; rm -f "$f"' sh "$op" >/dev/null
+}
+
+cell_hidden() {
+  # referral entries and subentries are hidden from a plain search, even for the rootDN
+  legacy_cluster 2
+  printf 'dn: cn=ref1,%s\nchangetype: add\nobjectClass: referral\nobjectClass: extensibleObject\ncn: ref1\nref: ldap://old.example.org/dc=x\n\ndn: cn=sub1,%s\nchangetype: add\nobjectClass: subentry\nobjectClass: extensibleObject\ncn: sub1\nsubtreeSpecification: {}\ndescription: old\n\ndn: cn=gone,%s\nchangetype: add\nobjectClass: device\n' \
+    "$base" "$base" "$base" | manage 1
+  sleep 5
+  docker stop -t 30 "$(node 2)" >/dev/null
+  printf 'dn: cn=ref1,%s\nchangetype: modify\nreplace: ref\nref: ldap://new.example.org/dc=x\n\ndn: cn=ref2,%s\nchangetype: add\nobjectClass: referral\nobjectClass: extensibleObject\ncn: ref2\nref: ldap://two.example.org/dc=x\n\ndn: cn=sub1,%s\nchangetype: modify\nreplace: description\ndescription: new\n\ndn: cn=gone,%s\nchangetype: delete\n' \
+    "$base" "$base" "$base" "$base" | manage 1
+  printf 'dn:: %s\nchangetype: add\nobjectClass: device\n' "$(printf 'cn=esc\033[31m,%s' "$base" | base64 | tr -d '\n')" | manage 1
+  docker start "$(node 2)" >/dev/null
+  up 2
+  sleep 20
+  docker stop -t 30 "$(node 2)" >/dev/null # an entry only node 1 has, with a control character in its DN
+  printf 'dn:: %s\nchangetype: add\nobjectClass: device\n' "$(printf 'cn=esc2\033[31m,%s' "$base" | base64 | tr -d '\n')" | manage 1
+  printf 'dn: cn=esc2filler,%s\nchangetype: add\nobjectClass: device\n\ndn: cn=esc2filler,%s\nchangetype: delete\n' "$base" "$base" | manage 1
+  docker start "$(node 2)" >/dev/null
+  up 2
+  sleep 20
+  cli check 2
+  [ "$cli_rc" != 0 ] || bad "check passed although referrals and a subentry differ"
+  expect "$cli_out" "cn=ref1,${base}" "check sees a stale referral entry"
+  expect "$cli_out" "cn=ref2,${base}" "check sees a missing referral entry"
+  expect "$cli_out" "cn=sub1,${base}" "check sees a stale subentry"
+  if has "$cli_out" "$(printf '\033')"; then bad "a control character from a DN reached the terminal"; else ok "control characters in DNs are escaped"; fi
+}
+
+cell_mixed() {
+  local out
+  legacy_cluster 3
+  set_log 1 off # halfway: serverID 1 done, 2 and 3 still keep the log
+  remove_node 2
+  start 2 3 "$image"
+  if wait_up 2; then bad "rebuilt node 2 silently joined a half-migrated cluster (stored $(stored 2))"; else ok "a new overlay is refused when peers disagree (lower off, higher on)"; fi
+  expect "$(logs 2)" "not joining" "and says so"
+  remove_node 2
+  start 2 3 "$image" -e LDAP_REPLICATION_SESSIONLOG=0 -e LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false
+  up 2
+  start 3 3 "$image" # this image on the existing volume, so that OLD_IMAGE runs cover it
+  up 3
+  out="$(logs 3)"
+  expect "$out" "MIXED" "a node with a stored overlay warns about a mixed cluster"
+  expect "$out" "$(node 1)" "and names the differing node"
+
+  # a value that is not 1-7 digits is never taken as a number
+  set_log 3 10000000
+  remove_node 2
+  start 2 3 "$image" -e LDAP_REPLICATION_SESSIONLOG_WAIT=8
+  set_log 1 100
+  remove_node 2
+  start 2 3 "$image" -e LDAP_REPLICATION_SESSIONLOG_WAIT=8
+  set_log 1 10000000
+  remove_node 2
+  start 2 3 "$image" -e LDAP_REPLICATION_SESSIONLOG_WAIT=8
+  if wait_up 2; then bad "an out-of-range peer value was accepted (stored $(stored 2))"; else ok "an out-of-range peer value counts as refused"; fi
+  expect "$(logs 2)" "(refused)" "reported as refused"
+}
+
+cell_frozen() {
+  local t0 t
+  boot_cluster 3 "$image"
+  docker pause "$(node 2)" >/dev/null
+  t0=$(date +%s)
+  docker restart -t 30 "$(node 3)" >/dev/null
+  up 3
+  t=$(($(date +%s) - t0))
+  if [ "$t" -le 30 ]; then ok "restart with a frozen peer took ${t}s"; else bad "restart with a frozen peer took ${t}s"; fi
+  remove_node 3
+  t0=$(date +%s)
+  start 3 3 "$image" -e LDAP_REPLICATION_SESSIONLOG_WAIT=8
+  if wait_up 3; then bad "rebuilt node 3 started with a frozen lower peer"; else
+    t=$(($(date +%s) - t0))
+    if [ "$t" -le 40 ]; then ok "frozen lower peer: gave up after ${t}s"; else bad "frozen lower peer: took ${t}s"; fi
+  fi
+  docker unpause "$(node 2)" >/dev/null
 }
 
 cell_scale() {
@@ -349,10 +447,14 @@ cell_tls() {
   remove_node 1
   tls_start 1 wrong.crt
   if wait_up 1; then bad "serverID 1 with the wrong CA started (stored $(stored 1))"; else ok "serverID 1 refuses when a live peer cannot be verified"; fi
+  # a CA file that is missing, on a node that only uses it as a client
+  remove_node 1
+  tls_start 1 missing.crt -e LDAP_TLS_ENABLED=false
+  if wait_up 1; then bad "serverID 1 with a missing CA file started (stored $(stored 1))"; else ok "a missing CA file counts as refused, not as an absent peer"; fi
 }
 
 docker network create "$net" >/dev/null
-for c in ${CELLS:-boot legacy migrate scale secrets tls}; do
+for c in ${CELLS:-boot legacy migrate hidden mixed frozen scale secrets tls}; do
   printf -- '--- %s\n' "$c"
   "cell_$c"
 done
