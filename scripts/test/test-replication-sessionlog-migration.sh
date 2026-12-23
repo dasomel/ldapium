@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# The cell_* functions and their helpers are dispatched by name at the bottom.
+# shellcheck disable=SC2317,SC2329
 # Live cells for issue #524 (docs/changes/issue-524): how a node chooses its syncprov
 # session log setting, and scripts/replication-sessionlog.sh on a real cluster.
 #
