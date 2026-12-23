@@ -8,7 +8,7 @@
 #   image defaults to ldapium:e2e. Requires Docker, Python 3 and openssl. A "legacy"
 #   cluster (session log on) is made with LDAP_REPLICATION_SESSIONLOG=100, or with
 #   OLD_IMAGE=<image from before #524> to use a real old one. CELLS (default "boot
-#   legacy migrate hidden mixed frozen scale secrets tls") selects groups; PREFIX (default ldapium-sl524)
+#   legacy migrate hidden mixed frozen scale secrets tls restart") selects groups; PREFIX (default ldapium-sl524)
 #   names the resources; only "$PREFIX-mig-*-$$" resources are removed on exit.
 set -euo pipefail
 # Never pipe into `grep -q` (SIGPIPE + pipefail): match captured variables.
@@ -453,8 +453,43 @@ cell_tls() {
   if wait_up 1; then bad "serverID 1 with a missing CA file started (stored $(stored 1))"; else ok "a missing CA file counts as refused, not as an absent peer"; fi
 }
 
+config_binds() { # n -> cn=admin,cn=config bind lines in that node's log
+  local out
+  out="$(logs "$1")"
+  printf '%s\n' "$out" | grep -c 'BIND dn="cn=admin,cn=config"' || true
+}
+
+restart_binds() { # [identity args] -> node 2 restarts beside a peer that differs; sets sent, out
+  local before
+  reset
+  tls_start 1 ca.crt "$@" -e LDAP_REPLICATION_SESSIONLOG=0
+  up 1
+  tls_start 2 ca.crt "$@"
+  up 2
+  [ "$(config_binds 1)" -gt 0 ] || bad "creating the overlay did not ask the peer (the bind count proves nothing)"
+  set_log 1 100 # now the two differ, so a start-time look would warn
+  sleep 2
+  before="$(config_binds 1)"
+  docker restart -t 30 "$(node 2)" >/dev/null
+  up 2
+  sleep 5
+  sent=$(($(config_binds 1) - before))
+  out="$(logs 2)"
+}
+
+cell_restart() {
+  local sent out
+  make_certs
+  restart_binds -e LDAP_REPLICATION_BIND_DN="cn=repl,${base}" -e LDAP_REPLICATION_PASSWORD="separateReplPw1"
+  if [ "$sent" = 0 ]; then ok "separate identity over ldaps://: a normal restart binds cn=admin,cn=config on no peer"; else bad "separate identity over ldaps://: a restart sent $sent cn=admin,cn=config bind(s) to the peer"; fi
+  if has "$out" "MIXED"; then bad "separate identity: a restart warned MIXED, so it asked the peer"; else ok "separate identity: a restart is silent"; fi
+  restart_binds
+  if [ "$sent" -gt 0 ]; then ok "default mode: a restart still asks the peer ($sent bind)"; else bad "default mode: a restart did not ask the peer"; fi
+  expect "$out" "MIXED" "default mode: a restart warns MIXED"
+}
+
 docker network create "$net" >/dev/null
-for c in ${CELLS:-boot legacy migrate hidden mixed frozen scale secrets tls}; do
+for c in ${CELLS:-boot legacy migrate hidden mixed frozen scale secrets tls restart}; do
   printf -- '--- %s\n' "$c"
   "cell_$c"
 done

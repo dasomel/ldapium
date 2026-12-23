@@ -2493,10 +2493,13 @@ sessionlog_cleartext_rule() {
 }
 
 # sessionlog_warn_mixed <work-dir> <stored-value>: an existing overlay is never changed,
-# but say so when a peer differs. One parallel, bounded look; never fatal.
+# but say so when a peer differs. One parallel, bounded look; never fatal. Only where
+# syncrepl already sends this same secret to the peers: a warning alone does not justify
+# handing the admin password to them at every start.
 sessionlog_warn_mixed() {
   flag_on "$LDAP_REPLICATION_SESSIONLOG_PEER_CHECK" || return 0
   sessionlog_cleartext_rule
+  [ "$sl_cleartext_ok" = 1 ] || return 0
   sl_pw_file="$1/config-pw"
   (umask 077; printf '%s' "$LDAP_ADMIN_PASSWORD" > "$sl_pw_file")
   sl_pos=0

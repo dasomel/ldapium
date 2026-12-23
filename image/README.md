@@ -139,7 +139,7 @@ docker run --rm -v "$PWD/scripts:/scripts:ro" -v /tmp/ldap-backup:/backup \
 | `LDAP_REPLICATION_RETRY` | no | `5 10 30 +` | `olcSyncrepl` `retry=` value. |
 | `LDAP_REPLICATION_INTERVAL` | no | `00:00:00:10` | `olcSyncrepl` `interval=` value. |
 | `LDAP_REPLICATION_SESSIONLOG` | no | `0` | Size of the syncprov session log (`olcSpSessionlog`); `0` = none. With a session log a provider that was down can permanently lose changes while `contextCSN` looks equal (issue #524). Used only when the node **creates** its syncprov overlay; an existing one is never changed (a difference is logged). See [Session log](#session-log). |
-| `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK` | no | `true` | `false`/`0`: ask no peer (neither when creating the overlay nor for the start-up `MIXED` warning) and use the value above. Only after checking every node yourself. |
+| `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK` | no | `true` | `false`/`0`: ask no peer (neither when creating the overlay nor for the start-time `MIXED` warning) and use the value above. Only after checking every node yourself. |
 | `LDAP_REPLICATION_SESSIONLOG_WAIT` | no | `60` | Seconds a node waits for the peers it must hear from before it exits instead of creating its overlay. |
 
 \* `LDAP_ADMIN_PASSWORD_FILE` takes precedence and must not be empty. With neither set, the password is generated as above; replication and an existing configuration require one to be supplied.
@@ -471,10 +471,13 @@ keeps a log while another node has none can delete good data on every node, so:
   verification (or the CA file is unusable) or reports a value that is not 1-7 digits
   stops the node, serverID 1 included;
 - a node with a stored overlay asks the peers once at every start (parallel, bounded, never
-  fatal) and logs a `MIXED` `WARNING` when one differs;
-- over `ldaps://` with `dedicated` or a separate replication identity, these queries send
-  the admin password to peers, which syncrepl does not;
-  `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false` turns them off;
+  fatal) and logs a `MIXED` `WARNING` when one differs, only where syncrepl already sends
+  the same secret (admin identity, replication password equal to the admin password). With
+  `dedicated` or a separate replication identity it asks nobody: use
+  `scripts/replication-sessionlog.sh status`;
+- over `ldaps://` with `dedicated` or a separate replication identity, the query for a
+  **new** overlay sends the admin password to peers, which syncrepl does not;
+  `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false` turns it off;
 - the password is sent over `ldap://` only where syncrepl already sends the same secret
   (admin identity, replication password equal to the admin password). Otherwise use
   `ldaps://`, or set `LDAP_REPLICATION_SESSIONLOG` explicitly (normally `0`) after checking

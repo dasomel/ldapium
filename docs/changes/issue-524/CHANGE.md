@@ -41,8 +41,10 @@ The defect is upstream; no OpenLDAP source patch is part of this change.
     mounted. When nobody set `LDAP_TLS_CA_FILE` and that file is absent, the query uses the
     system trust store instead of treating the CA as broken.
   - Every query is bounded by `timeout` (8 s), so a frozen peer cannot hang start-up.
-  - An existing overlay is never changed, but each start asks the peers once, in parallel
-    (5 s bound, never fatal), and logs a `MIXED` WARNING naming peers that differ.
+  - An existing overlay is never changed. Where syncrepl already sends the same secret to
+    the peers (D524-5), each start also asks them once, in parallel (5 s bound, never
+    fatal), and logs a `MIXED` WARNING naming peers that differ. Elsewhere a start with a
+    stored overlay asks nobody and says nothing.
   - "No log" on serverID >= 2: only after every lower-numbered peer answered. It waits up
     to `LDAP_REPLICATION_SESSIONLOG_WAIT` (60 s) and then **exits** (the orchestrator
     restarts it). Refused credentials count as not answered.
@@ -63,7 +65,8 @@ The defect is upstream; no OpenLDAP source patch is part of this change.
     node, or running an image older than this change on an empty volume, brings the log
     back there; a full restore brings it back everywhere; (d) if the admin password was
     rotated but the peers' `cn=admin,cn=config` password was not, a rebuilt node refuses;
-    (e) the start-time `MIXED` look is a warning only and sees only reachable peers.
+    (e) the start-time `MIXED` look is a warning only, sees only reachable peers, and does
+    not run with a `dedicated` or separate replication identity (use `status`).
 - **D524-5 - the peer query never widens cleartext exposure of the admin password.** It goes
   over `ldap://` only when syncrepl already sends that very secret to the same peers:
   replication identity not `dedicated`, replication bind DN = `LDAP_ADMIN_DN` and
@@ -79,15 +82,25 @@ The defect is upstream; no OpenLDAP source patch is part of this change.
   as a refusal. The password reaches `ldapsearch` through a 0600 file in the private
   reconcile directory, removed on every exit path. The operator tool refuses `ldap://`
   with `--uri` unless `--allow-cleartext` is given.
-  - **Over `ldaps://` it does widen exposure.** With the `dedicated` identity or a separate
-    replication bind DN/password, syncrepl never sends the admin password to peers, but this
-    query sends the `cn=config` admin password (the admin password) to every
-    `ldaps://` peer: when a node creates its overlay, and once at **every start** for the
-    `MIXED` warning. Whoever controls a listed peer name, or holds a certificate for it that
-    the configured CA accepts, or operates a peer, can obtain it, and with it full control
-    of the other providers. To avoid it set `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false`
-    (chart `replication.sessionlogPeerCheck: false`) and keep every node's setting equal
-    by hand (`scripts/replication-sessionlog.sh status`).
+  - **The start-time `MIXED` look runs only under the same condition** as `ldap://` above
+    (also over `ldaps://`): a warning alone does not justify sending the secret at every
+    start. Cost: with a `dedicated` or separate replication identity a mix is not reported
+    at start-up; check with `scripts/replication-sessionlog.sh status`.
+  - **Over `ldaps://` the decision for a NEW overlay does widen exposure.** With the
+    `dedicated` identity or a separate replication bind DN/password, syncrepl never sends
+    the admin password to peers, but a node creating its overlay sends the `cn=config`
+    admin password (the admin password) to every `ldaps://` peer, because that query
+    prevents deletion. Whoever controls a listed peer name, or holds a certificate for it
+    that the configured CA accepts, or operates a peer, can obtain it, and with it full
+    control of the other providers. To avoid it set
+    `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false` (chart
+    `replication.sessionlogPeerCheck: false`) and keep every node's setting equal by hand
+    (`scripts/replication-sessionlog.sh status`).
+  - **CA fallback.** With no CA configured (`LDAP_TLS_CA_FILE` empty and the image's
+    default `LDAPTLS_CACERT` path absent) the query verifies against the system trust
+    store, not against nothing and not as a failure: syncrepl was measured to do the same
+    with an empty `tls.caFile` (#521), so the query accepts exactly the peers replication
+    accepts.
   - Cost: a cluster with a separate replication identity over `ldap://` must set the
     variable before a new, rebuilt or added node can start.
   - Behavior change: a new or rebuilt replica (dedicated mode included) no longer sits
