@@ -1,8 +1,9 @@
 """#524 (docs/changes/issue-524, D524-4): remove the syncprov session log from a running cluster.
 
 status   the session log setting of every node
-check    compare every entry of every node (entryCSN and user attributes; no size cap).
-         Attribute names are printed, values and digests never.
+check    compare every entry of every node, referrals and subentries included (entryCSN
+         and user attributes; no size cap). Attribute names are printed, values and
+         digests never.
 disable  refuse unless every member is up and identical; remove olcSpSessionlog online on
          all nodes, lowest serverID first; make one write (the old in-memory log is only
          retired by the next write) and remove it again; compare again. Safe to re-run.
@@ -12,7 +13,9 @@ Data is never repaired automatically.
 import argparse
 import json
 import os
+import re
 import secrets
+import signal
 import subprocess
 import sys
 import time
@@ -22,6 +25,9 @@ from replication_identity_check import evaluate_entry_divergence, get_entry_csn,
 MAIN_DB = 'olcDatabase={1}mdb,cn=config'
 CONFIG_DN = 'cn=admin,cn=config'
 LDAPI = 'ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi'
+# ManageDsaIT: without it referral entries are not returned, even to the rootDN.
+MANAGE = '-MM'
+CANARY = re.compile(rb'^cn=sessionlog-canary-[0-9a-f]{12},')
 # Runs inside the node. The password never appears in an argument list: it comes from the
 # container's own environment, or (override) as the first line of stdin.
 REMOTE = r'''set -eu
@@ -29,6 +35,9 @@ src=$1; tool=$2; dn=$3; shift 3
 umask 077
 f=$(mktemp)
 trap 'rm -f "$f"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 if [ "$src" = stdin ]; then
   IFS= read -r pw || [ -n "$pw" ]
 elif [ -n "${LDAP_ADMIN_PASSWORD_FILE:-}" ]; then
@@ -46,6 +55,11 @@ exit "$rc"
 
 class Refused(Exception):
   pass
+
+
+def esc(text):
+  """Directory data on a terminal: no control characters."""
+  return ''.join(c if c.isprintable() else c.encode('unicode_escape').decode() for c in text)
 
 
 class Node:
@@ -72,8 +86,8 @@ class Node:
       raise Refused('%s: %s failed (exit %d)' % (self.name, tool, result.returncode))
     return result
 
-  def search(self, base, scope, filt, attrs, config=False):
-    result = self.run('ldapsearch', ['-LLL', '-o', 'ldif-wrap=no', '-o', 'nettimeout=10',
+  def search(self, base, scope, filt, attrs, config=False, controls=()):
+    result = self.run('ldapsearch', [*controls, '-LLL', '-o', 'ldif-wrap=no', '-o', 'nettimeout=10',
                                      '-b', base, '-s', scope, filt, *attrs], config=config)
     return parse_ldif(result.stdout)
 
@@ -101,17 +115,28 @@ class Node:
 
   def entries(self):
     # rootDN bind: no size or time limit; any non-zero exit (including a limit) fails.
-    rows = self.search(self.base, 'sub', '(objectClass=*)', ['*', 'entryCSN'])
+    # Subentries need their own search: the control returns only them.
+    rows = {}
+    for controls in ((MANAGE,), (MANAGE, '-E', '!subentries=true')):
+      rows.update(self.search(self.base, 'sub', '(objectClass=*)', ['*', 'entryCSN'], controls=controls))
     if not rows:
       raise Refused('%s: no entries under %s' % (self.name, self.base))
     return rows
 
   def has(self, dn):
-    result = self.run('ldapsearch', ['-LLL', '-b', dn, '-s', 'base', '1.1'], ok=(0, 32))
+    result = self.run('ldapsearch', [MANAGE, '-LLL', '-b', dn, '-s', 'base', '1.1'], ok=(0, 32))
     return result.returncode == 0
 
+  def canaries(self):
+    rows = self.search(self.base, 'one', '(&(objectClass=applicationProcess)(cn=sessionlog-canary-*))',
+                       ['1.1'], controls=(MANAGE,))
+    return [dn.decode() for dn in rows if CANARY.match(dn)]
+
+  def delete(self, dn):
+    self.run('ldapdelete', [MANAGE, dn], ok=(0, 32))
+
   def context_csn(self):
-    rows = self.search(self.base, 'base', '(objectClass=*)', ['contextCSN'])
+    rows = self.search(self.base, 'base', '(objectClass=*)', ['contextCSN'], controls=(MANAGE,))
     return tuple(sorted(v for row in rows.values() for v in row.get('contextcsn', ())))
 
 
@@ -135,7 +160,7 @@ def build_nodes(args):
   result = subprocess.run([*kubectl, 'get', 'statefulset', *query, '-o', 'json'],
                           capture_output=True, timeout=args.timeout)
   if result.returncode:
-    raise Refused('kubectl get statefulset failed: ' + result.stderr.decode(errors='replace').strip())
+    raise Refused('kubectl get statefulset failed: ' + esc(result.stderr.decode(errors='replace').strip()))
   found = json.loads(result.stdout)
   items = found.get('items', [found])
   if len(items) != 1:
@@ -170,48 +195,77 @@ def members(args):
 
 def show(nodes):
   for node in nodes:
-    print('%s serverID=%d sessionlog=%s' % (node.name, node.sid, node.sessionlog or 'off'))
+    print('%s serverID=%d sessionlog=%s' % (esc(node.name), node.sid, esc(node.sessionlog or 'off')))
 
 
 def differences(nodes):
+  """-> ({dn: (reason, entryCSN per node)}, number of entries)."""
   views = {node.name: node.entries() for node in nodes}
-  found = []
-  for dn in sorted(set().union(*views.values())):
+  found, everything = {}, set().union(*views.values())
+  for dn in everything:
     entries = {name: view.get(dn) for name, view in views.items()}
     diverged, detail = evaluate_entry_divergence(entries)
     if not diverged:
       continue
     reasons = []
     if detail['missing_targets']:
-      reasons.append('missing on ' + ', '.join(detail['missing_targets']))
+      having = ', '.join(sorted(set(entries) - set(detail['missing_targets'])))
+      missing = ', '.join(detail['missing_targets'])
+      reasons.append('present on %s, missing on %s. Either %s missed an add (the entry should exist: '
+                     'change one of its attributes on %s) or %s missed a delete (it should not: delete '
+                     'it on %s; deleting on %s returns "no such object"). This tool cannot tell which'
+                     % (having, missing, missing, having, having, having, missing))
     if detail['lacks_csn_targets']:
       reasons.append('no entryCSN on ' + ', '.join(detail['lacks_csn_targets']))
     if detail['differing_attrs']:
-      reasons.append('different attributes: ' + ', '.join(detail['differing_attrs']))
+      reasons.append('different attributes: ' + ', '.join(detail['differing_attrs'])
+                     + '. Rewrite them on the node with the good copy')
     if len(set(detail['csns'].values())) > 1:
       reasons.append('entryCSN ' + ', '.join(
           '%s=%s' % (name, get_entry_csn(entries[name])[0].decode()) for name in sorted(entries)))
-    found.append((dn.decode('utf-8', errors='replace'), '; '.join(reasons)))
-  return found, len(set().union(*views.values()))
+    signature = tuple((name, None if entry is None else get_entry_csn(entry))
+                      for name, entry in sorted(entries.items()))
+    found[dn] = ('; '.join(reasons), signature)
+  return found, len(everything)
 
 
 def check(args, nodes):
+  seen = {}
   for attempt in range(args.attempts):
     found, total = differences(nodes)
+    for dn, (_, signature) in found.items():
+      seen.setdefault(dn, set()).add(signature)
     if not found:
       break
     if attempt + 1 < args.attempts:
       time.sleep(args.grace)
   if len({node.context_csn() for node in nodes}) != 1:
     print('WARN: contextCSN differs between nodes (writes in flight, or replication is stuck)')
-  if found:
-    for dn, reason in found:
-      print('DIFFERS dn="%s": %s' % (dn, reason))
-    raise Refused('%d of %d entries differ between nodes. Nothing was repaired. For each DN, decide '
-                  'which node holds the good copy and rewrite the entry (or add/delete it) ON THAT '
-                  'NODE; a write to the stale node copies the old value over the good one. Then run '
-                  '"check" again.' % (len(found), total))
-  print('OK: %d entries identical on %d nodes (contextCSN is not proof of this)' % (total, len(nodes)))
+  if not found:
+    print('OK: %d entries (referrals and subentries included) identical on %d nodes '
+          '(contextCSN is not proof of this)' % (total, len(nodes)))
+    return
+  moving = 0
+  for dn in sorted(found):
+    label = 'IN FLIGHT' if len(seen[dn]) > 1 else 'DIFFERS'
+    moving += label == 'IN FLIGHT'
+    print('%s dn="%s": %s' % (label, esc(dn.decode('utf-8', errors='replace')), esc(found[dn][0])))
+  if moving == len(found):
+    raise Refused('%d entries changed while being compared: writes are in progress. Pause writes and '
+                  'run again; do not repair IN FLIGHT entries.' % moving)
+  raise Refused('%d of %d entries differ between nodes (%d of them in flight). Nothing was repaired. '
+                'Pause writes. For each DIFFERS line decide which node is right and write only where '
+                'the line says; a write to the stale node copies the old value over the good one. '
+                'Referral entries need ldapmodify/ldapdelete -M. Then run "check" again.'
+                % (len(found), total, moving))
+
+
+def remove_canaries(nodes):
+  """Test entries left by an interrupted run are ours to delete."""
+  for node in nodes:
+    for dn in node.canaries():
+      node.delete(dn)
+      print('removed a leftover test entry on %s' % esc(node.name))
 
 
 def canary(args, nodes):
@@ -227,13 +281,22 @@ def canary(args, nodes):
         return
       if time.monotonic() >= deadline:
         raise Refused('the test write %s did not %s %s' %
-                      (dn, 'reach' if present else 'leave', ', '.join(lagging)))
+                      (esc(dn), 'reach' if present else 'leave', ', '.join(lagging)))
       time.sleep(1)
 
-  anchor.run('ldapadd', [], data='dn: %s\nobjectClass: applicationProcess\ncn: %s\n' % (dn, name))
-  wait(True)
-  anchor.run('ldapdelete', [dn])
-  wait(False)
+  removed = False
+  try:
+    anchor.run('ldapadd', [MANAGE], data='dn: %s\nobjectClass: applicationProcess\ncn: %s\n' % (dn, name))
+    wait(True)
+    anchor.delete(dn)
+    removed = True
+    wait(False)
+  finally:
+    if not removed:
+      try:
+        anchor.delete(dn)
+      except (Refused, OSError, subprocess.TimeoutExpired):
+        print('the test entry %s may remain; the next "disable" removes it' % esc(dn), file=sys.stderr)
   print('OK: one write and its removal reached all %d nodes' % len(nodes))
 
 
@@ -243,13 +306,14 @@ STOPPED HALFWAY. Until "disable" finishes successfully:
      delete good data on every node).
   2. Do not set olcSpSessionlog back and do not edit single nodes by hand.
   3. Bring every node up ("status" shows the setting of each).
-  4. Run "check"; repair differing entries on the node holding the good copy.
+  4. Pause writes, run "check" and repair as each line says.
   5. Run "disable" again (it skips the nodes already done).'''
 
 
 def disable(args, nodes):
   print('Before:')
   show(nodes)
+  remove_canaries(nodes)
   check(args, nodes)
   changed = False
   try:
@@ -272,7 +336,13 @@ def disable(args, nodes):
         'replication.sessionlog) at 0; restarts are allowed again.')
 
 
+def interrupt(signum, frame):
+  raise KeyboardInterrupt
+
+
 def main(argv=None):
+  for number in (signal.SIGHUP, signal.SIGTERM):
+    signal.signal(number, interrupt)
   parser = argparse.ArgumentParser(
       prog='replication-sessionlog.sh', description=__doc__,
       formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -304,6 +374,9 @@ def main(argv=None):
       check(args, nodes)
     else:
       disable(args, nodes)
+  except KeyboardInterrupt:
+    print('replication-sessionlog: interrupted', file=sys.stderr)
+    return 130
   except Refused as error:
     print('replication-sessionlog: ' + str(error), file=sys.stderr)
     return 1
