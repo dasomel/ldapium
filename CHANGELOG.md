@@ -36,6 +36,17 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   is confirmed once with `touch /var/lib/openldap/run/confirm-new-cluster`
   ([guide](docs/upgrading.md#serverid-1-waits-for-its-peers-before-creating-a-directory-528)).
   `helm test` now waits for the base DN on every replica.
+- **A database is no longer removed when its configuration volume is lost (#528).** A
+  failed bootstrap used to delete the data directory, including one it had not created.
+  Standalone and serverID 1 now refuse such a start
+  ([recovery](docs/troubleshooting.md#a-database-without-its-configuration)); a bootstrap
+  that was killed is cleaned up and retried.
+- A node waiting for its peers stays live while it bootstraps and seeds
+  (`LDAP_BOOTSTRAP_HEALTH_SECONDS`, default 3600), refuses anonymous directory operations and
+  `cn=config` writes, and has the usual connection limits. A non-ASCII root DN works with
+  replication.
+- **Known open issue (#534):** do not stop, restart or upgrade a rebuilt or added node
+  before its entry count matches its peers.
 
 ### Security
 

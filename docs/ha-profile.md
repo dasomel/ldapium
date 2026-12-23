@@ -134,16 +134,27 @@ and [OpenLDAP 2.6 Load Balancing with lloadd](https://www.openldap.org/doc/admin
      recovery site.
   3. **Disaster Declaration and Secondary Cluster Deployment**: Upon loss of the primary site,
      the operator deploys the ldapium Helm chart to the secondary Kubernetes cluster with
-     `replicaCount: 0` (or scales the StatefulSet to 0 if pre-provisioned).
-  4. **Offline Restore into Ordinal 0**: Follow the documented restore procedure in `charts/ldapium/README.md`:
-     attach the backup archive and ordinal `-0`'s PVCs (`config-<fullname>-0` and `data-<fullname>-0`) to a throwaway
-     debug pod (`kubectl run ldap-restore ...`), wipe target volumes, load `cn=config` with `slapadd -n 0` and data with
-     `slapadd -n 1`, create the `.bootstrapped` marker, and fix permissions (`chown -R 999:999`). Ensure PVCs for
-     ordinals 1..N-1 are deleted/empty so stale data cannot overwrite the restore.
-  5. **Scale and Automatic Resync**: Bring up ordinal `-0` first (`replicaCount: 1`) and verify health via LDAP queries.
-     Once verified, scale `replicaCount` to the target size (e.g. 3). A serverID 1 on an empty volume never creates a new directory beside one that exists: it joins a peer with data or waits ([#528](https://github.com/dasomel/ldapium/issues/528)). Ordinals `-1` and `-2` bootstrap with clean storage
-     and perform an initial syncrepl refresh directly from ordinal `-0` (since only serverID 1/ordinal 0 creates the base DIT),
-     achieving full cluster convergence without quorum mechanisms.
+     `replicaCount: 1` and the primary's `ldap.rootDN`, admin password and TLS settings. No
+     `config-*`/`data-*` claim of this release may exist from an earlier install; delete any
+     (`kubectl get pvc`). The directory this creates is thrown away in the next step.
+  4. **Offline Restore into Ordinal 0**: scale the StatefulSet to 0 and follow the restore
+     procedure in `charts/ldapium/README.md` with ordinal `-0`'s claims
+     (`config-<fullname>-0`, `data-<fullname>-0`) in a throwaway pod: wipe both, `slapadd`
+     `cn=config` and the data, create the `.bootstrapped` marker, fix ownership (999:999).
+  5. **Scale to the target size**: `helm upgrade` with the final `replicaCount` (e.g. 3).
+     Ordinals `-1` and up start on new, empty claims and copy the data from ordinal `-0`. Compare
+     the entry count of every node before declaring the site up.
+
+  Do **not** use `replicaCount: 1` to start over on an empty ordinal 0 while claims of other
+  ordinals still exist. `replicaCount: 1` turns replication off, so an empty pod `-0` creates a
+  new directory at once, without asking anyone
+  ([#528](https://github.com/dasomel/ldapium/issues/528) protects replicated starts only), and
+  scaling up over the old claims then deletes entries. To recover a cluster whose other claims
+  still hold data, keep the replicated `replicaCount`: ordinal `-0` then joins them or waits.
+
+  **Do not stop, restart or upgrade a rebuilt or added node before its entry count matches its
+  peers.** A node interrupted during its first synchronisation can delete entries on every node
+  ([#534](https://github.com/dasomel/ldapium/issues/534), open).
 
 ---
 

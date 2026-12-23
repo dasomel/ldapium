@@ -158,6 +158,10 @@ image/chart version bump.
 
 ### Unreleased
 
+**Do not stop, restart or upgrade a rebuilt or added node before its entry count matches its
+peers.** A node interrupted during its first synchronisation can delete entries on every node
+([#534](https://github.com/dasomel/ldapium/issues/534), open).
+
 #### serverID 1 waits for its peers before creating a directory (#528)
 
 Before this release, serverID 1 (pod 0) started on an empty volume while no peer was
@@ -173,6 +177,9 @@ standalone, `dedicated` and `prepare` behave as before. What changes:
   data).
 - With a separate replication bind DN or password over `ldap://`, a new cluster cannot be
   proven empty: use `ldaps://` or confirm it.
+- Standalone and serverID 1 now refuse to start on a data volume that holds a database while
+  the configuration volume is empty, instead of loading over it
+  ([recovery](troubleshooting.md#a-database-without-its-configuration)).
 - A single node started with several peers that do not exist (tests, one node of a
   cluster) now waits.
 

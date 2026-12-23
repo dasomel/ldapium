@@ -257,6 +257,10 @@ claims and let it refill from its peers by initial syncrepl refresh. If only the
 was lost, delete both the data and the config claim (see the start-up table above). An
 empty ordinal 0 waits until a peer with data answers (next item).
 
+**Do not stop, restart or upgrade a rebuilt or added node before its entry count matches its
+peers.** A node interrupted during its first synchronisation can delete entries on every node
+([#534](https://github.com/dasomel/ldapium/issues/534), open).
+
 **Pod 0 is Ready but every bind fails with `49`; the log says `WAITING: not creating a new
 directory`.** serverID 1 is on an empty volume and not every peer is proven empty
 ([#528](https://github.com/dasomel/ldapium/issues/528)). The line names each unproven
@@ -273,6 +277,44 @@ peer and why:
 Only for a brand-new cluster with no data on any node, confirm once:
 `touch /var/lib/openldap/run/confirm-new-cluster` inside that container
 ([image/README.md](../image/README.md#waiting-for-the-peers)).
+
+Anonymous operations on the directory of a waiting node fail with `53` (`authentication required`), so a client
+cannot read them as "no such entry".
+
+#### A database without its configuration
+
+The log says `already holds a database but /etc/openldap/slapd.d is empty`: standalone or
+serverID 1 lost its configuration volume and kept its data volume. Nothing was changed.
+**Keep the data volume**: it may be the only copy (copy it before anything else).
+
+- Another node holds the directory (compare entry counts there first): delete **both** volumes
+  of this node; it refills from the peers.
+- Otherwise make a new configuration for the kept data: start the image once with the same
+  settings, `LDAP_REPLICATION_ENABLED=false`, the configuration volume and an **empty
+  throwaway** data volume, wait until it is up, stop it, then start the node normally with the
+  kept data volume. Docker:
+
+  ```bash
+  docker run -d --name tmp-config -e <same LDAP_* settings> \
+    -v <config volume>:/etc/openldap/slapd.d <image>   # anonymous, empty data volume
+  docker logs -f tmp-config                            # until "starting slapd"
+  docker rm -fv tmp-config                             # -v removes only the throwaway volume
+  ```
+
+  Kubernetes: scale the StatefulSet to 0, run that step as a pod that mounts only the config
+  claim at `/etc/openldap/slapd.d`, delete the pod, then scale back.
+
+A `cn=config` backup can be restored instead (`charts/ldapium/README.md`, restore). serverID 2
+and higher take such a database over by themselves.
+
+#### An unmigrated cluster lost volumes 0 and 1
+
+With the session log still on (#524) and nodes 0 and 1 rebuilt, pod 0 can crash-loop on
+`session log: MIXED cluster, not joining`. The data on the surviving node is safe. Follow
+[A node that refuses to start](upgrading.md#a-node-that-refuses-to-start): pod 0 has no lower
+node, so `X` is `0`; set `LDAP_REPLICATION_SESSIONLOG=0` and
+`LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false`, delete only the stuck pod, and run
+`disable` as soon as every node is up and identical.
 
 ### Replication check CronJob and `LDAPiumReplicationCheckFailed`
 

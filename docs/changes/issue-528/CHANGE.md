@@ -18,7 +18,8 @@ newer CSNs, so when the peers come back syncrepl removes good entries on every n
   entry. *empty*: noSuchObject (32) to a bind as the admin rootDN, from a peer whose
   `cn=config` (read as `cn=admin,cn=config`) has `olcServerID` equal to its list position,
   the same suffix and that rootDN. *unknown*: everything else (no answer, 49, TLS failure,
-  32 to any other identity, success with 0 entries). Own list position is never asked.
+  32 to any other identity, success with 0 entries). The own list position is asked too, but
+  only "has data" counts there (this node has none, so it must be another node).
 - **D528-2 - create only on proof.** Any peer has data: join as a consumer. All peers
   empty: create with the existing offline `slapadd` and seed path, after a second look
   immediately before. Otherwise wait, with no time limit. A list with no other peer
@@ -38,6 +39,24 @@ newer CSNs, so when the peers come back syncrepl removes good entries on every n
   replication identity, never to be empty). `ldaps://` is verified; every query is bounded
   by `timeout`; passwords travel in 0600 files, removed on every exit path.
 
+## Decisions added after review
+
+- **D528-6 - a database is never removed unless this start created it.** Each directory a
+  bootstrap creates, and `cn=config`, carry a `.bootstrapping` token; rollback and the
+  cleanup after a kill remove only those. Standalone and serverID 1 refuse a database
+  without configuration (loading over it failed and then deleted it); serverID 2 and up
+  and `dedicated` take it over as before. Escape: the recovery in troubleshooting.
+- **D528-7 - the waiting slapd answers until the real one starts**, so liveness holds while
+  a node that is already Ready bootstraps and seeds. Bounded by
+  `LDAP_BOOTSTRAP_HEALTH_SECONDS` (3600). No chart or probe change. Cost: two slapd
+  processes during that time.
+- **D528-8 - the waiting slapd is restricted:** the same global limits as section 3b (one
+  function), `olcRequires: authc` on the main database (anonymous search gets 53, not 32; anonymous
+  whoami still answers), read-only `cn=config`, and
+  the confirmation must be an empty regular file of the slapd user.
+- **D528-9 - a rejected separate replication password is retried with a back-off** (1 to 60
+  minutes). It slows ppolicy lockout; with no failure count interval it cannot prevent it.
+
 ## Costs and limits
 
 - A new cluster has a directory only after the last node has started. With `OrderedReady`
@@ -49,7 +68,10 @@ newer CSNs, so when the peers come back syncrepl removes good entries on every n
 - With a separate replication bind DN or password over `ldap://`, a new cluster cannot be
   proven empty: use `ldaps://` or the override.
 - All peers must be listed. A node that holds data but is missing from
-  `LDAP_REPLICATION_PEERS` is not asked.
+  `LDAP_REPLICATION_PEERS` is not asked. A wrong own position is seen only when the node
+  listed there answers with data.
+- A node interrupted during its first synchronisation is not covered
+  ([#534](https://github.com/dasomel/ldapium/issues/534)).
 - A node restored or written to between the last look and the start of the new directory
   is not covered (seconds).
 

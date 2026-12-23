@@ -141,6 +141,7 @@ docker run --rm -v "$PWD/scripts:/scripts:ro" -v /tmp/ldap-backup:/backup \
 | `LDAP_REPLICATION_SESSIONLOG` | no | `0` | Size of the syncprov session log (`olcSpSessionlog`); `0` = none. With a session log a provider that was down can permanently lose changes while `contextCSN` looks equal (issue #524). Used only when the node **creates** its syncprov overlay; an existing one is never changed (a difference is logged). See [Session log](#session-log). |
 | `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK` | no | `true` | `false`/`0`: ask no peer (neither when creating the overlay nor for the start-time `MIXED` warning) and use the value above. Only after checking every node yourself. |
 | `LDAP_REPLICATION_SESSIONLOG_WAIT` | no | `60` | Seconds a node waits for the peers it must hear from before it exits instead of creating its overlay. |
+| `LDAP_BOOTSTRAP_HEALTH_SECONDS` | no | `3600` | How long a serverID 1 that [waited for its peers](#waiting-for-the-peers) keeps answering health probes while it bootstraps and seeds. |
 
 \* `LDAP_ADMIN_PASSWORD_FILE` takes precedence and must not be empty. With neither set, the password is generated as above; replication and an existing configuration require one to be supplied.
 
@@ -460,9 +461,17 @@ See [Waiting for the peers](#waiting-for-the-peers).
 A waiting node 1 runs a temporary `slapd` with its configuration and an empty database
 in a temporary directory, without replication and without a root password for the
 directory. The health check succeeds (so `OrderedReady` can start the next pod), binds
-to the directory fail with `49`, nothing can be written, and the data and config
-volumes stay untouched. It logs `WAITING: not creating a new directory` with each
-unproven peer and the reason, again when that changes and every 60 seconds.
+to the directory fail with `49`, anonymous operations on the directory with `53`, `cn=config` is read-only,
+and the data and config volumes stay untouched. It logs `WAITING: not creating a new
+directory` with each unproven peer and the reason, again when that changes and every 60
+seconds. Once the decision is made it keeps answering while the node bootstraps and seeds,
+so a liveness probe does not restart a long seed; after `LDAP_BOOTSTRAP_HEALTH_SECONDS`
+(default `3600`) it stops and the probe restarts the container.
+
+A bootstrap that was killed is cleaned up and retried at the next start: only the
+directories that bootstrap created are removed. A database that was already on the data
+volume is never removed; without its configuration, standalone and serverID 1 refuse to
+start ([recovery](../docs/troubleshooting.md#a-database-without-its-configuration)).
 
 - A **new cluster** therefore has a directory only after the last node has started,
   and the other nodes receive it a few seconds (up to the syncrepl retry interval) later.
@@ -478,13 +487,18 @@ unproven peer and the reason, again when that changes and every 60 seconds.
   # kubectl exec <pod> -c openldap -- touch /var/lib/openldap/run/confirm-new-cluster
   ```
 
-  The file is removed when used and at every start. A peer that has data still wins.
+  It must be an empty regular file owned by the `slapd` user (uid 999, what `exec` uses by
+  default). It is removed when used and at every start. A peer that has data still wins.
 - The admin password is sent over `ldap://` only where syncrepl already sends the same
   secret. With a separate replication bind DN or password over `ldap://`, a peer can be
   found to have data (with the replication identity) but never to be empty: use
   `ldaps://`, or confirm the new cluster.
-- List every node in `LDAP_REPLICATION_PEERS`. A node holding data that is not listed is
-  not asked.
+- List every node in `LDAP_REPLICATION_PEERS`, each at the position of its
+  `LDAP_SERVER_ID`. A node holding data that is not listed is not asked. A wrong own position
+  is detected only when the node at that position answers with data: if it is down and this
+  node is not listed anywhere, it cannot be seen, and a new directory can be created.
+- After a peer rejects the separate replication password (`49`), that bind is retried after 1,
+  2, 4 ... up to 60 minutes, so it does not keep the account locked.
 
 A new node with `LDAP_SERVER_ID` 2 or higher cannot learn the cluster's
 [session log](#session-log) setting while every lower node is down, so it exits after
