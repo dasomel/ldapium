@@ -171,6 +171,13 @@ node, highest serverID first, with all nodes up and identical.
   groups also with a real pre-change image (`OLD_IMAGE`).
 - kind 1.37 with the chart: `status`/`check`/`disable` in `-n`/`-r` mode, rebuild of a
   provider in a migrated and in a legacy cluster, scale 1 to 3.
+- A refused node (docs/upgrading.md, "A node that refuses to start"), kind 1.37, 3
+  replicas, pod-1 volume lost, both mixes (serverID 1 off; only serverID 1 on), twice each:
+  the other pods kept their UID and restart count until `disable` finished, no entry was
+  lost. Control: a plain `helm upgrade` with the temporary values, then deleting the stuck
+  pod, replaced the other two pods while a log was still stored on one. Docker: cell
+  `stuck`. Cell `restart`: no `cn=admin,cn=config` bind at a restart with a separate
+  replication identity.
 - Not verified: a real multi-node Kubernetes cluster, directories larger than the test
   data, a `disable` killed by a signal or node crash
   mid-change (simulated by the halfway state).
