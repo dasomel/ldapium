@@ -254,8 +254,25 @@ on multi-provider deployments.
 
 **A pod crash-loops with an MDB error, or its data volume was lost.** Delete that ordinal's
 claims and let it refill from its peers by initial syncrepl refresh. If only the data volume
-was lost, delete both the data and the config claim (see the start-up table above). For
-ordinal 0, **never start serverID 1 on an empty volume unless a healthy peer is reachable** ([#528](https://github.com/dasomel/ldapium/issues/528): it deletes entries on every node).
+was lost, delete both the data and the config claim (see the start-up table above). An
+empty ordinal 0 waits until a peer with data answers (next item).
+
+**Pod 0 is Ready but every bind fails with `49`; the log says `WAITING: not creating a new
+directory`.** serverID 1 is on an empty volume and not every peer is proven empty
+([#528](https://github.com/dasomel/ldapium/issues/528)). The line names each unproven
+peer and why:
+
+- *no answer / cannot contact*: that node is not running or not resolvable. Start it. In a
+  new install this is normal until every pod is up.
+- *rc 49*: the admin password differs there, or that node is itself waiting.
+- *not sent there in cleartext*: the replication identity differs from the admin's; use
+  `ldaps://`.
+- *olcServerID is not N*, or *suffix or rootDN differs*: the peer list points at the wrong
+  host or cluster.
+
+Only for a brand-new cluster with no data on any node, confirm once:
+`touch /var/lib/openldap/run/confirm-new-cluster` inside that container
+([image/README.md](../image/README.md#waiting-for-the-peers)).
 
 ### Replication check CronJob and `LDAPiumReplicationCheckFailed`
 

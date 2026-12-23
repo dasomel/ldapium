@@ -28,8 +28,14 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   binds with that password; otherwise use `scripts/replication-sessionlog.sh status`.
 - A refused node is brought back without restarting the others:
   [guide](docs/upgrading.md#a-node-that-refuses-to-start). Do not use a plain `helm upgrade`.
-- Not fixed here: never start serverID 1 on an empty volume unless a healthy peer is
-  reachable (#528).
+- **serverID 1 no longer creates a directory while a peer is unproven (#528).** On an empty
+  volume it used to read an unreachable peer as "no directory", and the new tree then
+  deleted good entries on every node. It now joins a peer with data, creates only when
+  every peer is proven empty, and otherwise waits (healthy, no directory). **A new cluster
+  is usable only after the last node has started.** A new cluster whose peers cannot start
+  is confirmed once with `touch /var/lib/openldap/run/confirm-new-cluster`
+  ([guide](docs/upgrading.md#serverid-1-waits-for-its-peers-before-creating-a-directory-528)).
+  `helm test` now waits for the base DN on every replica.
 
 ### Security
 

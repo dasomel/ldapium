@@ -25,7 +25,13 @@ English | **한국어**
   `scripts/replication-sessionlog.sh status`를 사용하십시오.
 - 시작을 거부한 노드는 다른 노드를 재시작하지 않고 복구합니다
   ([안내](docs/upgrading.md#a-node-that-refuses-to-start)). 단순 `helm upgrade`를 쓰지 마십시오.
-- 여기서 고치지 않은 것: 정상 peer에 닿지 않으면 빈 볼륨의 serverID 1을 절대 시작하지 마십시오(#528).
+- **serverID 1은 peer가 증명되지 않으면 디렉터리를 만들지 않습니다(#528).** 이전에는 빈 볼륨에서 응답하지
+  않는 peer를 "디렉터리 없음"으로 읽었고, 새 트리가 모든 노드의 정상 항목을 삭제했습니다. 이제 데이터가 있는
+  peer에는 합류하고, 모든 peer가 비어 있음이 증명될 때만 생성하며, 그 밖에는 대기합니다(정상 상태이지만
+  디렉터리 없음). **새 클러스터는 마지막 노드가 시작한 뒤에야 사용할 수 있습니다.** peer를 시작할 수 없는 새
+  클러스터는 `touch /var/lib/openldap/run/confirm-new-cluster`로 한 번 확인합니다
+  ([안내](docs/upgrading.md#serverid-1-waits-for-its-peers-before-creating-a-directory-528)).
+  `helm test`는 모든 replica에서 base DN을 기다립니다.
 
 ### Security
 

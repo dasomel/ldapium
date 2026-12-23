@@ -101,6 +101,28 @@ See [docs/ha-profile.md](../../docs/ha-profile.md) for the binding HA topology
 profile (D11–D13), failure modes and recovery matrix, reference RPO/RTO SLAs, and
 observability boundaries.
 
+### New clusters and empty volumes
+
+`ordinal 0` (serverID 1) creates a new directory only when every other pod has answered
+and shown that it is empty; if any pod holds data it joins that one instead, and
+otherwise it waits (issue #528). While it waits the pod **is Ready**, so that
+`OrderedReady` starts the next one, but binds fail with `49` and its log says
+`WAITING` with the reason.
+
+- In a new install the directory appears once the last pod has started, a few seconds
+  after it on the other pods. `helm install --wait` returning is not proof that every
+  pod has it; `helm test` waits for it (`tests.timeoutSeconds`).
+- One pod that cannot be scheduled delays the directory until it starts. Only if this is
+  a brand-new cluster with no data anywhere:
+  `kubectl -n <ns> exec <fullname>-0 -c openldap -- touch /var/lib/openldap/run/confirm-new-cluster`.
+- With `replication.bindDN` or a separate replication password over `ldap://`, emptiness
+  cannot be proven: enable TLS, or confirm as above.
+- While pod 0 waits, the client Service routes to it: clients get `49`, and backup jobs
+  fail until the directory exists.
+- Scaling an existing single replica up is not affected: pod 0 already has its data.
+
+Details: [image/README.md](../../image/README.md#waiting-for-the-peers).
+
 ### Replication compatibility matrix
 
 This is the supported and tested boundary, not a claim that every OpenLDAP

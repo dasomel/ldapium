@@ -283,8 +283,9 @@ nodes to `dedicated` before every node has completed `prepare`.
 6. **Rollback.** `scripts/replication-identity.sh rollback-admin` is the gate: it changes
    nothing, refuses unless every node holds data, none is resynchronizing and the admin
    password is valid on all peers, and prints the remaining steps. Then switch DN and Secret together to `admin` (the chart refuses a leftover
-   `replication.existingSecret`), and never start an empty serverID 1 in `admin` mode
-   (it would bootstrap a new directory tree). `prepare` after `dedicated` is refused;
+   `replication.existingSecret`), and do not start an empty serverID 1 in `admin` mode
+   (it joins a peer that has data or waits (#528); an image older than that fix would
+   bootstrap a new directory tree). `prepare` after `dedicated` is refused;
    roll back through `admin`.
 7. **Total data loss (D63).** The identity entry lives only in the directory, so peers
    cannot rebuild it. With a backup: stop all peers, `restore.sh` onto one node, start it
