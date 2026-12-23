@@ -115,6 +115,9 @@ jobs:
       - name: Returning provider loses no change (2 and 3 providers) — #524
         run: ./scripts/test/test-replication-sessionlog-loss.sh ldapium:e2e
 
+      - name: Session log tool unit test — #524
+        run: python3 scripts/test/test_replication_sessionlog.py
+
       - name: Session log peer matching and migration tool — #524
         run: ./scripts/test/test-replication-sessionlog-migration.sh ldapium:e2e
 
