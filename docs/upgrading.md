@@ -178,8 +178,8 @@ running release) and finish it before anything restarts:
    scripts/replication-sessionlog.sh check  -n <ns> -r <release>
    ```
 
-3. If `check` lists DNs, nothing is repaired for you. `IN FLIGHT` entries changed while
-   being read: pause writes and run it again. For each `DIFFERS` line:
+3. If `check` lists DNs, nothing is repaired for you. `IN FLIGHT` entries did not show the
+   same difference in every read (a write was in progress): pause writes and run it again. For each `DIFFERS` line:
    - **different attributes:** rewrite them on the node with the good copy. A write to the
      stale node copies the old value over the good one.
    - **entry missing on some nodes:** either those nodes missed an add (it should exist:

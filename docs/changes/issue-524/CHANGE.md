@@ -94,7 +94,8 @@ The defect is upstream; no OpenLDAP source patch is part of this change.
     empty while its lower-numbered peers are down; it exits and is restarted. Test
     fixtures that start a lone replica on purpose set `..._PEER_CHECK=false`.
 - **D524-6 - what "identical" means.** `check` reads with ManageDsaIT (referral entries) and
-  a second search for subentries, marks entries still changing between reads `IN FLIGHT`,
+  a second search for subentries, reports `DIFFERS` only for a difference that is the same
+  in every read (same nodes, entryCSN and content) and `IN FLIGHT` for everything else,
   and cannot tell a missed add from a missed delete. `disable` first deletes its own
   leftover test entries.
 - **D524-4 - migration is an explicit operator tool**, `scripts/replication-sessionlog.sh`

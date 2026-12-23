@@ -16,7 +16,9 @@ class FakeNode:
 
   def entries(self):
     view = self.views.pop(0) if len(self.views) > 1 else self.views[0]
-    return {dn: {'entrycsn': (csn,)} for dn, csn in view.items()}
+    # a value is the entryCSN, or (entryCSN, description)
+    return {dn: {'entrycsn': (v[0],), 'description': (v[1],)} if isinstance(v, tuple) else {'entrycsn': (v,)}
+            for dn, v in view.items()}
 
   def context_csn(self):
     return ()
@@ -46,6 +48,29 @@ class CheckReport(unittest.TestCase):
                      FakeNode('n2', [{b'cn=a': b'1'}]))
     self.assertIn('IN FLIGHT dn="cn=a"', out)
     self.assertIn('writes are in progress', error)
+
+  def test_new_entry_first_seen_on_one_node_is_in_flight(self):
+    # steady writes: each read catches a different entry not yet replicated
+    out, error = run(FakeNode('n1', [{b'cn=a': b'1'}, {b'cn=a': b'1', b'cn=b': b'2'},
+                                     {b'cn=a': b'1', b'cn=b': b'2', b'cn=c': b'3'}]),
+                     FakeNode('n2', [{}, {b'cn=a': b'1'}, {b'cn=a': b'1', b'cn=b': b'2'}]))
+    self.assertIn('IN FLIGHT dn="cn=c"', out)
+    self.assertNotIn('DIFFERS', out)
+    self.assertIn('writes are in progress', error)
+
+  def test_only_an_unchanged_difference_differs(self):
+    out, error = run(FakeNode('n1', [{b'cn=a': b'1'}, {b'cn=a': b'1', b'cn=new': b'2'},
+                                     {b'cn=a': b'1', b'cn=new': b'2'}]),
+                     FakeNode('n2', [{}]))
+    self.assertIn('DIFFERS dn="cn=a"', out)
+    self.assertIn('IN FLIGHT dn="cn=new"', out)
+    self.assertIn('(1 of them in flight)', error)
+
+  def test_content_changing_under_one_entrycsn_is_in_flight(self):
+    out, _ = run(FakeNode('n1', [{b'cn=a': (b'1', b'x')}, {b'cn=a': (b'1', b'y')}, {b'cn=a': (b'1', b'z')}]),
+                 FakeNode('n2', [{b'cn=a': (b'1', b'old')}]))
+    self.assertIn('IN FLIGHT dn="cn=a"', out)
+    self.assertNotIn('DIFFERS', out)
 
   def test_control_characters_are_escaped(self):
     out, _ = run(FakeNode('n1', [{b'cn=\x1b[31m\n': b'1'}]), FakeNode('n2', [{}]))

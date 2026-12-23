@@ -223,18 +223,19 @@ def differences(nodes):
     if len(set(detail['csns'].values())) > 1:
       reasons.append('entryCSN ' + ', '.join(
           '%s=%s' % (name, get_entry_csn(entries[name])[0].decode()) for name in sorted(entries)))
-    signature = tuple((name, None if entry is None else get_entry_csn(entry))
+    # which nodes have it, with which entryCSN and content: compared between reads only
+    signature = tuple((name, None if entry is None else
+                       tuple(sorted((attr, tuple(sorted(values))) for attr, values in entry.items())))
                       for name, entry in sorted(entries.items()))
     found[dn] = ('; '.join(reasons), signature)
   return found, len(everything)
 
 
 def check(args, nodes):
-  seen = {}
+  reads = []
   for attempt in range(args.attempts):
     found, total = differences(nodes)
-    for dn, (_, signature) in found.items():
-      seen.setdefault(dn, set()).add(signature)
+    reads.append({dn: signature for dn, (_, signature) in found.items()})
     if not found:
       break
     if attempt + 1 < args.attempts:
@@ -247,7 +248,8 @@ def check(args, nodes):
     return
   moving = 0
   for dn in sorted(found):
-    label = 'IN FLIGHT' if len(seen[dn]) > 1 else 'DIFFERS'
+    # DIFFERS only for the same difference in every read; a write not yet replicated is not one
+    label = 'DIFFERS' if all(read.get(dn) == found[dn][1] for read in reads) else 'IN FLIGHT'
     moving += label == 'IN FLIGHT'
     print('%s dn="%s": %s' % (label, esc(dn.decode('utf-8', errors='replace')), esc(found[dn][0])))
   if moving == len(found):
