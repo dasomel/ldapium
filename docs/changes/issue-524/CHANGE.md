@@ -33,27 +33,55 @@ The defect is upstream; no OpenLDAP source patch is part of this change.
   - "No log" on serverID >= 2: only after every lower-numbered peer answered. It waits up
     to `LDAP_REPLICATION_SESSIONLOG_WAIT` (60 s) and then **exits** (the orchestrator
     restarts it). Refused credentials count as not answered.
-  - serverID 1 never waits. A new cluster's first node has nobody to ask, and serverID 1
-    without a log while others keep one is the direction in which the measurements show
-    no loss.
+  - serverID 1 does not wait for absent peers (a new cluster's first node has nobody to
+    ask). A peer that answers but refuses (credentials or TLS verification) is not absent:
+    serverID 1 waits and exits for it too.
   - A peer without any syncprov overlay (standalone node before scale-up) is neutral.
   - Escape hatch: `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false` (chart
     `replication.sessionlogPeerCheck`) uses the configured value without asking.
   - Remaining risk: (a) a serverID-1 volume rebuilt while no peer is reachable gets the
-    configured value, so it can differ from peers that keep a log (benign direction per
-    measurement; it also already mints a second base DIT, D5b); (b) a node rebuilt during
+    configured value, so it can differ from peers that keep a log (a WARNING names them).
+    With three providers that mix still loses changes through a logging peer (measured
+    below); it also already mints a second base DIT, D5b; (b) a node rebuilt during
     a half-finished migration while the one peer that is already off is unreachable may
     follow a higher peer that still keeps the log; (c) restoring a pre-migration
     `cn=config` backup, or running an image older than this change on an empty volume,
     brings the log back; (d) if the admin password was rotated but the peers'
-    `cn=admin,cn=config` password was not, a rebuilt node of serverID >= 2 refuses;
-    (e) in admin mode over `ldap://` with a custom replication bind DN, the admin password
-    now crosses the replication network at overlay creation.
+    `cn=admin,cn=config` password was not, a rebuilt node refuses.
+- **D524-5 - the peer query never widens the exposure of the admin password.** It goes
+  over `ldap://` only when syncrepl already sends that very secret to the same peers:
+  replication identity not `dedicated`, replication bind DN = `LDAP_ADMIN_DN` and
+  replication password = `LDAP_ADMIN_PASSWORD`. `cn=admin,cn=config` and the data rootDN
+  get one hash of `LDAP_ADMIN_PASSWORD` at bootstrap (`02-cn-config-admin.ldif`).
+  Otherwise an `ldap://` peer (or a value containing whitespace, which `ldapsearch -H`
+  reads as a fallback list) is not asked and counts as unknown: unless a peer that could
+  be asked keeps a log (followed), the node **refuses to create its overlay** until the
+  peers use `ldaps://` or the operator sets `LDAP_REPLICATION_SESSIONLOG` explicitly
+  (then used, with a WARNING). The chart renders the variable only when
+  `replication.sessionlog` is set. `ldaps://` is always verified
+  (`LDAPTLS_REQCERT=demand`, `LDAP_TLS_CA_FILE` when set); a failed verification counts
+  as a refusal. The password reaches `ldapsearch` through a 0600 file in the private
+  reconcile directory, removed on every exit path. The operator tool refuses `ldap://`
+  with `--uri` unless `--allow-cleartext` is given.
+  - Cost: a cluster with a separate replication identity over `ldap://` must set the
+    variable before a new, rebuilt or added node can start.
 - **D524-4 - migration is an explicit operator tool**, `scripts/replication-sessionlog.sh`
   (`status`, `check`, `disable`). `disable` requires every member up and identical, removes
   the attribute online on all nodes lowest serverID first, makes one write to retire the
   in-memory log, and checks again. It never repairs data. Cost: a maintenance window
   without restarts. Escape hatch: it is re-runnable from any halfway state.
+
+## Measured mixed states (3 providers, image before this change, 3 restarts per cell)
+
+State reached online; writer's modify + add before a delete while the victim is down.
+
+| State | Lost changes seen | Entry deleted on every node |
+|---|---|---|
+| serverID 1 off, 2 and 3 on | writer 1 (to victim 2 and 3) | none |
+| serverID 1 and 2 off, 3 on | writer 1 (to victim 2) | none |
+
+So removing the log from serverID 1 alone does not protect its changes: they still get
+lost on the way through a peer that keeps one. Only "off everywhere" lost nothing (#524).
 
 ## Alternatives
 

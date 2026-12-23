@@ -924,6 +924,8 @@ if [ "$LDAP_REPLICATION_ENABLED" = "true" ] || [ "$LDAP_REPLICATION_ENABLED" = "
   # Issue #524 (docs/changes/issue-524): a syncprov session log makes a provider that
   # was down lose changes, so new clusters get none (0). Only used when this node
   # CREATES its syncprov overlay; an existing overlay is never changed here.
+  # Explicit = the operator chose a value (needed when a peer cannot be asked safely).
+  sessionlog_explicit=${LDAP_REPLICATION_SESSIONLOG:+1}
   LDAP_REPLICATION_SESSIONLOG="${LDAP_REPLICATION_SESSIONLOG:-0}"
   require_number LDAP_REPLICATION_SESSIONLOG
   case "$LDAP_REPLICATION_SESSIONLOG" in
@@ -2420,17 +2422,35 @@ fi
 
 # sessionlog_probe <peer-url> <password-file>: sets sl_state to on (sl_size set),
 # off (syncprov overlay without a session log), none (no syncprov overlay yet),
-# refused (the peer rejects cn=admin,cn=config) or down.
+# refused (the peer rejects cn=admin,cn=config or fails TLS verification), insecure
+# (asking would send the config admin password in cleartext) or down.
 sessionlog_probe() {
   sl_size=""
   sl_rc=0
-  sl_out=$(LDAPTLS_CACERT="${LDAP_TLS_CA_FILE:-${LDAPTLS_CACERT:-}}" ldapsearch -x -LLL -o ldif-wrap=no -o nettimeout=3 -l 5 \
-    -H "$1" -D 'cn=admin,cn=config' -y "$2" -b 'olcDatabase={1}mdb,cn=config' \
-    '(objectClass=olcSyncProvConfig)' olcSpSessionlog 2>/dev/null) || sl_rc=$?
+  # ldapsearch -H takes a LIST of URIs: whitespace could add a cleartext fallback.
+  case "$1" in
+    *[[:space:]]*) sl_state=insecure; return 0 ;;
+    ldaps://*) ;;
+    *) [ "$sl_cleartext_ok" = 1 ] || { sl_state=insecure; return 0; } ;;
+  esac
+  sl_err="$2.err"
+  sl_out=$(
+    export LDAPTLS_REQCERT=demand
+    if [ -n "${LDAP_TLS_CA_FILE:-}" ]; then
+      export LDAPTLS_CACERT="$LDAP_TLS_CA_FILE"
+      unset LDAPTLS_CACERTDIR
+    fi
+    exec ldapsearch -x -LLL -o ldif-wrap=no -o nettimeout=3 -l 5 \
+      -H "$1" -D 'cn=admin,cn=config' -y "$2" -b 'olcDatabase={1}mdb,cn=config' \
+      '(objectClass=olcSyncProvConfig)' olcSpSessionlog 2>"$sl_err"
+  ) || sl_rc=$?
   case "$sl_rc" in
     0) ;;
     49|50) sl_state=refused; return 0 ;;
-    *) sl_state=down; return 0 ;;
+    *)
+      # A peer that answers but cannot be verified is not the same as an absent one.
+      if grep -qiE 'certificate|TLS' "$sl_err"; then sl_state=refused; else sl_state=down; fi
+      return 0 ;;
   esac
   sl_size=$(printf '%s\n' "$sl_out" | sed -n 's/^olcSpSessionlog: //p' | head -n 1)
   if ! printf '%s\n' "$sl_out" | grep -q '^dn:'; then
@@ -2446,12 +2466,22 @@ sessionlog_probe() {
 # an overlay this node is about to create (0 = none). The dangerous cluster state is a
 # lower serverID keeping a log while a higher one has none, so "no log" is concluded on
 # serverID >= 2 only after every lower-numbered peer has answered; serverID 1 has no
-# lower peer and never waits (a brand-new cluster has nobody to answer).
+# lower peer and does not wait for absent ones (a brand-new cluster has nobody to
+# answer). The config admin password goes over ldap:// only where syncrepl already
+# sends that same secret to the same peers.
 sessionlog_decide() {
   sessionlog_new="$LDAP_REPLICATION_SESSIONLOG"
   if ! flag_on "$LDAP_REPLICATION_SESSIONLOG_PEER_CHECK"; then
     log "WARNING: LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false — creating the syncprov overlay with LDAP_REPLICATION_SESSIONLOG=${LDAP_REPLICATION_SESSIONLOG} without asking any peer; a cluster where only some nodes keep a session log can delete good data (docs/upgrading.md)"
     return 0
+  fi
+  # cn=admin,cn=config and the data rootDN are both created from LDAP_ADMIN_PASSWORD
+  # (one hash, see the bootstrap), so in the default mode syncrepl carries it already.
+  sl_cleartext_ok=0
+  if [ "$LDAP_REPLICATION_IDENTITY" != "dedicated" ] &&
+    [ "$LDAP_REPLICATION_BIND_DN" = "$LDAP_ADMIN_DN" ] &&
+    [ "$LDAP_REPLICATION_PASSWORD" = "$LDAP_ADMIN_PASSWORD" ]; then
+    sl_cleartext_ok=1
   fi
   sl_pw_file="$1/config-pw"
   (umask 077; printf '%s' "$LDAP_ADMIN_PASSWORD" > "$sl_pw_file")
@@ -2464,6 +2494,8 @@ sessionlog_decide() {
     sl_higher_off=""
     sl_on_size=0
     sl_off=""
+    sl_insecure=""
+    sl_unasked=""
     OLDIFS=$IFS
     IFS=','
     for peer in $LDAP_REPLICATION_PEERS; do
@@ -2483,8 +2515,14 @@ sessionlog_decide() {
           sl_off="$peer"
           [ "$sl_pos" -lt "$LDAP_SERVER_ID" ] || sl_higher_off="$peer" ;;
         none) sl_answered=$((sl_answered + 1)) ;;
+        insecure) sl_insecure="${sl_insecure} ${peer}" ;;
         *)
-          [ "$sl_pos" -gt "$LDAP_SERVER_ID" ] || sl_lower_unknown="${sl_lower_unknown} ${peer} (${sl_state})" ;;
+          sl_unasked="${sl_unasked} ${peer} (${sl_state})"
+          # serverID 1 has no lower peer, but a peer that answers and refuses is not
+          # the empty new cluster it is allowed to assume.
+          if [ "$sl_pos" -lt "$LDAP_SERVER_ID" ] || { [ "$LDAP_SERVER_ID" -eq 1 ] && [ "$sl_state" = refused ]; }; then
+            sl_lower_unknown="${sl_lower_unknown} ${peer} (${sl_state})"
+          fi ;;
       esac
     done
     IFS=$OLDIFS
@@ -2499,6 +2537,14 @@ sessionlog_decide() {
       break
     fi
     if [ -z "$sl_lower_unknown" ]; then
+      if [ -n "$sl_insecure" ]; then
+        if [ -z "$sessionlog_explicit" ]; then
+          rm -f "$sl_pw_file"
+          die "session log: not asking${sl_insecure} — it would send the cn=config admin password in cleartext, and syncrepl does not send that secret here. Use ldaps:// in LDAP_REPLICATION_PEERS, or check every node's olcSpSessionlog yourself and set LDAP_REPLICATION_SESSIONLOG explicitly (chart replication.sessionlog) to that value. A node whose setting differs from its peers can delete good data (issue #524)."
+        fi
+        log "WARNING: session log: not asked over cleartext:${sl_insecure}; trusting the explicit LDAP_REPLICATION_SESSIONLOG=${LDAP_REPLICATION_SESSIONLOG}. If any node differs, good data can be deleted (issue #524)"
+      fi
+      [ -z "$sl_unasked" ] || log "WARNING: session log: no answer from${sl_unasked}; if one of them keeps a session log this node will differ from it (docs/upgrading.md)"
       if [ -n "$sl_off" ]; then
         sessionlog_new=0
         log "session log: matching the peers (none)"
@@ -2509,7 +2555,7 @@ sessionlog_decide() {
     fi
     if [ "$(date +%s)" -ge "$sl_deadline" ]; then
       rm -f "$sl_pw_file"
-      die "session log: cannot tell what the lower-numbered peers use after ${LDAP_REPLICATION_SESSIONLOG_WAIT}s:${sl_lower_unknown}. Creating a different setting can delete good data (issue #524), so this node does not start. Bring those peers up (refused = the admin password does not open cn=admin,cn=config there), or, after checking every node's olcSpSessionlog yourself, set LDAP_REPLICATION_SESSIONLOG to the same value with LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false."
+      die "session log: cannot tell what these peers use after ${LDAP_REPLICATION_SESSIONLOG_WAIT}s:${sl_lower_unknown}. Creating a different setting can delete good data (issue #524), so this node does not start. Bring those peers up (refused = the admin password does not open cn=admin,cn=config there, or TLS verification failed), or, after checking every node's olcSpSessionlog yourself, set LDAP_REPLICATION_SESSIONLOG to the same value with LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false."
     fi
     sleep 2
   done
