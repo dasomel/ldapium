@@ -95,6 +95,16 @@ if [ -z "$npm_csv" ]; then
 	echo "license-checker returned no npm dependencies; refusing to write an empty inventory" >&2
 	exit 2
 fi
+# "name","license","repository": split on the quoted separator, since a licence may
+# itself contain a comma. A row without a licence would make the inventory useless.
+npm_rows() {
+	awk -F'","' '
+		{ gsub(/^"|"$/, "") }
+		$2 == "" { print "no licence reported for: " $1 > "/dev/stderr"; bad = 1; next }
+		{ printf "| `%s` | %s | %s |\n", $1, $2, ($3 == "" ? "-" : "[link](" $3 ")") }
+		END { exit bad }'
+}
+npm_table=$(printf '%s\n' "$npm_csv" | npm_rows) || exit 2
 
 {
 	cat <<EOF
@@ -140,10 +150,10 @@ EOF
 
 ## UI frontend (npm, production dependencies)
 
-| Package | License |
-|---|---|
+| Package | License | Source |
+|---|---|---|
 EOF
-	printf '%s\n' "$npm_csv" | tr -d '"' | awk -F, '{ printf "| `%s` | %s |\n", $1, $3 }'
+	printf '%s\n' "$npm_table"
 
 	cat <<'EOF'
 
