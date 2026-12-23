@@ -70,19 +70,24 @@ search() {
 }
 
 # ---------------------------------------------------------------- reachable
-log "waiting for $LDAP_URL (up to ${TIMEOUT_SECONDS}s)"
-waited=0
+# A Ready pod does not mean the directory exists yet: in a new replicated cluster it is
+# created once every node is up and reaches the others a moment later (#528). So wait for
+# the base entry on the Service and on every replica, not only for an answering server.
 # Authenticated as admin, not anonymous: ldap.hardening.disallowAnonBind /
 # requireAuthc reject anonymous searches, which must not fail `helm test`.
-until search "$LDAP_URL" -b "" -s base namingContexts >/dev/null 2>&1; do
-	waited=$((waited + 2))
-	if [ "$waited" -ge "$TIMEOUT_SECONDS" ]; then
-		fail "server did not answer within ${TIMEOUT_SECONDS}s"
-		exit 1
-	fi
-	sleep 2
+log "waiting for the directory on $LDAP_URL (up to ${TIMEOUT_SECONDS}s)"
+waited=0
+for url in "$LDAP_URL" $REPLICA_URLS; do
+	until search "$url" -b "$LDAP_ROOT_DN" -s base dn >/dev/null 2>&1; do
+		waited=$((waited + 2))
+		if [ "$waited" -ge "$TIMEOUT_SECONDS" ]; then
+			fail "$url did not serve $LDAP_ROOT_DN within ${TIMEOUT_SECONDS}s"
+			exit 1
+		fi
+		sleep 2
+	done
 done
-pass "server answers an authenticated root DSE search"
+pass "every server answers an authenticated search of the base DN"
 
 # ------------------------------------------------------------------- bind
 whoami=$(ldapwhoami -x -o nettimeout=10 -H "$LDAP_URL" \
