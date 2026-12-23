@@ -251,15 +251,23 @@ any of them keeps a log; otherwise `0`.
 
 | Running nodes | `X` | Why |
 |---|---|---|
-| serverID 1 off, some others keep a log (a stopped `disable`) | `0` | No lower node keeps a log, and `0` is where the migration ends. |
+| No **lower** node keeps a log, some higher one does | `0` | There is no lower log to match, and `0` is where the migration ends. The cluster stays mixed until `disable` is done. |
+| A lower node other than serverID 1 keeps a log (for example 1 off, 2 on, 3 stuck) | that size (`100`) | Same reason as the next row: match the lower node. |
 | serverID 1 keeps a log, others off | its size (`100`) | A node without a log above one that keeps it is the combination that deletes data. |
 | The stuck node is serverID 1 | `0` | It has no lower node. A healthy peer must be reachable ([#528](https://github.com/dasomel/ldapium/issues/528)). |
 | All running nodes agree (`cannot tell`, `refused`) | that value (`0` if none keeps one) | Nothing is mixed; skip `disable`. |
 
 `refused` means the query failed for a reason that replication shares: the admin password
 does not open `cn=admin,cn=config` on the peer, or TLS verification failed. Fix that first;
-skipping the query does not make replication work. If the admin password was rotated in the
-Secret but not on the running nodes, put the old value back and rotate after this procedure.
+skipping the query does not make replication work.
+
+If the admin password was rotated in the Secret but not on the running nodes, put the old
+value back and rotate after this procedure. The refused node has already stored the new
+password in its own `cn=config`, so it must also start from empty volumes again: delete the
+config **and** data claims of that node only, then its pod. Check the claim names twice, and
+do this only for the node that refused to start: it holds no data yet. If it is serverID 1,
+a healthy peer must be reachable first
+([#528](https://github.com/dasomel/ldapium/issues/528)).
 
 **3. Kubernetes.** Suspend GitOps auto-sync for the release, and do not drain nodes until
 step 5. `<sts>` is the StatefulSet name.
@@ -311,8 +319,11 @@ the recovered one. That is safe once no node keeps a log.
 stuck one only, with the two variables added to it: with Compose, add them to that service
 and run `docker compose up -d --no-deps <service>`; with `docker run`, remove that container
 and run it again with `-e` for each and the same volumes. Do not restart the others (or the
-Docker daemon). Then run `check` and `disable` with `--container <name>` once per node. The
-variables can stay until that container is next recreated after `disable`.
+Docker daemon). Then run `check` and `disable` with `--container <name>` once per node.
+
+As soon as `disable` printed `DONE`, remove the two variables again (or restore the values you
+had) and recreate that one container the same way. Do not leave them in place: if its volume
+is ever empty again, the node would start with the old value without asking its peers.
 
 ### 0.1.0 → 0.1.1
 
