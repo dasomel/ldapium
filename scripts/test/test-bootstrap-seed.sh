@@ -199,7 +199,10 @@ fi
 # --- Case 3: replica (serverID 2) with seeds must skip seeding. -----------
 c3="t203-c3-$$"
 containers+=("$c3")
-docker run -d --name "$c3" --hostname ols-1 "${common_env[@]}" "${repl_env[@]}" "t203-good-$$" >/dev/null
+# This case is about seeding only and has no reachable serverID 1; a replica would otherwise
+# refuse to guess the session log setting (#524), covered by test-replication-sessionlog-*.sh.
+docker run -d --name "$c3" --hostname ols-1 "${common_env[@]}" "${repl_env[@]}" \
+  -e LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false "t203-good-$$" >/dev/null
 
 status3="$(wait_ready_or_exited "$c3" "$ready_timeout")"
 if [ "$status3" = "ready" ]; then

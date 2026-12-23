@@ -156,6 +156,175 @@ Each section lists only the changes that need an action or break something that 
 before. "No action required" means the CHANGELOG states that the upgrade is an
 image/chart version bump.
 
+### Unreleased
+
+#### Replication session log (#524)
+
+**Every existing multi-provider cluster must migrate. Nothing is changed automatically.**
+Releases 0.1.0 to 0.3.3 created `olcSpSessionlog: 100`: a provider that was down, including
+during a rolling restart, can then permanently miss changes, with equal `contextCSN` on all
+nodes and no alert. Single-replica installs are not affected. New clusters get no session
+log; an upgrade keeps the stored setting and logs a `WARNING` on each start.
+
+Do this **before** the upgrade (the tool only uses `cn=config`, so it works with the
+running release) and finish it before anything restarts:
+
+1. Stop restarts, upgrades, scaling and node maintenance, and **pause writes** for `check`
+   and `disable`. Take and verify a backup.
+2. See the setting of each node and compare the data:
+
+   ```bash
+   scripts/replication-sessionlog.sh status -n <ns> -r <release>
+   scripts/replication-sessionlog.sh check  -n <ns> -r <release>
+   ```
+
+3. If `check` lists DNs, nothing is repaired for you. `IN FLIGHT` entries did not show the
+   same difference in every read (a write was in progress): pause writes and run it again. For each `DIFFERS` line:
+   - **different attributes:** rewrite them on the node with the good copy. A write to the
+     stale node copies the old value over the good one.
+   - **entry missing on some nodes:** either those nodes missed an add (it should exist:
+     change one of its attributes on a node that has it) or the others missed a delete (it
+     should not exist: delete it **on a node that still has it**; deleting where it is
+     already gone returns 32, "no such object", and changes nothing). The tool cannot tell
+     which.
+   - referral entries need `ldapmodify -M` / `ldapdelete -M`.
+4. With every node up:
+
+   ```bash
+   scripts/replication-sessionlog.sh disable -n <ns> -r <release>
+   ```
+
+   It refuses unless all members are up and identical, removes the attribute on all nodes
+   starting at serverID 1, makes and removes one test entry, and compares again.
+5. If it stops halfway, restart nothing, bring every node up, run `check`, repair, and run
+   `disable` again. A mixed cluster can delete good data on every node. If a node cannot
+   come up because it refuses to start, follow
+   [A node that refuses to start](#a-node-that-refuses-to-start); do not use `helm upgrade`.
+
+Without Kubernetes use `--container <name>` once per node (Docker), or `--uri ldaps://...`
+once per node with `--admin-password-file`.
+
+Afterwards:
+
+- Do not set `replication.sessionlog` above 0.
+- Do not rebuild a node with an image older than this one, and do not restore a `cn=config`
+  dump taken before the migration on one node only: both make a mixed cluster.
+- After **any restore of an older `cn=config`**, including a full restore that brings the
+  log back on all nodes, run `disable` again.
+- **Never start serverID 1 on an empty volume unless a healthy peer is reachable.**
+  Otherwise it creates a new directory and good entries are deleted on every node
+  ([#528](https://github.com/dasomel/ldapium/issues/528); not fixed by this change).
+- If replication uses its own bind DN or password over `ldap://`, set
+  `replication.sessionlog: 0` explicitly, or new, rebuilt and added pods refuse to start.
+- With a `dedicated` or separate replication identity, a start does not look for a mix:
+  use `status`. A node **creating** its overlay still asks the peers over `ldaps://` with
+  the admin password, which syncrepl does not send. Turn that off with
+  `replication.sessionlogPeerCheck: false` if it is not acceptable.
+- A returning provider now does a full refresh: about 0.2-0.4 s per 100,000 entries on
+  loopback (#524).
+
+#### A node that refuses to start
+
+A new or rebuilt node (empty volume) exits with `session log: MIXED cluster, not joining`,
+`session log: cannot tell what these peers use` or `session log: not asking ...`. Waiting
+is harmless. **Restarting the other nodes is not**: while the settings differ, a restarted
+node can lose changes or delete good data everywhere.
+
+So do **not** run a plain `helm upgrade` with new values, `kubectl rollout restart`, or
+delete another pod. With `RollingUpdate`, a changed pod template makes the StatefulSet
+restart the other pods (at the latest once the stuck pod is replaced and Ready), and it can
+recreate the stuck pod with the old template. The procedure below restarts the stuck node
+only.
+
+**1. Read the setting of every running node.** `status` needs all of them up, so ask each:
+
+```bash
+kubectl -n <ns> exec <pod> -c openldap -- \
+  sh -c "slapcat -n 0 -F /etc/openldap/slapd.d -a '(objectClass=olcSyncProvConfig)' | grep '^olcSp'"
+# Docker: docker exec <container> sh -c "<the same command>"
+```
+
+A node with an `olcSpSessionlog:` line keeps a log. serverID = pod ordinal + 1.
+
+**2. Choose `X` for the stuck node**: the size shown by a node with a **lower** serverID, if
+any of them keeps a log; otherwise `0`.
+
+| Running nodes | `X` | Why |
+|---|---|---|
+| No **lower** node keeps a log, some higher one does | `0` | There is no lower log to match, and `0` is where the migration ends. The cluster stays mixed until `disable` is done. |
+| A lower node other than serverID 1 keeps a log (for example 1 off, 2 on, 3 stuck) | that size (`100`) | Same reason as the next row: match the lower node. |
+| serverID 1 keeps a log, others off | its size (`100`) | A node without a log above one that keeps it is the combination that deletes data. |
+| The stuck node is serverID 1 | `0` | It has no lower node. A healthy peer must be reachable ([#528](https://github.com/dasomel/ldapium/issues/528)). |
+| All running nodes agree (`cannot tell`, `refused`) | that value (`0` if none keeps one) | Nothing is mixed; skip `disable`. |
+
+`refused` means the query failed for a reason that replication shares: the admin password
+does not open `cn=admin,cn=config` on the peer, or TLS verification failed. Fix that first;
+skipping the query does not make replication work.
+
+If the admin password was rotated in the Secret but not on the running nodes, put the old
+value back and rotate after this procedure. The refused node has already stored the new
+password in its own `cn=config`, so it must also start from empty volumes again: delete the
+config **and** data claims of that node only, then its pod. Check the claim names twice, and
+do this only for the node that refused to start: it holds no data yet. If it is serverID 1,
+a healthy peer must be reachable first
+([#528](https://github.com/dasomel/ldapium/issues/528)).
+
+**3. Kubernetes.** Suspend GitOps auto-sync for the release, and do not drain nodes until
+step 5. `<sts>` is the StatefulSet name.
+
+```bash
+# Stop the controller from restarting any pod. This does not restart anything.
+kubectl -n <ns> patch statefulset <sts> --type merge \
+  -p '{"spec":{"updateStrategy":{"type":"OnDelete","rollingUpdate":null}}}'
+kubectl -n <ns> get statefulset <sts> -o jsonpath='{.spec.updateStrategy.type}{"\n"}'  # OnDelete
+
+# Temporary settings in the pod template. Nodes with data ignore them.
+kubectl -n <ns> set env statefulset/<sts> -c openldap \
+  LDAP_REPLICATION_SESSIONLOG=<X> LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false
+
+# Delete the stuck pod only, and wait until it is Ready.
+kubectl -n <ns> delete pod <stuck-pod>
+kubectl -n <ns> get pod <stuck-pod> -w
+```
+
+The chart does not set `updateStrategy`, so a `helm upgrade` leaves `OnDelete` in place;
+still, run none until step 5.
+
+**4. Finish the migration** (not needed if nothing was mixed):
+
+```bash
+scripts/replication-sessionlog.sh check   -n <ns> -r <release>
+scripts/replication-sessionlog.sh disable -n <ns> -r <release>
+```
+
+`disable` refuses until every node is up and identical; repair as in the steps above.
+
+**5. Undo the temporary settings, only after `disable` printed `DONE`** (or, with nothing
+mixed, after every node is up and identical). Until then keep `OnDelete`.
+
+```bash
+kubectl -n <ns> set env statefulset/<sts> -c openldap \
+  LDAP_REPLICATION_SESSIONLOG- LDAP_REPLICATION_SESSIONLOG_PEER_CHECK-
+kubectl -n <ns> patch statefulset <sts> --type merge \
+  -p '{"spec":{"updateStrategy":{"type":"RollingUpdate"}}}'
+kubectl -n <ns> get pods -w   # until every pod is Ready; "rollout status" can return early
+```
+
+If your values already set `replication.sessionlog` or `replication.sessionlogPeerCheck`
+(`helm get values <release>`), set those variables to the chart's values again instead of
+removing them. Restoring `RollingUpdate` restarts the pods whose template differs, at least
+the recovered one. That is safe once no node keeps a log.
+
+**Docker or Compose.** Nothing restarts other containers unless you ask, so recreate the
+stuck one only, with the two variables added to it: with Compose, add them to that service
+and run `docker compose up -d --no-deps <service>`; with `docker run`, remove that container
+and run it again with `-e` for each and the same volumes. Do not restart the others (or the
+Docker daemon). Then run `check` and `disable` with `--container <name>` once per node.
+
+As soon as `disable` printed `DONE`, remove the two variables again (or restore the values you
+had) and recreate that one container the same way. Do not leave them in place: if its volume
+is ever empty again, the node would start with the old value without asking its peers.
+
 ### 0.1.0 → 0.1.1
 
 No action required. The CHANGELOG states no behaviour or configuration changes.

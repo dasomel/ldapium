@@ -257,6 +257,16 @@ replication:
   retry: "5 10 30 +"
   # -- olcSyncrepl interval= value.
   interval: "00:00:00:10"
+  # -- Syncprov session log size (image default 0 = none). Leave commented out: with a
+  #    session log a provider that was down can lose changes (issue #524). Only used when
+  #    a node creates its syncprov overlay; an existing one is never changed. Existing
+  #    clusters must migrate with scripts/replication-sessionlog.sh (docs/upgrading.md).
+  #    Set it explicitly (normally 0) when replication uses its own bind DN/password over
+  #    ldap://, where peers cannot be asked without exposing the admin password.
+  # sessionlog: 0
+  # -- false: a node creating its overlay does not ask its peers and uses the value above.
+  #    Only after checking every node yourself. Default (unset): true.
+  # sessionlogPeerCheck: true
   # -- Optional override of the replication bind DN. Defaults (in the image)
   #    to LDAP_ADMIN_DN — deliberately, since the ACLs deny userPassword
   #    reads to any other identity. Dedicated mode determines the reserved DN

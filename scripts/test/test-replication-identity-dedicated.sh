@@ -627,7 +627,9 @@ fi
 if want refusals; then
   echo "== Part 3: refusals"
   # fresh_refuse <label> <message fragment> <docker args...>: a fresh volume pair must stay empty.
-  common=(-e LDAP_ROOT_DN="$base" -e LDAP_ADMIN_PASSWORD="$pw" -e LDAP_REPLICATION_ENABLED=true -e LDAP_SERVER_ID=2 -e LDAP_REPLICATION_IDENTITY=dedicated)
+  common=(-e LDAP_ROOT_DN="$base" -e LDAP_ADMIN_PASSWORD="$pw" -e LDAP_REPLICATION_ENABLED=true -e LDAP_SERVER_ID=2 -e LDAP_REPLICATION_IDENTITY=dedicated
+    # #524: these fixtures start a lone replica on purpose; it would otherwise refuse to guess the session log.
+    -e LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false)
   peers_ok=(-e LDAP_REPLICATION_PEERS="$peers")
   rpw=(-e "LDAP_REPLICATION_PASSWORD=${idpw}")
   tlsok=(-v "${certs}:/certs:ro" -e LDAP_TLS_ENABLED=true -e LDAP_TLS_CERT_FILE=/certs/c.pem -e LDAP_TLS_KEY_FILE=/certs/k.pem -e LDAP_TLS_CA_FILE=/certs/ca.pem)
@@ -1504,6 +1506,7 @@ if want base; then
     base_norm() { grep -v -E '^olcAccess: ' "$1" || true; grep -i -E '^olcAccess: .*cn=replicator,' "$1" || true; }
     # main-database olcAccess without {n} and without the replication rule
     acl_rest() { grep -E '^olcAccess: ' "$1" | grep -v -i 'cn=replicator,' | sed 's/^olcAccess: {[0-9]*}/olcAccess: /' || true; }
+    # LDAP_REPLICATION_SESSIONLOG=100 below: a base image from before #524 always wrote it.
     run_prepare_pair() { # label image
       local label="$1" img="$2" n sid
       local pp="ldap://${n1}:389,ldap://${n2}:389"
@@ -1517,7 +1520,7 @@ if want base; then
         [ "$n" = "$n1" ] && sid=1
         docker run -d --name "$n" --network "$net" --hostname "$n" -v "${n}-cfg:/etc/openldap/slapd.d" -v "${n}-data:/var/lib/openldap/data" \
           -e LDAP_ROOT_DN="$base" -e LDAP_ADMIN_PASSWORD="$pw" -e LDAP_REPLICATION_ENABLED=true -e LDAP_SERVER_ID="$sid" \
-          -e LDAP_REPLICATION_PEERS="$pp" "$img" >/dev/null
+          -e LDAP_REPLICATION_PEERS="$pp" -e LDAP_REPLICATION_SESSIONLOG=100 "$img" >/dev/null
         wait_ready "$n" || { bad "${label}: $(short "$n") (admin) never ready"; return 1; }
       done
       dump "$n1" "${work}/${label}.admin.n1"
@@ -1528,7 +1531,7 @@ if want base; then
         docker rm -f "$n" >/dev/null
         docker run -d --name "$n" --network "$net" --hostname "$n" -v "${n}-cfg:/etc/openldap/slapd.d" -v "${n}-data:/var/lib/openldap/data" \
           -e LDAP_ROOT_DN="$base" -e LDAP_ADMIN_PASSWORD="$pw" -e LDAP_REPLICATION_ENABLED=true -e LDAP_SERVER_ID="$sid" \
-          -e LDAP_REPLICATION_PEERS="$pp" -e LDAP_REPLICATION_IDENTITY=prepare "$img" >/dev/null
+          -e LDAP_REPLICATION_PEERS="$pp" -e LDAP_REPLICATION_SESSIONLOG=100 -e LDAP_REPLICATION_IDENTITY=prepare "$img" >/dev/null
         wait_ready "$n" || { bad "${label}: $(short "$n") (prepare) never ready"; return 1; }
       done
       dump "$n1" "${work}/${label}.n1"

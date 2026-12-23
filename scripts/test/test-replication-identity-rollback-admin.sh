@@ -168,7 +168,8 @@ docker run -d --name "$n3" --network "$net" --hostname "$n3" \
   -e LDAP_ROOT_DN="$base" -e LDAP_ADMIN_PASSWORD="$pw" \
   -e LDAP_REPLICATION_ENABLED=true -e LDAP_SERVER_ID=3 \
   -e "LDAP_REPLICATION_PEERS=ldaps://ghost-a-${suffix}:636,ldaps://ghost-b-${suffix}:636,ldaps://${n3}:636" \
-  -e LDAP_REPLICATION_IDENTITY=dedicated -e LDAP_REPLICATION_PASSWORD_FILE=/certs/idold "$image" >/dev/null
+  -e LDAP_REPLICATION_IDENTITY=dedicated -e LDAP_REPLICATION_PASSWORD_FILE=/certs/idold \
+  -e LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false "$image" >/dev/null # #524: its peers are deliberately absent
 poll ready "$n3" || { bad "n3 never ready"; exit 1; }
 x=0; docker exec "$n3" ldapsearch -x -H ldap://localhost -D "$admin" -w "$pw" -b "$base" -s base dn >/dev/null 2>&1 || x=$?
 check "control: n3 really has no ${base} entry (rc 32)" 32 "$x"

@@ -207,9 +207,27 @@ Image behaviour: [image/README.md#replication](../image/README.md#replication).
   `kubectl exec -it <pod> -c openldap -- ldapsearch -x -H ldap://<peer>:389 -D <admin DN> -W -b "" -s base`
   (with TLS, `ldaps://<peer>:636` and `LDAPTLS_CACERT=<tls.caFile>`). A hang points to dropped
   packets, an immediate error to a stopped peer, DNS or a refused connection.
+  `Invalid credentials (49)` means the peer was reached and rejected the password.
 - Fix: restore the network, peer, certificate or password. Both sides of a partition accept
   writes, so afterwards compare `contextCSN` on every provider until they match; if one stays
   behind, check its syncrepl errors and restart that pod.
+
+**A provider that was down or restarted lacks changes, with equal `contextCSN`.**
+
+- Cause: the syncprov session log (`olcSpSessionlog`, set by releases up to 0.3.3) replays a
+  delete before older changes, which are then ignored (#524). No alert can see it.
+- Check: `scripts/replication-sessionlog.sh status` and `check`
+  ([upgrading.md](upgrading.md#replication-session-log-524)); compare entries, not
+  `contextCSN`.
+- Fix: rewrite the listed entries on the node with the good copy, then `disable`. Never
+  remove the attribute from one node only.
+
+**A new or rebuilt node exits with `session log: cannot tell what these peers use` or
+`session log: not asking ...`.** It will not guess a setting that could differ from its
+peers. Do not run a plain `helm upgrade` or rolling restart; follow
+[A node that refuses to start](upgrading.md#a-node-that-refuses-to-start). Bring the named peers up and check the admin password and TLS CA; with a separate
+replication identity over `ldap://`, use `ldaps://` or set `LDAP_REPLICATION_SESSIONLOG`
+([image README](../image/README.md#session-log)).
 
 **Two providers hold different versions of one entry and no alert fires.**
 
@@ -236,7 +254,8 @@ on multi-provider deployments.
 
 **A pod crash-loops with an MDB error, or its data volume was lost.** Delete that ordinal's
 claims and let it refill from its peers by initial syncrepl refresh. If only the data volume
-was lost, delete both the data and the config claim (see the start-up table above).
+was lost, delete both the data and the config claim (see the start-up table above). For
+ordinal 0, **never start serverID 1 on an empty volume unless a healthy peer is reachable** ([#528](https://github.com/dasomel/ldapium/issues/528): it deletes entries on every node).
 
 ### Replication check CronJob and `LDAPiumReplicationCheckFailed`
 

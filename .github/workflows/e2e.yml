@@ -112,6 +112,15 @@ jobs:
       - name: Wiped serverID-1 node resyncs without peer data loss — #206
         run: ./scripts/test/test-wiped-node-resync.sh ldapium:e2e
 
+      - name: Returning provider loses no change (2 and 3 providers) — #524
+        run: ./scripts/test/test-replication-sessionlog-loss.sh ldapium:e2e
+
+      - name: Session log tool unit test — #524
+        run: python3 scripts/test/test_replication_sessionlog.py
+
+      - name: Session log peer matching and migration tool — #524
+        run: ./scripts/test/test-replication-sessionlog-migration.sh ldapium:e2e
+
       # The admin-mode invariance diff (cn=config + olcSyncrepl vs the base
       # commit's image, standalone and replicated pair) needs a base image: the
       # PR base commit, or the previous commit on push. workflow_dispatch has
