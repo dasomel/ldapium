@@ -30,7 +30,7 @@ seed="${prefix}-seed-$$"
 ldapi="ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi"
 override=/var/lib/openldap/run/confirm-new-cluster
 tmp="$(mktemp -d)"
-all_cells="outage late6 late60 latelong wrongpw partial wronghost sepid kill9 new ordered override tls writes existing interrupted liveness unicode ownpos hardening tmpfiles backoff confirmbackoff"
+all_cells="outage late6 late60 latelong wrongpw partial wronghost sepid kill9 new ordered override tls writes existing interrupted liveness unicode ownpos hardening tmpfiles backoff confirmbackoff foreign staletoken"
 fail=0
 scheme=ldap
 port=389
@@ -751,6 +751,53 @@ cell_confirmbackoff() {
     bad "confirm in back-off: node 1 did not join"
     printf '%s\n' "$l" | grep -a entrypoint | tail -5 >&2
   fi
+}
+
+in_volumes() { # n shell-command: run it on node n's volumes, mounted at /c and /d
+  docker run --rm --user 0 -v "$(node "$1")-cfg:/c" -v "$(node "$1")-data:/d" --entrypoint sh "$image" -c "$2"
+}
+
+# Files that are not a database are not the bootstrap's to remove, also when it fails.
+cell_foreign() {
+  local d rc
+  for d in mdb accesslog; do
+    reset
+    in_volumes 1 "mkdir /d/$d && echo keep > /d/$d/data.mdb.bak && chown -R ldap:ldap /d"
+    solo 1 -e LDAP_ACCESSLOG_ENABLED=true -e LDAP_UNIQUE_ATTRIBUTES=noSuchAttribute528
+    rc="$(exit_of 1 60)"
+    check "foreign file in $d/ survives a failed bootstrap" test "$(in_volumes 1 "cat /d/$d/data.mdb.bak 2>/dev/null || echo gone")" = keep
+    if [ "$rc" != running ] && [ "$rc" != 0 ] && has "$(logs 1)" "refusing to use it" && has "$(logs 1)" "data.mdb.bak"; then
+      ok "foreign file in $d/: refused, the file is named"
+    else
+      bad "foreign file in $d/: not refused (exit $rc)"
+      logs 1 | grep -a entrypoint | tail -5 >&2
+    fi
+  done
+  # killed between the directory token and the configuration token: only our token is there
+  reset
+  in_volumes 1 'mkdir /d/mdb && echo t0 > /d/mdb/.bootstrapping && chown -R ldap:ldap /d'
+  solo 1
+  check "a directory holding only a leftover token is used" has_dir 1 90
+}
+
+# A crash between writing the marker and removing the tokens: if the marker is lost later,
+# the tokens must not let the database be removed.
+cell_staletoken() {
+  local sum rc
+  solo 1 -e LDAP_ACCESSLOG_ENABLED=true
+  has_dir 1 90 || { bad "stale token: no directory"; return; }
+  add_device 1 precious
+  docker stop -t 30 "$(node 1)" >/dev/null
+  in_volumes 1 'for f in /c/.bootstrapping /d/mdb/.bootstrapping /d/accesslog/.bootstrapping; do echo t1 > $f && chown ldap:ldap $f; done'
+  docker start "$(node 1)" >/dev/null
+  has_dir 1 90 || bad "stale token: node did not come back"
+  docker stop -t 30 "$(node 1)" >/dev/null
+  check "stale token: removed at a start with the marker" test "$(in_volumes 1 'find /c /d -name .bootstrapping | wc -l' | tr -d ' ')" = 0
+  sum="$(data_sum 1)"
+  in_volumes 1 'rm /c/.bootstrapped'
+  docker start "$(node 1)" >/dev/null
+  rc="$(exit_of 1 60)"
+  check "stale token, marker lost: database untouched (exit $rc)" test "$(data_sum 1)" = "$sum"
 }
 
 docker network create "$net" >/dev/null

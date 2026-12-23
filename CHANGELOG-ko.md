@@ -35,7 +35,8 @@ English | **한국어**
 - **설정 볼륨을 잃어도 데이터베이스를 삭제하지 않습니다(#528).** 이전에는 부트스트랩이 실패하면 직접 만들지
   않은 데이터 디렉터리까지 삭제했습니다. 이제 standalone과 serverID 1은 이런 시작을 거부하고
   ([복구](docs/troubleshooting.md#a-database-without-its-configuration)), 강제 종료된 부트스트랩은 정리 후
-  다시 시도합니다.
+  다시 시도합니다. 파일은 있지만 `data.mdb`가 없는 데이터베이스 디렉터리는 사용하지 않고 거부하며
+  파일 이름을 알려 줍니다.
 - peer를 기다리던 노드는 부트스트랩·seed 중에도 liveness가 유지되고(`LDAP_BOOTSTRAP_HEALTH_SECONDS`,
   기본 3600), 디렉터리에 대한 익명 작업과 `cn=config` 쓰기를 거부하며, 동일한 연결 제한을 적용합니다. 비ASCII root DN도
   replication에서 동작합니다.

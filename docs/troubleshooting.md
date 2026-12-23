@@ -281,6 +281,13 @@ Only for a brand-new cluster with no data on any node, confirm once:
 Anonymous operations on the directory of a waiting node fail with `53` (`authentication required`), so a client
 cannot read them as "no such entry".
 
+**The log says `holds files but no database (data.mdb)`.** The database directory (or
+`accesslog`) is not empty and holds no `data.mdb`. Nothing was changed. Move the named
+files out of the volume, keeping them if they are a renamed or partial copy of a database.
+Copy files into a volume only while no `.bootstrapping` file exists on the configuration or
+data volume (an unfinished bootstrap): a `data.mdb` copied beside one is deleted at the next
+start.
+
 #### A database without its configuration
 
 The log says `already holds a database but /etc/openldap/slapd.d is empty`: standalone or

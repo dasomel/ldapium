@@ -472,6 +472,9 @@ A bootstrap that was killed is cleaned up and retried at the next start: only th
 directories that bootstrap created are removed. A database that was already on the data
 volume is never removed; without its configuration, standalone and serverID 1 refuse to
 start ([recovery](../docs/troubleshooting.md#a-database-without-its-configuration)).
+A database directory that holds files but no `data.mdb` is refused and left as it is. Put
+files into a volume only while no `.bootstrapping` file exists on it: a `data.mdb` copied
+by hand beside one is deleted at the next start.
 
 - A **new cluster** therefore has a directory only after the last node has started,
   and the other nodes receive it a few seconds (up to the syncrepl retry interval) later.

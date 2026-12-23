@@ -46,6 +46,11 @@ newer CSNs, so when the peers come back syncrepl removes good entries on every n
   cleanup after a kill remove only those. Standalone and serverID 1 refuse a database
   without configuration (loading over it failed and then deleted it); serverID 2 and up
   and `dedicated` take it over as before. Escape: the recovery in troubleshooting.
+  A database directory is used only if it is absent, empty (a leftover token aside) or
+  holds a `data.mdb`; with other files and no `data.mdb` every mode refuses and names
+  them, the accesslog directory too when it is enabled. A start that finds the bootstrap
+  marker removes leftover tokens first, so a crash right after the marker cannot make a
+  later start with a lost marker delete the database.
 - **D528-7 - the waiting slapd answers until the real one starts**, so liveness holds while
   a node that is already Ready bootstraps and seeds. Bounded by
   `LDAP_BOOTSTRAP_HEALTH_SECONDS` (3600). No chart or probe change. Cost: two slapd

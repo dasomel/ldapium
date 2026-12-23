@@ -520,6 +520,14 @@ LDAP_ACCESSLOG_ENABLED="${LDAP_ACCESSLOG_ENABLED:-false}"
 LDAP_ACCESSLOG_PURGE_DAYS="${LDAP_ACCESSLOG_PURGE_DAYS:-30}"
 LDAP_ACCESSLOG_OPS="${LDAP_ACCESSLOG_OPS:-reads bind}"
 ACCESSLOG_DIR="${DATA_DIR}/accesslog"
+
+# D528-6: a bootstrap killed between writing the marker and removing its tokens leaves them
+# behind; if the marker were lost later they would let a live database be removed.
+if [ -f "$MARKER" ]; then
+  for token in "${CONFIG_DIR}/.bootstrapping" "${MDB_DIR}/.bootstrapping" "${ACCESSLOG_DIR}/.bootstrapping"; do
+    [ ! -e "$token" ] || rm -f "$token"
+  done
+fi
 # D398-1 (#398, F-7): refuse, never rewrite. With `extended` (or `all`, which
 # includes it) in olcAccessLogOps, the first Password Modify exop aborts slapd
 # (OpenLDAP 2.6.15 and 2.6.16 accesslog.c:1623 accesslog_response: Assertion '0' failed,
@@ -1420,6 +1428,17 @@ if [ ! -f "$MARKER" ]; then
     fi
   fi
 
+  # A directory with files but no database is neither used nor removed (our own token aside).
+  refuse_foreign_files() { # <dir>
+    [ ! -e "$1/data.mdb" ] && [ -d "$1" ] || return 0
+    ff_names=$(ls -A "$1") || die "cannot read $1 — refusing to use it, nothing was changed"
+    ff_names=$(printf '%s\n' "$ff_names" | grep -vx '\.bootstrapping' | tr '\n' ' ')
+    [ -z "${ff_names% }" ] ||
+      die "$1 holds files but no database (data.mdb): ${ff_names% }— refusing to use it, nothing was changed. Move them out of the volume (keep them if they are a copy of a database)"
+  }
+  refuse_foreign_files "$MDB_DIR"
+  if flag_on "$LDAP_ACCESSLOG_ENABLED"; then refuse_foreign_files "$ACCESSLOG_DIR"; fi
+
   # A bootstrap that dies halfway leaves CONFIG_DIR non-empty and unmarked, so
   # the guard above then refuses on every restart: the volume is wedged, and the
   # error that actually caused it scrolls out of the container log long before
@@ -1910,10 +1929,12 @@ d}" "$base_structure"
   # is not ours to fix. A subdirectory we create ourselves is owned by us,
   # so 700 always applies, on every provisioner, without root anywhere.
   bootstrap_token="$$-$(date +%s)-$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-  # new_db_dir <dir>: create it, and claim it only if it holds no database yet.
+  # new_db_dir <dir>: create it, and claim it only if it is empty (looked at again, after
+  # the wait for the peers).
   new_db_dir() {
     mkdir -p "$1"
     chmod 700 "$1"
+    refuse_foreign_files "$1"
     [ -e "$1/data.mdb" ] || printf '%s' "$bootstrap_token" > "$1/.bootstrapping"
   }
   new_db_dir "$MDB_DIR"

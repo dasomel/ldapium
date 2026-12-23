@@ -40,7 +40,8 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   failed bootstrap used to delete the data directory, including one it had not created.
   Standalone and serverID 1 now refuse such a start
   ([recovery](docs/troubleshooting.md#a-database-without-its-configuration)); a bootstrap
-  that was killed is cleaned up and retried.
+  that was killed is cleaned up and retried. A database directory that holds files but
+  no `data.mdb` is refused (the files are named) instead of used.
 - A node waiting for its peers stays live while it bootstraps and seeds
   (`LDAP_BOOTSTRAP_HEALTH_SECONDS`, default 3600), refuses anonymous directory operations and
   `cn=config` writes, and has the usual connection limits. A non-ASCII root DN works with
