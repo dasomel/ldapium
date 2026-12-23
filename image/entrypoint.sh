@@ -34,6 +34,14 @@ if [ "$#" -gt 0 ]; then
   exec "$@"
 fi
 
+# Temporary files here hold passwords and cn=config dumps. A SIGKILL skips every trap and
+# /tmp outlives a container restart (emptyDir), so they all live under one private directory
+# that each start clears.
+ENTRY_TMP=/tmp/ldapium-tmp
+rm -rf "$ENTRY_TMP"
+mkdir -m 700 "$ENTRY_TMP"
+export TMPDIR="$ENTRY_TMP"
+
 # ---------------------------------------------------------------------------
 # 1. Validate the env contract. Fail fast and loudly — never fall back to a
 #    default admin password.
@@ -941,8 +949,12 @@ mkdir -p "$RUN_DIR"
 # D528-4: the "this really is a new cluster" override only counts when it is made while
 # this process runs, so one left in a kept run directory can never stay on.
 CONFIRM_NEW_CLUSTER="${RUN_DIR}/confirm-new-cluster"
-rm -f "$CONFIRM_NEW_CLUSTER"
+rm -rf "$CONFIRM_NEW_CLUSTER"
 rm -rf /tmp/ldapium-wait.*
+# How long the temporary slapd of a node that waited (#528) keeps answering the health
+# probes while that node bootstraps. After it the liveness probe fails again.
+LDAP_BOOTSTRAP_HEALTH_SECONDS="${LDAP_BOOTSTRAP_HEALTH_SECONDS:-3600}"
+require_number LDAP_BOOTSTRAP_HEALTH_SECONDS
 
 # ---------------------------------------------------------------------------
 # 2. Shared helper: a temporary background slapd bound only to the local
@@ -1042,6 +1054,16 @@ sessionlog_cleartext_rule() {
 
 dn_cmp() { printf '%s' "$1" | sed 's/, */,/g' | tr '[:upper:]' '[:lower:]'; }
 
+# ldif_value <entry> <attr>: its (single) value. LDIF sends a non-ASCII DN as `attr:: base64`.
+ldif_value() {
+  lv_b64=$(printf '%s\n' "$1" | sed -n "s/^$2:: //p")
+  if [ -n "$lv_b64" ]; then
+    printf '%s' "$lv_b64" | base64 -d
+  else
+    printf '%s\n' "$1" | sed -n "s/^$2: //p"
+  fi
+}
+
 # peer_classify <url> <list-position>: D528-1. Writes "<data|empty|unknown> <url> <why>"
 # to $work/peer-class.<position>. "empty" needs proof: noSuchObject to the admin rootDN
 # from a peer whose cn=config shows that position, this suffix and that rootDN. Anything
@@ -1067,8 +1089,8 @@ peer_classify() {
             pc_why="no suffix, but its cn=config could not be read (rc ${ps_rc})"
           elif ! printf '%s\n' "$ps_out" | grep -qE "^olcServerID: $2( .*)?\$"; then
             pc_why="no suffix, but its olcServerID is not ${2} (wrong host in the peer list?)"
-          elif [ "$(dn_cmp "$(printf '%s\n' "$pc_main" | sed -n 's/^olcSuffix: //p')")" != "$(dn_cmp "$LDAP_ROOT_DN")" ] ||
-            [ "$(dn_cmp "$(printf '%s\n' "$pc_main" | sed -n 's/^olcRootDN: //p')")" != "$(dn_cmp "$LDAP_ADMIN_DN")" ]; then
+          elif [ "$(dn_cmp "$(ldif_value "$pc_main" olcSuffix)")" != "$(dn_cmp "$LDAP_ROOT_DN")" ] ||
+            [ "$(dn_cmp "$(ldif_value "$pc_main" olcRootDN)")" != "$(dn_cmp "$LDAP_ADMIN_DN")" ]; then
             pc_why="no suffix, but its suffix or rootDN differs from this node's"
           else
             pc_state=empty
@@ -1077,25 +1099,40 @@ peer_classify() {
         49) pc_why="it rejects the admin password (rc 49): wrong password, or a node that is itself waiting" ;;
         124|137) pc_why="no answer within the time limit" ;;
         *)
-          pc_why="rc ${ps_rc}: $(tr '\n' ' ' < "$pc_err" | cut -c1-160)" ;;
+          pc_why="rc ${ps_rc}: $(LC_ALL=C tr '\n' ' ' < "$pc_err" | LC_ALL=C tr -cd '[:print:]' | cut -c1-160)" ;;
       esac ;;
   esac
   # A separate replication identity (whose secret syncrepl already sends there) can
   # still show that a peer HAS data; it can never show that a peer is empty.
   if [ "$pc_state" = unknown ] &&
     { [ "$LDAP_REPLICATION_BIND_DN" != "$LDAP_ADMIN_DN" ] || [ "$LDAP_REPLICATION_PASSWORD" != "$LDAP_ADMIN_PASSWORD" ]; }; then
-    peer_search "$1" 1 "$LDAP_REPLICATION_BIND_DN" "$work/peer-repl-pw" "$pc_err" 8 \
-      -b "$LDAP_ROOT_DN" -s base '(objectClass=*)' 1.1
-    if [ -z "$ps_state" ] && [ "$ps_rc" -eq 0 ] && printf '%s\n' "$ps_out" | grep -q '^dn:'; then
-      pc_state=data
-      pc_why=""
+    # A rejected password counts towards that account's lockout on the peer (ppolicy), so
+    # after rc 49 the next try waits 1, 2, 4 ... up to 60 minutes.
+    pc_hold="$work/repl49.$2"
+    pc_next=0
+    pc_delay=30
+    [ ! -f "$pc_hold" ] || read -r pc_next pc_delay < "$pc_hold"
+    if [ "$(date +%s)" -ge "$pc_next" ]; then
+      peer_search "$1" 1 "$LDAP_REPLICATION_BIND_DN" "$work/peer-repl-pw" "$pc_err" 8 \
+        -b "$LDAP_ROOT_DN" -s base '(objectClass=*)' 1.1
+      if [ -z "$ps_state" ] && [ "$ps_rc" -eq 49 ]; then
+        pc_delay=$((pc_delay * 2))
+        [ "$pc_delay" -le 3600 ] || pc_delay=3600
+        printf '%s %s\n' "$(($(date +%s) + pc_delay))" "$pc_delay" > "$pc_hold"
+      fi
+      if [ -z "$ps_state" ] && [ "$ps_rc" -eq 0 ] && printf '%s\n' "$ps_out" | grep -q '^dn:'; then
+        pc_state=data
+        pc_why=""
+      fi
     fi
   fi
   printf '%s %s %s\n' "$pc_state" "$1" "$pc_why" > "$work/peer-class.$2"
 }
 
-# peer_round: ask every other peer at once. Sets pr_data (a peer that has the suffix, or
-# empty) and pr_unknown (the peers not proven empty, with the reason).
+# peer_round: ask every peer at once. Sets pr_data (a peer that has the suffix, or empty)
+# and pr_unknown (the other peers not proven empty, with the reason). The own position is
+# asked too, because this node has no data: an answer with data there means the position
+# holds another node (wrong peer list or LDAP_SERVER_ID). Nothing else it says counts.
 peer_round() {
   rm -f "$work"/peer-class.*
   pr_pos=0
@@ -1107,7 +1144,6 @@ peer_round() {
     peer=$(printf '%s' "$peer" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
     [ -n "$peer" ] || continue
     pr_pos=$((pr_pos + 1))
-    [ "$pr_pos" -ne "$LDAP_SERVER_ID" ] || continue
     ( peer_classify "$peer" "$pr_pos" ) &
     pr_pids="${pr_pids} $!"
   done
@@ -1125,11 +1161,17 @@ peer_round() {
     peer=$(printf '%s' "$peer" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
     [ -n "$peer" ] || continue
     pr_pos=$((pr_pos + 1))
-    [ "$pr_pos" -ne "$LDAP_SERVER_ID" ] || continue
     pr_state=unknown
     pr_url=$peer
     pr_why="the query did not finish"
     [ ! -f "$work/peer-class.$pr_pos" ] || read -r pr_state pr_url pr_why < "$work/peer-class.$pr_pos"
+    if [ "$pr_pos" -eq "$LDAP_SERVER_ID" ]; then
+      if [ "$pr_state" = data ]; then
+        log "WARNING: ${pr_url} is this node's own position in LDAP_REPLICATION_PEERS but holds data, and this node has none: check the peer list and LDAP_SERVER_ID"
+        pr_data=$pr_url
+      fi
+      continue
+    fi
     case "$pr_state" in
       data) pr_data=$pr_url ;;
       empty) ;;
@@ -1139,6 +1181,63 @@ peer_round() {
   IFS=$OLDIFS
 }
 
+# Global cn=config hardening, shared by section 3b and the waiting slapd (#528) so the two
+# cannot drift apart. Writes modify operations for cn=config; hd_clear reads $hd_dump.
+# hd_clear <entry dn> <attr> <value we write>: emit a delete for <attr> only
+# when it is present with exactly that single value.
+hd_clear() {
+  _hd_cur=$(sed -n "/^dn: $1\$/,/^\$/p" "$hd_dump" | grep "^$2: " || true)
+  if [ -z "$_hd_cur" ]; then
+    return 0
+  elif [ "$_hd_cur" = "$2: $3" ]; then
+    printf 'delete: %s\n-\n' "$2"
+  else
+    log "leaving operator-set $2 on $1 untouched (${_hd_cur})"
+  fi
+}
+hardening_global() {
+  printf 'replace: olcIdleTimeout\nolcIdleTimeout: %s\n-\n' "$LDAP_IDLE_TIMEOUT"
+  printf 'replace: olcWriteTimeout\nolcWriteTimeout: %s\n-\n' "$LDAP_WRITE_TIMEOUT"
+  printf 'replace: olcConnMaxPending\nolcConnMaxPending: %s\n-\n' "$LDAP_CONN_MAX_PENDING"
+  printf 'replace: olcConnMaxPendingAuth\nolcConnMaxPendingAuth: %s\n-\n' "$LDAP_CONN_MAX_PENDING_AUTH"
+  printf 'replace: olcSockbufMaxIncoming\nolcSockbufMaxIncoming: %s\n-\n' "$LDAP_SOCKBUF_MAX_INCOMING"
+  printf 'replace: olcSockbufMaxIncomingAuth\nolcSockbufMaxIncomingAuth: %s\n-\n' "$LDAP_SOCKBUF_MAX_INCOMING_AUTH"
+  printf 'replace: olcMaxFilterDepth\nolcMaxFilterDepth: %s\n-\n' "$LDAP_MAX_FILTER_DEPTH"
+  if { [ "$LDAP_TLS_ENABLED" = "true" ] || [ "$LDAP_TLS_ENABLED" = "1" ]; } && [ -n "$LDAP_TLS_EC_NAME" ]; then
+    # ECDHE curve only: no DH parameter file, since the cipher suite baseline
+    # is ECDHE-only and a DH file would add nothing but a weak-param foot-gun.
+    printf 'replace: olcTLSECName\nolcTLSECName: %s\n-\n' "$LDAP_TLS_EC_NAME"
+  else
+    # env-owned like Group A: the curve is only ever written from
+    # LDAP_TLS_EC_NAME, and a stale one silently narrows key exchange.
+    printf 'replace: olcTLSECName\n-\n'
+  fi
+  if [ "$LDAP_REQUIRE_TLS" = "true" ] || [ "$LDAP_REQUIRE_TLS" = "1" ]; then
+    # ssf=128 alone, not "ssf=128 tls=128": `tls=` counts only the TLS layer,
+    # which a unix socket never has, so it refuses ldapi:// even with
+    # olcLocalSSF raised (verified live: err=13 on the HEALTHCHECK). ssf=
+    # still rejects plaintext TCP (ssf 0) and accepts TLS >=128 bits.
+    # ldapi:// is rated at olcLocalSSF (default 71), below ssf=128, so the
+    # HEALTHCHECK, this script's own ldapi calls and the backup scripts would
+    # be refused; raising it to 128 declares that local socket trusted.
+    printf 'replace: olcSecurity\nolcSecurity: ssf=128\n-\n'
+    printf 'replace: olcLocalSSF\nolcLocalSSF: 128\n-\n'
+  else
+    hd_clear cn=config olcSecurity 'ssf=128'
+    hd_clear cn=config olcLocalSSF 128
+  fi
+  if [ "$LDAP_DISALLOW_ANON_BIND" = "true" ] || [ "$LDAP_DISALLOW_ANON_BIND" = "1" ]; then
+    printf 'replace: olcDisallows\nolcDisallows: bind_anon\n-\n'
+  else
+    hd_clear cn=config olcDisallows bind_anon
+  fi
+  if [ "$LDAP_REQUIRE_AUTHC" = "true" ] || [ "$LDAP_REQUIRE_AUTHC" = "1" ]; then
+    printf 'replace: olcRequires\nolcRequires: authc\n-\n'
+  else
+    hd_clear cn=config olcRequires authc
+  fi
+}
+
 # D528-3: while nothing is proven, a throwaway slapd answers on the normal ports and the
 # health socket (with OrderedReady, pod-0 must be Ready or no peer ever starts): the
 # rendered configuration with both databases in a temporary directory, no olcSyncrepl and
@@ -1146,6 +1245,7 @@ peer_round() {
 # nobody can write. The config and data volumes are not touched.
 WAIT_PID=""
 WAIT_DIR=""
+BOUND_PID=""
 waiting_start() {
   WAIT_DIR=$(mktemp -d /tmp/ldapium-wait.XXXXXX)
   mkdir -m 700 "$WAIT_DIR/config" "$WAIT_DIR/data" "$WAIT_DIR/accesslog"
@@ -1155,15 +1255,16 @@ waiting_start() {
       > "$WAIT_DIR/cn-config.ldif"
   slapadd -n 0 -F "$WAIT_DIR/config" -l "$WAIT_DIR/cn-config.ldif"
   slapmodify -n 0 -F "$WAIT_DIR/config" -l "$cn_config_admin"
-  # The connection restrictions section 3b would apply to the real configuration.
+  # The restrictions of section 3b, plus: no anonymous operations (an empty database would
+  # answer "no such object", which reads as "this entry does not exist") and a read-only
+  # cn=config (cn=admin,cn=config could otherwise make slapd create files here, over the
+  # network, including the confirmation file).
+  hd_dump=/dev/null
   {
     printf 'dn: cn=config\nchangetype: modify\n'
-    if flag_on "$LDAP_REQUIRE_TLS"; then
-      printf 'replace: olcSecurity\nolcSecurity: ssf=128\n-\nreplace: olcLocalSSF\nolcLocalSSF: 128\n-\n'
-    fi
-    if flag_on "$LDAP_DISALLOW_ANON_BIND"; then printf 'replace: olcDisallows\nolcDisallows: bind_anon\n-\n'; fi
-    if flag_on "$LDAP_REQUIRE_AUTHC"; then printf 'replace: olcRequires\nolcRequires: authc\n-\n'; fi
-    printf 'replace: olcIdleTimeout\nolcIdleTimeout: %s\n-\n' "$LDAP_IDLE_TIMEOUT"
+    hardening_global
+    printf 'replace: olcRequires\nolcRequires: authc\n-\n'
+    printf '\ndn: olcDatabase={0}config,cn=config\nchangetype: modify\nreplace: olcReadOnly\nolcReadOnly: TRUE\n'
   } > "$WAIT_DIR/restrict.ldif"
   slapmodify -n 0 -F "$WAIT_DIR/config" -l "$WAIT_DIR/restrict.ldif"
   if slapcat -n 0 -F "$WAIT_DIR/config" | sed -n '/^dn: olcDatabase={1}mdb,cn=config$/,/^$/p' | grep -qE '^olc(RootPW|Syncrepl)'; then
@@ -1175,7 +1276,27 @@ waiting_start() {
   WAIT_PID=$!
 }
 
+# The node that waited was already Ready, so the liveness probe runs while it bootstraps and
+# the temporary slapd has to keep answering until the real one takes over. Bounded, so a
+# hung bootstrap is still restarted in the end.
+waiting_bound() {
+  (
+    trap 'kill "$wb_sleep" 2>/dev/null; exit 0' TERM
+    sleep "$LDAP_BOOTSTRAP_HEALTH_SECONDS" &
+    wb_sleep=$!
+    wait "$wb_sleep"
+    log "still bootstrapping after ${LDAP_BOOTSTRAP_HEALTH_SECONDS}s: stopping the temporary slapd so the liveness probe can restart this container"
+    kill -TERM "$WAIT_PID"
+  ) &
+  BOUND_PID=$!
+}
+
 waiting_stop() {
+  if [ -n "$BOUND_PID" ]; then
+    kill -TERM "$BOUND_PID" 2>/dev/null || true
+    wait "$BOUND_PID" 2>/dev/null || true
+    BOUND_PID=""
+  fi
   if [ -n "$WAIT_PID" ]; then
     kill -TERM "$WAIT_PID" 2>/dev/null || true
     wait "$WAIT_PID" 2>/dev/null || true
@@ -1197,13 +1318,18 @@ decide_new_directory() {
   nd_logged=0
   nd_confirmed=0
   while :; do
-    if [ -f "$CONFIRM_NEW_CLUSTER" ]; then
-      rm -f "$CONFIRM_NEW_CLUSTER"
-      nd_confirmed=1
+    # An empty regular file of this user, nothing else (`touch` in the container).
+    if [ -e "$CONFIRM_NEW_CLUSTER" ] || [ -L "$CONFIRM_NEW_CLUSTER" ]; then
+      if [ -f "$CONFIRM_NEW_CLUSTER" ] && [ ! -L "$CONFIRM_NEW_CLUSTER" ] &&
+        [ ! -s "$CONFIRM_NEW_CLUSTER" ] && [ -O "$CONFIRM_NEW_CLUSTER" ]; then
+        nd_confirmed=1
+      else
+        log "WARNING: ignoring ${CONFIRM_NEW_CLUSTER}: it must be an empty regular file owned by uid $(id -u) (run touch as that user)"
+      fi
+      rm -rf "$CONFIRM_NEW_CLUSTER"
     fi
     peer_round
     if [ -z "$pr_data" ] && { [ -z "$pr_unknown" ] || [ "$nd_confirmed" = 1 ]; }; then
-      waiting_stop
       peer_round
       if [ -z "$pr_data" ] && { [ -z "$pr_unknown" ] || [ "$nd_confirmed" = 1 ]; }; then
         LOAD_BASE_DIT=1
@@ -1227,15 +1353,15 @@ decide_new_directory() {
     kill -0 "$WAIT_PID" 2>/dev/null || die "the waiting slapd exited"
     nd_now=$(date +%s)
     if [ "$pr_unknown" != "$nd_seen" ] || [ $((nd_now - nd_logged)) -ge 60 ]; then
-      log "WAITING: not creating a new directory (issue #528). No peer is known to have data, and not every peer is proven empty: ${pr_unknown}. This node holds no data and rejects binds. Start those peers or fix the reason shown. ONLY if this is a brand-new cluster and no node anywhere holds data, confirm once with: touch ${CONFIRM_NEW_CLUSTER} (docker exec / kubectl exec, in this container)"
+      log "WAITING: not creating a new directory (issue #528). No peer is known to have data, and not every peer is proven empty: ${pr_unknown}. This volume holds no database; binds are rejected. Start those peers or fix the reason shown. ONLY if this is a brand-new cluster and no node anywhere holds data, confirm once with: touch ${CONFIRM_NEW_CLUSTER} (docker exec / kubectl exec, in this container)"
       nd_seen=$pr_unknown
       nd_logged=$nd_now
     fi
     sleep 2 &
     wait $!
   done
-  waiting_stop
   rm -f "$work/peer-admin-pw" "$work/peer-repl-pw"
+  [ -z "$WAIT_PID" ] || waiting_bound
 }
 
 # ---------------------------------------------------------------------------
@@ -1251,8 +1377,37 @@ decide_new_directory() {
 if [ ! -f "$MARKER" ]; then
   log "no bootstrap marker at ${MARKER} — bootstrapping a new directory"
 
+  # What a bootstrap creates carries its token: .bootstrapping in cn=config and in each
+  # database directory it made itself. Only those are ever removed, so a database that was
+  # on the volume before (or was put there since) is never deleted.
+  BOOTSTRAPPING="${CONFIG_DIR}/.bootstrapping"
+  discard_bootstrap() { # <token>
+    for db_dir in "$MDB_DIR" "$ACCESSLOG_DIR"; do
+      if [ -n "$1" ] && [ "$(cat "${db_dir}/.bootstrapping" 2>/dev/null)" = "$1" ]; then
+        rm -rf "$db_dir"
+      fi
+    done
+    find "$CONFIG_DIR" -mindepth 1 -maxdepth 1 ! -name .bootstrapping -exec rm -rf {} + 2>/dev/null || true
+    rm -f "$BOOTSTRAPPING"
+  }
+  # A killed process (SIGKILL: no rollback ran) leaves the token behind: clean up and retry.
+  if [ -f "$BOOTSTRAPPING" ]; then
+    log "an earlier bootstrap was interrupted — removing only what it created and starting again"
+    discard_bootstrap "$(cat "$BOOTSTRAPPING")"
+  fi
+
   if [ -n "$(ls -A "$CONFIG_DIR" 2>/dev/null)" ]; then
     die "${CONFIG_DIR} is non-empty but unmarked — refusing to bootstrap over unknown state"
+  fi
+
+  # A database without its configuration (the config volume was lost). A node that would
+  # create a directory must not guess: loading over it fails, and it may be the last copy.
+  # serverID 2 and up, and every dedicated node, never load entries and take it over.
+  if [ -e "${MDB_DIR}/data.mdb" ]; then
+    if ! flag_on "$LDAP_REPLICATION_ENABLED" ||
+      { [ "$LDAP_REPLICATION_IDENTITY" != "dedicated" ] && [ "$LDAP_SERVER_ID" -eq 1 ]; }; then
+      die "${MDB_DIR} already holds a database but ${CONFIG_DIR} is empty (configuration volume lost or replaced); refusing to start, nothing was changed. KEEP the data volume: it may be the only copy. Restore cn=config into the configuration volume, or, ONLY after confirming that another node holds the directory, delete both volumes of this node (docs/troubleshooting.md, \"A database without its configuration\")"
+    fi
   fi
 
   # A bootstrap that dies halfway leaves CONFIG_DIR non-empty and unmarked, so
@@ -1260,8 +1415,8 @@ if [ ! -f "$MARKER" ]; then
   # error that actually caused it scrolls out of the container log long before
   # anyone looks — all that is left is the refusal. Roll the partial state back
   # instead, so the next boot retries a real bootstrap and reports the real
-  # failure. This only ever runs on a path where this process found CONFIG_DIR
-  # empty, so it cannot delete a directory it did not create itself.
+  # failure. It removes only what this process created (see discard_bootstrap).
+  bootstrap_token=""
   rollback_bootstrap() {
     # Seeding (below) runs a temporary slapd against CONFIG_DIR/MDB_DIR
     # while this trap is armed, so it must be stopped before those files
@@ -1272,9 +1427,8 @@ if [ ! -f "$MARKER" ]; then
     if [ -f "$MARKER" ]; then
       return 0
     fi
-    log "bootstrap did not complete — discarding partial state so the next boot can retry"
-    find "$CONFIG_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
-    rm -rf "$MDB_DIR" "$ACCESSLOG_DIR"
+    log "bootstrap did not complete — discarding what this start created so the next boot can retry"
+    discard_bootstrap "$bootstrap_token"
   }
   # dash does not run an EXIT trap when the shell is killed by a signal, so the
   # password temp dirs below (work, seed_work) would survive a TERM/INT/HUP.
@@ -1745,14 +1899,17 @@ d}" "$base_structure"
   # Chmod-ing the mount point therefore either fails (EPERM, crash-loop) or
   # is not ours to fix. A subdirectory we create ourselves is owned by us,
   # so 700 always applies, on every provisioner, without root anywhere.
-  mkdir -p "$MDB_DIR"
-  chmod 700 "$MDB_DIR"
-
-  if flag_on "$LDAP_ACCESSLOG_ENABLED"; then
-    # Own subdirectory, same reasoning as MDB_DIR above.
-    mkdir -p "$ACCESSLOG_DIR"
-    chmod 700 "$ACCESSLOG_DIR"
-  fi
+  bootstrap_token="$$-$(date +%s)-$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  # new_db_dir <dir>: create it, and claim it only if it holds no database yet.
+  new_db_dir() {
+    mkdir -p "$1"
+    chmod 700 "$1"
+    [ -e "$1/data.mdb" ] || printf '%s' "$bootstrap_token" > "$1/.bootstrapping"
+  }
+  new_db_dir "$MDB_DIR"
+  # Accesslog: own subdirectory, same reasoning as MDB_DIR above.
+  if flag_on "$LDAP_ACCESSLOG_ENABLED"; then new_db_dir "$ACCESSLOG_DIR"; fi
+  printf '%s' "$bootstrap_token" > "$BOOTSTRAPPING"
 
   log "loading cn=config (slapadd -n 0)"
   slapadd -n 0 -F "$CONFIG_DIR" -l "$cn_config"
@@ -1810,6 +1967,7 @@ d}" "$base_structure"
   fi
 
   date -u +%FT%TZ > "$MARKER"
+  rm -f "$BOOTSTRAPPING" "${MDB_DIR}/.bootstrapping" "${ACCESSLOG_DIR}/.bootstrapping"
   trap - EXIT HUP INT TERM
   log "bootstrap complete"
 else
@@ -2135,60 +2293,9 @@ hd_dump=$(mktemp)
 hd_db=$(mktemp)
 slapcat -n 0 -F "$CONFIG_DIR" -l "$hd_dump"
 
-# hd_clear <entry dn> <attr> <value we write>: emit a delete for <attr> only
-# when it is present with exactly that single value.
-hd_clear() {
-  _hd_cur=$(sed -n "/^dn: $1\$/,/^\$/p" "$hd_dump" | grep "^$2: " || true)
-  if [ -z "$_hd_cur" ]; then
-    return 0
-  elif [ "$_hd_cur" = "$2: $3" ]; then
-    printf 'delete: %s\n-\n' "$2"
-  else
-    log "leaving operator-set $2 on $1 untouched (${_hd_cur})"
-  fi
-}
 {
   printf 'dn: cn=config\nchangetype: modify\n'
-  printf 'replace: olcIdleTimeout\nolcIdleTimeout: %s\n-\n' "$LDAP_IDLE_TIMEOUT"
-  printf 'replace: olcWriteTimeout\nolcWriteTimeout: %s\n-\n' "$LDAP_WRITE_TIMEOUT"
-  printf 'replace: olcConnMaxPending\nolcConnMaxPending: %s\n-\n' "$LDAP_CONN_MAX_PENDING"
-  printf 'replace: olcConnMaxPendingAuth\nolcConnMaxPendingAuth: %s\n-\n' "$LDAP_CONN_MAX_PENDING_AUTH"
-  printf 'replace: olcSockbufMaxIncoming\nolcSockbufMaxIncoming: %s\n-\n' "$LDAP_SOCKBUF_MAX_INCOMING"
-  printf 'replace: olcSockbufMaxIncomingAuth\nolcSockbufMaxIncomingAuth: %s\n-\n' "$LDAP_SOCKBUF_MAX_INCOMING_AUTH"
-  printf 'replace: olcMaxFilterDepth\nolcMaxFilterDepth: %s\n-\n' "$LDAP_MAX_FILTER_DEPTH"
-  if { [ "$LDAP_TLS_ENABLED" = "true" ] || [ "$LDAP_TLS_ENABLED" = "1" ]; } && [ -n "$LDAP_TLS_EC_NAME" ]; then
-    # ECDHE curve only: no DH parameter file, since the cipher suite baseline
-    # is ECDHE-only and a DH file would add nothing but a weak-param foot-gun.
-    printf 'replace: olcTLSECName\nolcTLSECName: %s\n-\n' "$LDAP_TLS_EC_NAME"
-  else
-    # env-owned like Group A: the curve is only ever written from
-    # LDAP_TLS_EC_NAME, and a stale one silently narrows key exchange.
-    printf 'replace: olcTLSECName\n-\n'
-  fi
-  if [ "$LDAP_REQUIRE_TLS" = "true" ] || [ "$LDAP_REQUIRE_TLS" = "1" ]; then
-    # ssf=128 alone, not "ssf=128 tls=128": `tls=` counts only the TLS layer,
-    # which a unix socket never has, so it refuses ldapi:// even with
-    # olcLocalSSF raised (verified live: err=13 on the HEALTHCHECK). ssf=
-    # still rejects plaintext TCP (ssf 0) and accepts TLS >=128 bits.
-    # ldapi:// is rated at olcLocalSSF (default 71), below ssf=128, so the
-    # HEALTHCHECK, this script's own ldapi calls and the backup scripts would
-    # be refused; raising it to 128 declares that local socket trusted.
-    printf 'replace: olcSecurity\nolcSecurity: ssf=128\n-\n'
-    printf 'replace: olcLocalSSF\nolcLocalSSF: 128\n-\n'
-  else
-    hd_clear cn=config olcSecurity 'ssf=128'
-    hd_clear cn=config olcLocalSSF 128
-  fi
-  if [ "$LDAP_DISALLOW_ANON_BIND" = "true" ] || [ "$LDAP_DISALLOW_ANON_BIND" = "1" ]; then
-    printf 'replace: olcDisallows\nolcDisallows: bind_anon\n-\n'
-  else
-    hd_clear cn=config olcDisallows bind_anon
-  fi
-  if [ "$LDAP_REQUIRE_AUTHC" = "true" ] || [ "$LDAP_REQUIRE_AUTHC" = "1" ]; then
-    printf 'replace: olcRequires\nolcRequires: authc\n-\n'
-  else
-    hd_clear cn=config olcRequires authc
-  fi
+  hardening_global
   # lastbind: pwdLastSuccess is written on the entry a bind succeeded on, and
   # under multi-provider replication that write replicates like any other
   # modify (see the Change Package for the entryCSN caveat). The precision
@@ -3029,11 +3136,13 @@ fi
 # 5. Hand off to slapd as PID 1. `-d` (any level) keeps slapd in the
 #    foreground instead of daemonizing, which is what makes this exec safe.
 # ---------------------------------------------------------------------------
+# A node that waited (#528) still answers on these ports with its temporary slapd.
+waiting_stop
 log "starting slapd (pid 1) on: ${LISTEN_URLS}"
 # #229: the container runtime exports these, so exec would hand them to slapd and
 # keep them readable in /proc/1/environ for the container's lifetime. Both are
 # last used above (temp seed bind, peer probe, olcSyncrepl credentials); every
 # probe/healthcheck uses ldapi EXTERNAL or its own env. The *_FILE variables
 # hold only a path and stay. Must run immediately before the exec.
-unset LDAP_ADMIN_PASSWORD LDAP_REPLICATION_PASSWORD
+unset LDAP_ADMIN_PASSWORD LDAP_REPLICATION_PASSWORD TMPDIR
 exec slapd -F "$CONFIG_DIR" -h "$LISTEN_URLS" -d "$LDAP_LOG_LEVEL"
