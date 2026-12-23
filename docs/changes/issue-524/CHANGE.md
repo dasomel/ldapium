@@ -65,6 +65,9 @@ The defect is upstream; no OpenLDAP source patch is part of this change.
   with `--uri` unless `--allow-cleartext` is given.
   - Cost: a cluster with a separate replication identity over `ldap://` must set the
     variable before a new, rebuilt or added node can start.
+  - Behavior change: a new or rebuilt replica (dedicated mode included) no longer sits
+    empty while its lower-numbered peers are down; it exits and is restarted. Test
+    fixtures that start a lone replica on purpose set `..._PEER_CHECK=false`.
 - **D524-4 - migration is an explicit operator tool**, `scripts/replication-sessionlog.sh`
   (`status`, `check`, `disable`). `disable` requires every member up and identical, removes
   the attribute online on all nodes lowest serverID first, makes one write to retire the
@@ -116,3 +119,15 @@ node, highest serverID first, with all nodes up and identical.
 - AC-3: `disable` succeeds from a healthy cluster; refuses when diverged or a node is
   down; completes when re-run after an interruption; a restart keeps the result.
 - AC-4: #206 wiped-node test still passes.
+
+## Evidence (2026-12-23, local Docker and kind; not a production cluster)
+
+- `test-replication-sessionlog-loss.sh`: fails on an image built before this change
+  (node 2 keeps the old value, 2 and 3 providers), passes with it.
+- `test-replication-sessionlog-migration.sh`: all cells pass; the legacy and migrate
+  groups also with a real pre-change image (`OLD_IMAGE`).
+- kind 1.37 with the chart: `status`/`check`/`disable` in `-n`/`-r` mode, rebuild of a
+  provider in a migrated and in a legacy cluster, scale 1 to 3.
+- Not verified: a real multi-node Kubernetes cluster, directories larger than the test
+  data, subentries in `check` (not requested), a `disable` killed by a node crash
+  mid-change (simulated by the halfway state).
