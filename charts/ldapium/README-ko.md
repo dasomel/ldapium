@@ -77,6 +77,14 @@ replication을 강제로 켜거나 끄려면 `replication.enabled`를 명시할 
 
 전체 값은 `values.yaml`에서 확인하십시오.
 
+### 복제 세션 로그 (#524)
+
+새 클러스터는 syncprov 세션 로그를 만들지 않습니다. 0.3.3까지의 릴리스로 만든 멀티 프로바이더 클러스터는
+반드시 `scripts/replication-sessionlog.sh`로 전환하십시오([안내](../../docs/upgrading.md#replication-session-log-524)).
+업그레이드만으로는 바뀌지 않습니다. `replication.sessionlog`(기본 미설정 = 0)와
+`replication.sessionlogPeerCheck`(기본 `true`)는 노드가 overlay를 **만들 때만** 적용됩니다. 복제가 별도
+bind DN/비밀번호를 `ldap://`로 쓰면 `replication.sessionlog: 0`을 명시해야 새 pod가 시작합니다.
+
 ## TLS
 
 `tls.enabled=true`이면 `tls.existingSecret`을 `/etc/openldap/tls`에 마운트하고 636 포트에 LDAPS 리스너를 추가하며, replication 설치에서는 모든 `olcSyncrepl` provider를 `ldaps://`로 전환합니다. 이미지는 `LDAPTLS_REQCERT=demand`를 설정하므로 설정된 CA로 검증되지 않는 인증서는 평문으로 되돌아가지 않고 연결이 실패합니다. TLS가 켜져 있으면 `olcTLSProtocolMin: 3.3`(TLS 1.2)이 항상 설정되며 값으로 바꿀 수 없습니다.

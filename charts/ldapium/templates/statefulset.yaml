@@ -211,6 +211,14 @@ spec:
               value: {{ .Values.replication.retry | quote }}
             - name: LDAP_REPLICATION_INTERVAL
               value: {{ .Values.replication.interval | quote }}
+            {{- if not (kindIs "invalid" .Values.replication.sessionlog) }}
+            - name: LDAP_REPLICATION_SESSIONLOG
+              value: {{ .Values.replication.sessionlog | int | quote }}
+            {{- end }}
+            {{- if not (kindIs "invalid" .Values.replication.sessionlogPeerCheck) }}
+            - name: LDAP_REPLICATION_SESSIONLOG_PEER_CHECK
+              value: {{ .Values.replication.sessionlogPeerCheck | quote }}
+            {{- end }}
             {{- else }}
             - name: LDAP_REPLICATION_ENABLED
               value: "false"
