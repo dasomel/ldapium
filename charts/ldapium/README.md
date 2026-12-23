@@ -291,7 +291,7 @@ served certificate, the `cn=config` TLS attributes, and the rotation samples:
 | `replication.retry` | `5 10 30 +` | → `LDAP_REPLICATION_RETRY`. |
 | `replication.interval` | `00:00:00:10` | → `LDAP_REPLICATION_INTERVAL`. |
 | `replication.sessionlog` | unset (image: `0`, none) | → `LDAP_REPLICATION_SESSIONLOG`, rendered only when set. A session log can lose changes (#524). Never changes an existing overlay: migrate existing clusters ([guide](../../docs/upgrading.md#replication-session-log-524)). Set `0` explicitly when replication uses its own bind DN/password over `ldap://`, or new, rebuilt and added pods refuse to start. |
-| `replication.sessionlogPeerCheck` | unset (image: `true`) | → `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK`. `false` skips the peer query; only after checking every node. |
+| `replication.sessionlogPeerCheck` | unset (image: `true`) | → `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK`. `false` skips the peer queries (which over `ldaps://` send the admin password to every peer, also with a `dedicated` identity); only after checking every node. |
 | `replication.bindDN` | `""` | → `LDAP_REPLICATION_BIND_DN` (defaults to the admin DN in the image — see design contract D3). |
 | `replication.existingSecret` / `existingSecretKey` | `""` / `replication-password` | Dedicated-only: the caller-owned Secret with the operator-created replication credential (required when `replication.identity=dedicated`, refused otherwise). |
 | `replication.check.enabled` | `false` | Periodic replication identity check CronJob (see "Scheduled replication identity check"). Needs `replication.identity=dedicated` and `replication.check.image.*`. |

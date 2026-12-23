@@ -169,7 +169,8 @@ log; an upgrade keeps the stored setting and logs a `WARNING` on each start.
 Do this **before** the upgrade (the tool only uses `cn=config`, so it works with the
 running release) and finish it before anything restarts:
 
-1. Stop restarts, upgrades, scaling and node maintenance. Take and verify a backup.
+1. Stop restarts, upgrades, scaling and node maintenance, and **pause writes** for `check`
+   and `disable`. Take and verify a backup.
 2. See the setting of each node and compare the data:
 
    ```bash
@@ -177,9 +178,16 @@ running release) and finish it before anything restarts:
    scripts/replication-sessionlog.sh check  -n <ns> -r <release>
    ```
 
-3. If `check` lists DNs, nothing is repaired for you. For each one, decide which node holds
-   the good copy and rewrite (or add, or delete) the entry **on that node**. A write to the
-   stale node copies the old value over the good one.
+3. If `check` lists DNs, nothing is repaired for you. `IN FLIGHT` entries changed while
+   being read: pause writes and run it again. For each `DIFFERS` line:
+   - **different attributes:** rewrite them on the node with the good copy. A write to the
+     stale node copies the old value over the good one.
+   - **entry missing on some nodes:** either those nodes missed an add (it should exist:
+     change one of its attributes on a node that has it) or the others missed a delete (it
+     should not exist: delete it **on a node that still has it**; deleting where it is
+     already gone returns 32, "no such object", and changes nothing). The tool cannot tell
+     which.
+   - referral entries need `ldapmodify -M` / `ldapdelete -M`.
 4. With every node up:
 
    ```bash
@@ -198,9 +206,17 @@ Afterwards:
 
 - Do not set `replication.sessionlog` above 0.
 - Do not rebuild a node with an image older than this one, and do not restore a `cn=config`
-  dump taken before the migration: both bring the log back on one node only.
+  dump taken before the migration on one node only: both make a mixed cluster.
+- After **any restore of an older `cn=config`**, including a full restore that brings the
+  log back on all nodes, run `disable` again.
+- **Never start serverID 1 on an empty volume unless a healthy peer is reachable.**
+  Otherwise it creates a new directory and good entries are deleted on every node
+  ([#528](https://github.com/dasomel/ldapium/issues/528); not fixed by this change).
 - If replication uses its own bind DN or password over `ldap://`, set
   `replication.sessionlog: 0` explicitly, or new, rebuilt and added pods refuse to start.
+- Over `ldaps://`, a `dedicated` or separate replication identity: the start-up peer query
+  sends the admin password to the peers, which syncrepl does not. Turn it off with
+  `replication.sessionlogPeerCheck: false` if that is not acceptable.
 - A returning provider now does a full refresh: about 0.2-0.4 s per 100,000 entries on
   loopback (#524).
 

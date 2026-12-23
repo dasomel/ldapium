@@ -253,7 +253,8 @@ on multi-provider deployments.
 
 **A pod crash-loops with an MDB error, or its data volume was lost.** Delete that ordinal's
 claims and let it refill from its peers by initial syncrepl refresh. If only the data volume
-was lost, delete both the data and the config claim (see the start-up table above).
+was lost, delete both the data and the config claim (see the start-up table above). For
+ordinal 0, **never start serverID 1 on an empty volume unless a healthy peer is reachable** ([#528](https://github.com/dasomel/ldapium/issues/528): it deletes entries on every node).
 
 ### Replication check CronJob and `LDAPiumReplicationCheckFailed`
 

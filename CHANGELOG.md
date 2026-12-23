@@ -22,6 +22,11 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   `replication.sessionlog`), `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK` and `_WAIT`. A new,
   rebuilt or added node follows its peers' setting and can refuse to start when it cannot
   ask them safely.
+- A new overlay is refused when peers disagree about the session log; each start warns
+  `MIXED` when a stored setting differs from a peer's. Both send the admin password to
+  peers (over `ldaps://` also with a `dedicated` identity).
+- Not fixed here: never start serverID 1 on an empty volume unless a healthy peer is
+  reachable (#528).
 
 ### Security
 

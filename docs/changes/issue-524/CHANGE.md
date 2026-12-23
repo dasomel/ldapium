@@ -28,8 +28,21 @@ The defect is upstream; no OpenLDAP source patch is part of this change.
   `olcSpSessionlog` from each peer's `cn=config` as `cn=admin,cn=config` with the admin
   password (the identity the replication check uses; same in admin, prepare and dedicated
   modes), with `LDAP_TLS_CA_FILE` for `ldaps://`.
-  - A peer with a log: follow it, with a WARNING - unless a higher-numbered peer has none
-    (then a lower one with a log means the unsafe mix already exists: refuse).
+  - A peer with a log: follow it, with a WARNING.
+  - Peers with **and** without a log seen: refuse, in every combination. Some combinations
+    are safe to join, but telling them apart depends on peers that may not have answered,
+    and the mix itself needs the operator. The message gives the way back in: with
+    `PEER_CHECK=false`, a size if any lower-numbered node keeps a log, else 0, then
+    `disable` at once.
+  - A value that is not 1-7 digits, a missing or broken CA file, or a failed TLS
+    verification count as **refused** (never as a number or as an absent peer); a refusing
+    peer stops the node whatever its number, unless another peer keeps a log (followed).
+  - The image's `ENV LDAPTLS_CACERT` names a file that exists only with TLS material
+    mounted. When nobody set `LDAP_TLS_CA_FILE` and that file is absent, the query uses the
+    system trust store instead of treating the CA as broken.
+  - Every query is bounded by `timeout` (8 s), so a frozen peer cannot hang start-up.
+  - An existing overlay is never changed, but each start asks the peers once, in parallel
+    (5 s bound, never fatal), and logs a `MIXED` WARNING naming peers that differ.
   - "No log" on serverID >= 2: only after every lower-numbered peer answered. It waits up
     to `LDAP_REPLICATION_SESSIONLOG_WAIT` (60 s) and then **exits** (the orchestrator
     restarts it). Refused credentials count as not answered.
@@ -39,16 +52,19 @@ The defect is upstream; no OpenLDAP source patch is part of this change.
   - A peer without any syncprov overlay (standalone node before scale-up) is neutral.
   - Escape hatch: `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false` (chart
     `replication.sessionlogPeerCheck`) uses the configured value without asking.
-  - Remaining risk: (a) a serverID-1 volume rebuilt while no peer is reachable gets the
-    configured value, so it can differ from peers that keep a log (a WARNING names them).
-    With three providers that mix still loses changes through a logging peer (measured
-    below); it also already mints a second base DIT, D5b; (b) a node rebuilt during
-    a half-finished migration while the one peer that is already off is unreachable may
-    follow a higher peer that still keeps the log; (c) restoring a pre-migration
-    `cn=config` backup, or running an image older than this change on an empty volume,
-    brings the log back; (d) if the admin password was rotated but the peers'
-    `cn=admin,cn=config` password was not, a rebuilt node refuses.
-- **D524-5 - the peer query never widens the exposure of the admin password.** It goes
+  - Remaining risk: (a) **a serverID-1 volume rebuilt while no peer is reachable deletes
+    entries on every node**: it creates a new base DIT with new CSNs, and when the peers
+    come back good entries are removed everywhere. The previous image does the same; it is
+    not fixed here and is tracked in
+    [#528](https://github.com/dasomel/ldapium/issues/528). Rule until then: **never start
+    serverID 1 on an empty volume unless a healthy peer is reachable**; (b) a node rebuilt
+    during a half-finished migration may follow a peer that keeps the log when the peers
+    already off do not answer; (c) restoring a pre-migration `cn=config` backup on one
+    node, or running an image older than this change on an empty volume, brings the log
+    back there; a full restore brings it back everywhere; (d) if the admin password was
+    rotated but the peers' `cn=admin,cn=config` password was not, a rebuilt node refuses;
+    (e) the start-time `MIXED` look is a warning only and sees only reachable peers.
+- **D524-5 - the peer query never widens cleartext exposure of the admin password.** It goes
   over `ldap://` only when syncrepl already sends that very secret to the same peers:
   replication identity not `dedicated`, replication bind DN = `LDAP_ADMIN_DN` and
   replication password = `LDAP_ADMIN_PASSWORD`. `cn=admin,cn=config` and the data rootDN
@@ -63,11 +79,24 @@ The defect is upstream; no OpenLDAP source patch is part of this change.
   as a refusal. The password reaches `ldapsearch` through a 0600 file in the private
   reconcile directory, removed on every exit path. The operator tool refuses `ldap://`
   with `--uri` unless `--allow-cleartext` is given.
+  - **Over `ldaps://` it does widen exposure.** With the `dedicated` identity or a separate
+    replication bind DN/password, syncrepl never sends the admin password to peers, but this
+    query sends the `cn=config` admin password (the admin password) to every
+    `ldaps://` peer: when a node creates its overlay, and once at **every start** for the
+    `MIXED` warning. Whoever controls a listed peer name, or holds a certificate for it that
+    the configured CA accepts, or operates a peer, can obtain it, and with it full control
+    of the other providers. To avoid it set `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false`
+    (chart `replication.sessionlogPeerCheck: false`) and keep every node's setting equal
+    by hand (`scripts/replication-sessionlog.sh status`).
   - Cost: a cluster with a separate replication identity over `ldap://` must set the
     variable before a new, rebuilt or added node can start.
   - Behavior change: a new or rebuilt replica (dedicated mode included) no longer sits
     empty while its lower-numbered peers are down; it exits and is restarted. Test
     fixtures that start a lone replica on purpose set `..._PEER_CHECK=false`.
+- **D524-6 - what "identical" means.** `check` reads with ManageDsaIT (referral entries) and
+  a second search for subentries, marks entries still changing between reads `IN FLIGHT`,
+  and cannot tell a missed add from a missed delete. `disable` first deletes its own
+  leftover test entries.
 - **D524-4 - migration is an explicit operator tool**, `scripts/replication-sessionlog.sh`
   (`status`, `check`, `disable`). `disable` requires every member up and identical, removes
   the attribute online on all nodes lowest serverID first, makes one write to retire the
@@ -129,5 +158,5 @@ node, highest serverID first, with all nodes up and identical.
 - kind 1.37 with the chart: `status`/`check`/`disable` in `-n`/`-r` mode, rebuild of a
   provider in a migrated and in a legacy cluster, scale 1 to 3.
 - Not verified: a real multi-node Kubernetes cluster, directories larger than the test
-  data, subentries in `check` (not requested), a `disable` killed by a node crash
+  data, a `disable` killed by a signal or node crash
   mid-change (simulated by the halfway state).
