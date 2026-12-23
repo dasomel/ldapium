@@ -216,7 +216,7 @@ warn_case() {
     -v "${name}-cfg:/etc/openldap/slapd.d" -v "${name}-data:/var/lib/openldap/data" \
     -e LDAP_ROOT_DN="$base" -e LDAP_ADMIN_PASSWORD="$pw" \
     -e LDAP_REPLICATION_ENABLED=true -e LDAP_REPLICATION_PEERS="$peers" -e LDAP_SERVER_ID=1 \
-    "$@" "$image" >/dev/null
+    -e LDAP_REPLICATION_SESSIONLOG=0 "$@" "$image" >/dev/null
   # The warning (or its absence) is decided before slapd starts; wait until slapd is up.
   while [ "$w" -lt "$refuse_deadline" ]; do
     docker exec "$name" ldapwhoami -x -H ldap://localhost >/dev/null 2>&1 && break
@@ -262,6 +262,8 @@ dump() { # container outfile-prefix
   grep '^olcSyncrepl' "$2.cfg" >"$2.syncrepl" || true
 }
 
+# The replicated pairs pin LDAP_REPLICATION_SESSIONLOG=100: a base image from before #524
+# always wrote that, and this comparison is about the identity mode, not the new default.
 run_variant() { # label image [extra -e args...]
   local label="$1" img="$2" x
   shift 2
@@ -277,7 +279,7 @@ run_variant() { # label image [extra -e args...]
       -v "${n}-cfg:/etc/openldap/slapd.d" -v "${n}-data:/var/lib/openldap/data" \
       -e LDAP_ROOT_DN="$base" -e LDAP_ADMIN_PASSWORD="$pw" \
       -e LDAP_REPLICATION_ENABLED=true -e LDAP_SERVER_ID="$([ "$n" = "$n1" ] && echo 1 || echo 2)" \
-      -e LDAP_REPLICATION_PEERS="$peers" "$@" "$img" >/dev/null
+      -e LDAP_REPLICATION_PEERS="$peers" -e LDAP_REPLICATION_SESSIONLOG=100 "$@" "$img" >/dev/null
     wait_ready "$n" || { bad "${label}: ${n} never ready"; return 1; }
   done
   dump "$n1" "${work}/${label}.n1"
