@@ -47,6 +47,10 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   see that case, because the exporter has no series for such a peer (#520).
 - Monitoring: the metrics sidecar now verifies `ldaps://` peers against `tls.caFile`. With a
   private CA it could not connect to them, so replication metrics and alerts had no data (#521).
+- Monitoring: new alert `LDAPiumReplicationPeerUnreachable` fires when a provider's exporter keeps
+  failing to connect or bind for `replicationPeerUnreachableFor` (default 10m). In a network
+  partition the exporter keeps the last replication delta, so the lag and divergence alerts stayed
+  quiet (#523).
 
 ## [0.3.3] — 2026-12-15
 

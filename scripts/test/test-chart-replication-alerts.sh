@@ -32,6 +32,27 @@ check "two providers" 2 --set replicaCount=2
 check "three providers" 6 --set replicaCount=3
 check "serverID 10 and up are not subjects" 90 --set replicaCount=11
 
+# #523: one rule per install, whatever the replica count, and only with replication.
+unreachable() {
+  local name="$1" want="$2" out got
+  shift 2
+  out=$(render "$@")
+  got=$(grep -c 'alert: LDAPiumReplicationPeerUnreachable' <<<"$out" || true)
+  [[ "$got" == "$want" ]] || { echo "FAIL: unreachable, $name: want $want rules, got $got" >&2; exit 1; }
+  echo "PASS: unreachable, $name ($got)"
+}
+
+unreachable "single replica" 0 --set replicaCount=1
+unreachable "replication disabled" 0 --set replicaCount=3 --set replication.enabled=false
+unreachable "three providers" 1 --set replicaCount=3
+unreachable "TLS replication" 1 --set replicaCount=3 --set tls.enabled=true --set tls.existingSecret=t
+unreachable "11 providers" 1 --set replicaCount=11
+out=$(render --set replicaCount=3 --namespace other-directory --set metrics.prometheusRule.replicationPeerUnreachableFor=20m |
+  grep -A8 'alert: LDAPiumReplicationPeerUnreachable')
+[[ "$out" == *'namespace="other-directory"'* && "$out" != *'namespace="directory"'* && "$out" == *'for: 20m'* ]] ||
+  { echo "FAIL: unreachable, namespace and hold time: $out" >&2; exit 1; }
+echo "PASS: unreachable, namespace and hold time follow the release"
+
 # The metrics container and the pod volumes of the StatefulSet, as JSON.
 sidecar() {
   helm template alerts "${repo_root}/charts/ldapium" --namespace directory \

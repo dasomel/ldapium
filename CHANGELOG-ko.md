@@ -44,6 +44,9 @@ English | **한국어**
   없던 경우입니다(#520).
 - 모니터링: 메트릭 sidecar가 `ldaps://` peer를 `tls.caFile`로 검증합니다. 이전에는 사설 CA를 쓰면 peer에
   접속하지 못해 복제 메트릭과 경보에 데이터가 없었습니다(#521).
+- 모니터링: 새 경보 `LDAPiumReplicationPeerUnreachable`은 provider의 exporter가 접속이나 bind에
+  `replicationPeerUnreachableFor`(기본 10m) 동안 계속 실패하면 울립니다. 네트워크 분할 중에는 exporter가
+  마지막 복제 delta를 그대로 유지해 지연·불일치 경보가 울리지 않았습니다(#523).
 
 ## [0.3.3] — 2026-12-15
 

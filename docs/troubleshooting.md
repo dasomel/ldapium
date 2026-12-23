@@ -195,6 +195,22 @@ Image behaviour: [image/README.md#replication](../image/README.md#replication).
 - Fix: correct the peer's replication or certificate. A new or wiped node clears it once its
   first sync completes.
 
+**`LDAPiumReplicationPeerUnreachable` fires.**
+
+- Cause: this pod's exporter keeps failing to connect or bind: a network partition, a peer that
+  is down, a TLS certificate it does not trust (one without a SAN is rejected by the exporter but
+  may still work for syncrepl), or a rejected password. Failures against the local server count
+  too, so a slow first start can also cause it. `openldap_replication_delta` keeps the
+  last value read, so a delta near 0 says nothing while this fires.
+- Check: the `metrics` container's log shows `dial failed` or `bind failed` but not which server.
+  From the alerting pod, try each peer:
+  `kubectl exec -it <pod> -c openldap -- ldapsearch -x -H ldap://<peer>:389 -D <admin DN> -W -b "" -s base`
+  (with TLS, `ldaps://<peer>:636` and `LDAPTLS_CACERT=<tls.caFile>`). A hang points to dropped
+  packets, an immediate error to a stopped peer, DNS or a refused connection.
+- Fix: restore the network, peer, certificate or password. Both sides of a partition accept
+  writes, so afterwards compare `contextCSN` on every provider until they match; if one stays
+  behind, check its syncrepl errors and restart that pod.
+
 **Two providers hold different versions of one entry and no alert fires.**
 
 - Cause: the same entry was written on two providers within milliseconds. Stock OpenLDAP

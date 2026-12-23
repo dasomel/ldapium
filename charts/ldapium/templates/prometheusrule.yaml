@@ -82,6 +82,29 @@ spec:
         {{- end }}
         {{- end }}
         {{- end }}
+
+        {{- /* #523: the exporter keeps the last delta of a peer it can no longer reach, so the delta
+        rules stay quiet in a partition; only its dial/bind failure counters move. Measured: one
+        failure per 30s scrape for a refused peer, one per 60s (go-ldap dial timeout) when packets
+        are dropped, so the 3m window always holds two
+        (with a scrape interval of 60s or less). The counters are absent until the first
+        failure, which therefore is not counted. A rolling restart stays quiet as long as its
+        consecutive failures are shorter than the hold time minus the window. Not suppressed by
+        up == 0: a partition can also cut Prometheus off from one side. */}}
+        {{- $unreachableFor := .Values.metrics.prometheusRule.replicationPeerUnreachableFor | default "10m" }}
+        {{- $selector := printf "namespace=%q,service=\"%s-metrics\",result=\"fail\"" .Release.Namespace (include "ldapium.fullname" .) }}
+        - alert: LDAPiumReplicationPeerUnreachable
+          expr: |
+            sum by (namespace, service, pod) (increase(openldap_dial{ {{- $selector }}}[3m])) > 0
+            or
+            sum by (namespace, service, pod) (increase(openldap_bind{ {{- $selector }}}[3m])) > 0
+          for: {{ $unreachableFor }}
+          labels:
+            severity: critical
+            release: {{ .Release.Name }}
+          annotations:
+            summary: "LDAPium replication peer is unreachable"
+            description: "{{ "{{ $labels.pod }}" }}: the exporter has kept failing to connect or bind to an LDAP server for {{ $unreachableFor }}, so its replication deltas may be stale. Neither the counters nor the exporter log name the server: test each peer from this pod."
         {{- end }}
 
         - alert: LDAPiumConnectionSaturation
