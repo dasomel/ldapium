@@ -1129,6 +1129,14 @@ peer_classify() {
   printf '%s %s %s\n' "$pc_state" "$1" "$pc_why" > "$work/peer-class.$2"
 }
 
+# A decision to create rests on live answers only: peer_round_live drops the back-off first,
+# so every peer is asked with every identity that applies. The back-off only slows the idle
+# waiting loop.
+peer_round_live() {
+  rm -f "$work"/repl49.*
+  peer_round
+}
+
 # peer_round: ask every peer at once. Sets pr_data (a peer that has the suffix, or empty)
 # and pr_unknown (the other peers not proven empty, with the reason). The own position is
 # asked too, because this node has no data: an answer with data there means the position
@@ -1164,7 +1172,8 @@ peer_round() {
     pr_state=unknown
     pr_url=$peer
     pr_why="the query did not finish"
-    [ ! -f "$work/peer-class.$pr_pos" ] || read -r pr_state pr_url pr_why < "$work/peer-class.$pr_pos"
+    # no file, or an incomplete one, stays "unknown", never "empty"
+    [ ! -f "$work/peer-class.$pr_pos" ] || read -r pr_state pr_url pr_why < "$work/peer-class.$pr_pos" || pr_state=unknown
     if [ "$pr_pos" -eq "$LDAP_SERVER_ID" ]; then
       if [ "$pr_state" = data ]; then
         log "WARNING: ${pr_url} is this node's own position in LDAP_REPLICATION_PEERS but holds data, and this node has none: check the peer list and LDAP_SERVER_ID"
@@ -1328,9 +1337,9 @@ decide_new_directory() {
       fi
       rm -rf "$CONFIRM_NEW_CLUSTER"
     fi
-    peer_round
+    if [ "$nd_confirmed" = 1 ]; then peer_round_live; else peer_round; fi
     if [ -z "$pr_data" ] && { [ -z "$pr_unknown" ] || [ "$nd_confirmed" = 1 ]; }; then
-      peer_round
+      peer_round_live
       if [ -z "$pr_data" ] && { [ -z "$pr_unknown" ] || [ "$nd_confirmed" = 1 ]; }; then
         LOAD_BASE_DIT=1
         if [ -n "$pr_unknown" ]; then

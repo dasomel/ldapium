@@ -30,7 +30,7 @@ seed="${prefix}-seed-$$"
 ldapi="ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi"
 override=/var/lib/openldap/run/confirm-new-cluster
 tmp="$(mktemp -d)"
-all_cells="outage late6 late60 latelong wrongpw partial wronghost sepid kill9 new ordered override tls writes existing interrupted liveness unicode ownpos hardening tmpfiles backoff"
+all_cells="outage late6 late60 latelong wrongpw partial wronghost sepid kill9 new ordered override tls writes existing interrupted liveness unicode ownpos hardening tmpfiles backoff confirmbackoff"
 fail=0
 scheme=ldap
 port=389
@@ -725,6 +725,31 @@ cell_backoff() {
   sleep 40
   binds="$(logs 2 | grep -c "BIND dn=\"uid=repl,$base\" method" || true)"
   check "rejected replication password: ${binds} bind(s) in 40s" test "$binds" -ge 1 -a "$binds" -le 2
+}
+
+# A back-off is only for the idle wait: a decision to create asks every peer again. The
+# replication password is wrong on the peer, then corrected, then the operator confirms.
+cell_confirmbackoff() {
+  local list l
+  solo 2
+  has_dir 2 90 || { bad "confirm in back-off: no directory"; return; }
+  printf 'dn: uid=repl,%s\nchangetype: add\nobjectClass: inetOrgPerson\nuid: repl\ncn: repl\nsn: repl\nuserPassword: notYetThePassword1\n' "$base" | modify 2
+  list="ldap://$(node 1):389,ldap://$(node 2):389"
+  start 1 -e LDAP_REPLICATION_PEERS="$list" -e LDAP_ADMIN_PASSWORD=otherAdminPw1 -e LDAP_REPLICATION_BIND_DN="uid=repl,$base" \
+    -e LDAP_REPLICATION_PASSWORD=replicaPeersPw1 -e LDAP_REPLICATION_SESSIONLOG=0
+  ready 1
+  sleep 8
+  check "confirm in back-off: node 1 waits" has "$(logs 1)" "WAITING:"
+  printf 'dn: uid=repl,%s\nchangetype: modify\nreplace: userPassword\nuserPassword: replicaPeersPw1\n' "$base" | modify 2
+  docker exec "$(node 1)" touch "$override"
+  sleep 10
+  l="$(logs 1)"
+  if has "$l" "peer already has the base DIT" && ! has "$l" "loading base DN"; then
+    ok "confirm in back-off: the peer is asked again, node 1 joins"
+  else
+    bad "confirm in back-off: node 1 did not join"
+    printf '%s\n' "$l" | grep -a entrypoint | tail -5 >&2
+  fi
 }
 
 docker network create "$net" >/dev/null
