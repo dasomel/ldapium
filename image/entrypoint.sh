@@ -920,6 +920,19 @@ if [ "$LDAP_REPLICATION_ENABLED" = "true" ] || [ "$LDAP_REPLICATION_ENABLED" = "
   # reachable within seconds of each other, so retry fast first, then back off.
   LDAP_REPLICATION_RETRY="${LDAP_REPLICATION_RETRY:-5 10 30 +}"
   LDAP_REPLICATION_INTERVAL="${LDAP_REPLICATION_INTERVAL:-00:00:00:10}"
+
+  # Issue #524 (docs/changes/issue-524): a syncprov session log makes a provider that
+  # was down lose changes, so new clusters get none (0). Only used when this node
+  # CREATES its syncprov overlay; an existing overlay is never changed here.
+  LDAP_REPLICATION_SESSIONLOG="${LDAP_REPLICATION_SESSIONLOG:-0}"
+  require_number LDAP_REPLICATION_SESSIONLOG
+  case "$LDAP_REPLICATION_SESSIONLOG" in
+    0?*|????????*) die "LDAP_REPLICATION_SESSIONLOG must be 0 (off) or 1..9999999 without leading zeros (got: ${LDAP_REPLICATION_SESSIONLOG})" ;;
+  esac
+  LDAP_REPLICATION_SESSIONLOG_PEER_CHECK="${LDAP_REPLICATION_SESSIONLOG_PEER_CHECK:-true}"
+  require_bool LDAP_REPLICATION_SESSIONLOG_PEER_CHECK
+  LDAP_REPLICATION_SESSIONLOG_WAIT="${LDAP_REPLICATION_SESSIONLOG_WAIT:-60}"
+  require_number LDAP_REPLICATION_SESSIONLOG_WAIT
 fi
 
 mkdir -p "$RUN_DIR"
@@ -2405,6 +2418,104 @@ if flag_on "$LDAP_PASSWORD_POLICY_ENABLED"; then
   rm -f "$policy_dump"
 fi
 
+# sessionlog_probe <peer-url> <password-file>: sets sl_state to on (sl_size set),
+# off (syncprov overlay without a session log), none (no syncprov overlay yet),
+# refused (the peer rejects cn=admin,cn=config) or down.
+sessionlog_probe() {
+  sl_size=""
+  sl_rc=0
+  sl_out=$(LDAPTLS_CACERT="${LDAP_TLS_CA_FILE:-${LDAPTLS_CACERT:-}}" ldapsearch -x -LLL -o ldif-wrap=no -o nettimeout=3 -l 5 \
+    -H "$1" -D 'cn=admin,cn=config' -y "$2" -b 'olcDatabase={1}mdb,cn=config' \
+    '(objectClass=olcSyncProvConfig)' olcSpSessionlog 2>/dev/null) || sl_rc=$?
+  case "$sl_rc" in
+    0) ;;
+    49|50) sl_state=refused; return 0 ;;
+    *) sl_state=down; return 0 ;;
+  esac
+  sl_size=$(printf '%s\n' "$sl_out" | sed -n 's/^olcSpSessionlog: //p' | head -n 1)
+  if ! printf '%s\n' "$sl_out" | grep -q '^dn:'; then
+    sl_state=none
+  elif [ -n "$sl_size" ] && [ "$sl_size" != "0" ]; then
+    sl_state=on
+  else
+    sl_state=off
+  fi
+}
+
+# sessionlog_decide <work-dir>: D524-3. Sets sessionlog_new to the session log size for
+# an overlay this node is about to create (0 = none). The dangerous cluster state is a
+# lower serverID keeping a log while a higher one has none, so "no log" is concluded on
+# serverID >= 2 only after every lower-numbered peer has answered; serverID 1 has no
+# lower peer and never waits (a brand-new cluster has nobody to answer).
+sessionlog_decide() {
+  sessionlog_new="$LDAP_REPLICATION_SESSIONLOG"
+  if ! flag_on "$LDAP_REPLICATION_SESSIONLOG_PEER_CHECK"; then
+    log "WARNING: LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false — creating the syncprov overlay with LDAP_REPLICATION_SESSIONLOG=${LDAP_REPLICATION_SESSIONLOG} without asking any peer; a cluster where only some nodes keep a session log can delete good data (docs/upgrading.md)"
+    return 0
+  fi
+  sl_pw_file="$1/config-pw"
+  (umask 077; printf '%s' "$LDAP_ADMIN_PASSWORD" > "$sl_pw_file")
+  sl_deadline=$(($(date +%s) + LDAP_REPLICATION_SESSIONLOG_WAIT))
+  while :; do
+    sl_pos=0
+    sl_answered=0
+    sl_lower_unknown=""
+    sl_lower_on=""
+    sl_higher_off=""
+    sl_on_size=0
+    sl_off=""
+    OLDIFS=$IFS
+    IFS=','
+    for peer in $LDAP_REPLICATION_PEERS; do
+      IFS=$OLDIFS
+      peer=$(printf '%s' "$peer" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+      [ -n "$peer" ] || continue
+      sl_pos=$((sl_pos + 1))
+      [ "$sl_pos" -ne "$LDAP_SERVER_ID" ] || continue
+      sessionlog_probe "$peer" "$sl_pw_file"
+      case "$sl_state" in
+        on)
+          sl_answered=$((sl_answered + 1))
+          [ "$sl_size" -le "$sl_on_size" ] || sl_on_size="$sl_size"
+          [ "$sl_pos" -gt "$LDAP_SERVER_ID" ] || sl_lower_on="$peer" ;;
+        off)
+          sl_answered=$((sl_answered + 1))
+          sl_off="$peer"
+          [ "$sl_pos" -lt "$LDAP_SERVER_ID" ] || sl_higher_off="$peer" ;;
+        none) sl_answered=$((sl_answered + 1)) ;;
+        *)
+          [ "$sl_pos" -gt "$LDAP_SERVER_ID" ] || sl_lower_unknown="${sl_lower_unknown} ${peer} (${sl_state})" ;;
+      esac
+    done
+    IFS=$OLDIFS
+    if [ -n "$sl_lower_on" ] && [ -n "$sl_higher_off" ]; then
+      rm -f "$sl_pw_file"
+      die "session log: ${sl_lower_on} keeps one but the higher-numbered ${sl_higher_off} does not. This mix can delete good data (issue #524); not joining. Finish the migration (docs/upgrading.md) first."
+    fi
+    # A peer with a log is safe to follow at once unless another higher one has none.
+    if [ "$sl_on_size" -ne 0 ] && [ -z "$sl_higher_off" ]; then
+      sessionlog_new="$sl_on_size"
+      log "WARNING: a peer still keeps a syncprov session log; following it (olcSpSessionlog: ${sl_on_size}) instead of LDAP_REPLICATION_SESSIONLOG=${LDAP_REPLICATION_SESSIONLOG}. The cluster can lose changes (issue #524): migrate it, see docs/upgrading.md"
+      break
+    fi
+    if [ -z "$sl_lower_unknown" ]; then
+      if [ -n "$sl_off" ]; then
+        sessionlog_new=0
+        log "session log: matching the peers (none)"
+      else
+        log "session log: no peer has a syncprov overlay to match (${sl_answered} answered); using LDAP_REPLICATION_SESSIONLOG=${LDAP_REPLICATION_SESSIONLOG}"
+      fi
+      break
+    fi
+    if [ "$(date +%s)" -ge "$sl_deadline" ]; then
+      rm -f "$sl_pw_file"
+      die "session log: cannot tell what the lower-numbered peers use after ${LDAP_REPLICATION_SESSIONLOG_WAIT}s:${sl_lower_unknown}. Creating a different setting can delete good data (issue #524), so this node does not start. Bring those peers up (refused = the admin password does not open cn=admin,cn=config there), or, after checking every node's olcSpSessionlog yourself, set LDAP_REPLICATION_SESSIONLOG to the same value with LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false."
+    fi
+    sleep 2
+  done
+  rm -f "$sl_pw_file"
+}
+
 # ---------------------------------------------------------------------------
 # 4. Replication reconciliation. Runs on every boot, bootstrap or not, so a
 #    peer list change (e.g. scaling replicas) converges on next restart —
@@ -2461,7 +2572,15 @@ if [ "$LDAP_REPLICATION_ENABLED" = "true" ] || [ "$LDAP_REPLICATION_ENABLED" = "
     | grep -c '^dn:' || true)
   if [ "${syncprov_found:-0}" -gt 0 ]; then
     log "syncprov overlay already present — leaving as-is"
+    # #524: never change a stored session log at start-up (changing one node only is
+    # the dangerous state); say so when it differs from what is configured.
+    sessionlog_stored=$(slapcat -n 0 -F "$CONFIG_DIR" -a '(objectClass=olcSyncProvConfig)' 2>/dev/null \
+      | sed -n 's/^olcSpSessionlog: //p' | head -n 1)
+    if [ "${sessionlog_stored:-0}" != "$LDAP_REPLICATION_SESSIONLOG" ]; then
+      log "WARNING: this node's stored syncprov session log (olcSpSessionlog: ${sessionlog_stored:-off}) differs from LDAP_REPLICATION_SESSIONLOG=${LDAP_REPLICATION_SESSIONLOG}; it is left unchanged. With a session log a provider that was down can lose changes (issue #524). Do not edit one node alone: use scripts/replication-sessionlog.sh, see docs/upgrading.md"
+    fi
   else
+    sessionlog_decide "$rc_work"
     syncprov_ldif="${rc_work}/syncprov.ldif"
     {
       printf 'dn: %s\n' "$syncprov_dn"
@@ -2476,7 +2595,7 @@ if [ "$LDAP_REPLICATION_ENABLED" = "true" ] || [ "$LDAP_REPLICATION_ENABLED" = "
       printf 'objectClass: olcSyncProvConfig\n'
       printf 'olcOverlay: syncprov\n'
       printf 'olcSpCheckpoint: 100 10\n'
-      printf 'olcSpSessionlog: 100\n'
+      [ "$sessionlog_new" -eq 0 ] || printf 'olcSpSessionlog: %s\n' "$sessionlog_new"
     } > "$syncprov_ldif"
     log "adding syncprov overlay"
     slapadd -n 0 -F "$CONFIG_DIR" -l "$syncprov_ldif"
