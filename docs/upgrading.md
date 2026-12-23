@@ -156,6 +156,54 @@ Each section lists only the changes that need an action or break something that 
 before. "No action required" means the CHANGELOG states that the upgrade is an
 image/chart version bump.
 
+### Unreleased
+
+#### Replication session log (#524)
+
+**Every existing multi-provider cluster must migrate. Nothing is changed automatically.**
+Releases 0.1.0 to 0.3.3 created `olcSpSessionlog: 100`: a provider that was down, including
+during a rolling restart, can then permanently miss changes, with equal `contextCSN` on all
+nodes and no alert. Single-replica installs are not affected. New clusters get no session
+log; an upgrade keeps the stored setting and logs a `WARNING` on each start.
+
+Do this **before** the upgrade (the tool only uses `cn=config`, so it works with the
+running release) and finish it before anything restarts:
+
+1. Stop restarts, upgrades, scaling and node maintenance. Take and verify a backup.
+2. See the setting of each node and compare the data:
+
+   ```bash
+   scripts/replication-sessionlog.sh status -n <ns> -r <release>
+   scripts/replication-sessionlog.sh check  -n <ns> -r <release>
+   ```
+
+3. If `check` lists DNs, nothing is repaired for you. For each one, decide which node holds
+   the good copy and rewrite (or add, or delete) the entry **on that node**. A write to the
+   stale node copies the old value over the good one.
+4. With every node up:
+
+   ```bash
+   scripts/replication-sessionlog.sh disable -n <ns> -r <release>
+   ```
+
+   It refuses unless all members are up and identical, removes the attribute on all nodes
+   starting at serverID 1, makes and removes one test entry, and compares again.
+5. If it stops halfway, restart nothing, bring every node up, run `check`, repair, and run
+   `disable` again. A mixed cluster can delete good data on every node.
+
+Without Kubernetes use `--container <name>` once per node (Docker), or `--uri ldaps://...`
+once per node with `--admin-password-file`.
+
+Afterwards:
+
+- Do not set `replication.sessionlog` above 0.
+- Do not rebuild a node with an image older than this one, and do not restore a `cn=config`
+  dump taken before the migration: both bring the log back on one node only.
+- If replication uses its own bind DN or password over `ldap://`, set
+  `replication.sessionlog: 0` explicitly, or new, rebuilt and added pods refuse to start.
+- A returning provider now does a full refresh: about 0.2-0.4 s per 100,000 entries on
+  loopback (#524).
+
 ### 0.1.0 → 0.1.1
 
 No action required. The CHANGELOG states no behaviour or configuration changes.

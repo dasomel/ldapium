@@ -10,6 +10,19 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ## [Unreleased]
 
+### Upgrade action required
+
+- **Data loss in multi-provider replication (#524): migrate every existing cluster.** With the
+  syncprov session log that releases up to 0.3.3 created, a provider that was down could miss
+  changes permanently, with equal `contextCSN` and no alert. Upgrading does not change stored
+  settings: run `scripts/replication-sessionlog.sh`
+  ([guide](docs/upgrading.md#replication-session-log-524)). Single-replica installs are not
+  affected.
+- New clusters get no session log. New `LDAP_REPLICATION_SESSIONLOG` (chart
+  `replication.sessionlog`), `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK` and `_WAIT`. A new,
+  rebuilt or added node follows its peers' setting and can refuse to start when it cannot
+  ask them safely.
+
 ### Security
 
 - `openldap_exporter` v2.9.32 (was v2.9.18), so the binary in the server image carries
