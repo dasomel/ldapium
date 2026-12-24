@@ -76,8 +76,11 @@ func TestCancelTerminatesGracefullyAndRunsWorkerCleanup(t *testing.T) {
 	m := testManager(t)
 	dir := filepath.Dir(m.path)
 	started, cleaned := filepath.Join(dir, "started.pid"), filepath.Join(dir, "cleanup.done")
-	script := "import os,signal,sys,time\nopen(" + quote(started) + ",'w').write(str(os.getpid()))\n" +
-		"def term(*a):\n  open(" + quote(cleaned) + ",'w').write('x')\n  sys.exit(0)\nsignal.signal(signal.SIGTERM, term)\ntime.sleep(60)\n"
+	// started is the readiness mark, so it is written only once the handler is in
+	// place; a cancel before that would kill the worker without its cleanup.
+	script := "import os,signal,sys,time\n" +
+		"def term(*a):\n  open(" + quote(cleaned) + ",'w').write('x')\n  sys.exit(0)\nsignal.signal(signal.SIGTERM, term)\n" +
+		"open(" + quote(started) + ",'w').write(str(os.getpid()))\ntime.sleep(60)\n"
 	if err := os.WriteFile(m.worker, []byte(script), 0600); err != nil {
 		t.Fatal(err)
 	}
