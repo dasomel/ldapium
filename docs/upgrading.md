@@ -145,7 +145,8 @@ cases need a step on the **new** image first:
 
 **Restoring.** Offline with `slapadd` into empty volumes: the single-node procedure is
 [Restoring](../charts/ldapium/README.md#restoring). On a replicated deployment restore one
-node and let the others refill from it, never all of them from the same backup
+node and let the others refill from it [one at a time](troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data),
+never all of them from the same backup
 ([Restoring a replicated deployment](../charts/ldapium/README.md#restoring-a-replicated-deployment)).
 With `replication.identity=dedicated`, reconcile the replication credential after the
 restore ([migration.md](migration.md#restore-credential-reconciliation-dedicated-replication)).
@@ -158,9 +159,10 @@ image/chart version bump.
 
 ### Unreleased
 
-**Do not stop, restart or upgrade a rebuilt or added node before its entry count matches its
-peers.** A node interrupted during its first synchronisation can delete entries on every node
-([#534](https://github.com/dasomel/ldapium/issues/534), open).
+**Do not let more than one empty node join at a time, and do not stop, restart or upgrade a
+rebuilt or added node before its entry count matches its peers.** A first synchronisation can
+leave a node short, and entries can then be deleted on every node
+([#534](https://github.com/dasomel/ldapium/issues/534), open; [how](troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data)).
 
 #### serverID 1 waits for its peers before creating a directory (#528)
 
@@ -171,7 +173,8 @@ that has data, and otherwise waits. Upgrading changes nothing on nodes that have
 standalone, `dedicated` and `prepare` behave as before. What changes:
 
 - **A new multi-provider cluster is usable only after the last node has started.** Pod 0
-  is Ready before that. Scripts must wait for a search of the base DN, not for Ready.
+  is Ready before that. Scripts must wait for a search of the base DN, not for Ready. Then
+  compare the entry counts of all nodes ([why](troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data)).
 - A peer that never starts blocks a new cluster until you confirm it
   (`touch /var/lib/openldap/run/confirm-new-cluster` inside node 1, only when no node holds
   data).

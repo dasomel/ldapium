@@ -478,6 +478,8 @@ by hand beside one is deleted at the next start.
 
 - A **new cluster** therefore has a directory only after the last node has started,
   and the other nodes receive it a few seconds (up to the syncrepl retry interval) later.
+  Compare the entry counts of all nodes before using it; when you add empty nodes yourself,
+  [add one at a time](../docs/troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data).
   A healthy or Ready node 1 is not proof that the directory exists: wait for a search of
   the base DN.
 - A waiting node receives client traffic: there is no way to hold clients back that
@@ -496,6 +498,9 @@ by hand beside one is deleted at the next start.
   secret. With a separate replication bind DN or password over `ldap://`, a peer can be
   found to have data (with the replication identity) but never to be empty: use
   `ldaps://`, or confirm the new cluster.
+  The node also asks its **own** position in the peer list, so the admin password goes to
+  that URL too, where syncrepl never sends it: if the node's own name resolves to another
+  host, that host receives it. `ldaps://` (verified certificate) prevents this.
 - List every node in `LDAP_REPLICATION_PEERS`, each at the position of its
   `LDAP_SERVER_ID`. A node holding data that is not listed is not asked. A wrong own position
   is detected only when the node at that position answers with data: if it is down and this

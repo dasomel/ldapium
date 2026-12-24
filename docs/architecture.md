@@ -49,7 +49,7 @@ With one replica, replication is disabled. With multiple replicas, each pod has 
 - Each node's `serverID` is its StatefulSet ordinal plus one, derived from the hostname by the entrypoint; outside a StatefulSet `LDAP_SERVER_ID` must be set explicitly.
 - Every write is accepted on any provider and replicates by syncrepl; conflicts on the same entry resolve by `entryCSN` last-write-wins. The server image carries one syncrepl patch for a same-entry race between providers (`image/patches/`, see [image/README.md](../image/README.md#carried-patches)).
 - Startup, liveness and readiness probes run `ldapwhoami` over the local `ldapi://` socket, so they check that slapd answers, not that replication has converged. Convergence is what the alerts and the replication check below cover.
-- Each node has two claims, `config-<fullname>-N` (`cn=config`) and `data-<fullname>-N` (the database). A node whose claims are deleted refills from its peers by an initial syncrepl refresh.
+- Each node has two claims, `config-<fullname>-N` (`cn=config`) and `data-<fullname>-N` (the database). A node whose claims are deleted refills from its peers by an initial syncrepl refresh; delete and refill [one node at a time](troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data).
 
 ```mermaid
 flowchart LR

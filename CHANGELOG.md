@@ -46,8 +46,10 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   (`LDAP_BOOTSTRAP_HEALTH_SECONDS`, default 3600), refuses anonymous directory operations and
   `cn=config` writes, and has the usual connection limits. A non-ASCII root DN works with
   replication.
-- **Known open issue (#534):** do not stop, restart or upgrade a rebuilt or added node
-  before its entry count matches its peers.
+- **Known open issue (#534):** do not let more than one empty node join at a time, and do
+  not stop, restart or upgrade a rebuilt or added node before its entry count matches its
+  peers: a node can be left short and entries can then be deleted on every node
+  ([how to add nodes](docs/troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data)).
 
 ### Security
 

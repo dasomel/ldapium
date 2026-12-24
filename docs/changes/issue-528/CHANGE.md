@@ -38,6 +38,9 @@ newer CSNs, so when the peers come back syncrepl removes good entries on every n
   already sends that very secret (else such a peer can only be found to have data, with the
   replication identity, never to be empty). `ldaps://` is verified; every query is bounded
   by `timeout`; passwords travel in 0600 files, removed on every exit path.
+  One exception to "only where syncrepl sends it": the own list position is asked as well
+  (to catch a wrong position), and syncrepl never connects there. Kept on purpose; a wrongly
+  resolved own name would receive the password over `ldap://`, and `ldaps://` avoids that.
 
 ## Decisions added after review
 
@@ -79,6 +82,15 @@ newer CSNs, so when the peers come back syncrepl removes good entries on every n
   ([#534](https://github.com/dasomel/ldapium/issues/534)).
 - A node restored or written to between the last look and the start of the new directory
   is not covered (seconds).
+
+## Adding empty nodes (#534, documentation only)
+
+Recovery, restore and scale-up procedures now start the node with data alone and add empty
+nodes one at a time, comparing entry counts. In local Docker (10 entries) that order gave
+equal counts on 3 nodes, also after a write and restarts, in 4 of 4 runs. The control (both
+empty peers already running when the data node returns) was complete in 3 of 3 runs, so the
+shortfall measured in review was **not reproduced** here. Not tried on Kubernetes. A new
+cluster has the same topology and is only covered by the advice to compare counts.
 
 ## Rollback
 

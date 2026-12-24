@@ -257,9 +257,11 @@ claims and let it refill from its peers by initial syncrepl refresh. If only the
 was lost, delete both the data and the config claim (see the start-up table above). An
 empty ordinal 0 waits until a peer with data answers (next item).
 
-**Do not stop, restart or upgrade a rebuilt or added node before its entry count matches its
-peers.** A node interrupted during its first synchronisation can delete entries on every node
-([#534](https://github.com/dasomel/ldapium/issues/534), open).
+**Do not let more than one empty node join at a time, and do not stop, restart or upgrade a
+rebuilt or added node before its entry count matches its peers.** A first synchronisation
+can leave a node short although `contextCSN` is equal, and entries can then be deleted on
+every node ([#534](https://github.com/dasomel/ldapium/issues/534), open). See
+[Adding empty nodes](#adding-empty-nodes-to-a-node-that-has-data).
 
 **Pod 0 is Ready but every bind fails with `49`; the log says `WAITING: not creating a new
 directory`.** serverID 1 is on an empty volume and not every peer is proven empty
@@ -288,6 +290,37 @@ Copy files into a volume only while no `.bootstrapping` file exists on the confi
 data volume (an unfinished bootstrap): a `data.mdb` copied beside one is deleted at the next
 start.
 
+#### Adding empty nodes to a node that has data
+
+Use this whenever more than one node is empty or new (lost volumes, restore, adding
+replicas). Two empty nodes that synchronise at the same time can leave one short with equal
+`contextCSN`, without anything being interrupted
+([#534](https://github.com/dasomel/ldapium/issues/534)). So start the node that has the data
+**alone**, then add the empty nodes **one at a time**, and compare **entry counts** (not
+`contextCSN`) before adding the next:
+
+```bash
+printf %s "$ADMIN_PW" | docker exec -i <container> ldapsearch -x -LLL \
+  -H ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi -D <admin DN> -y /dev/stdin \
+  -b <root DN> -E pr=500/noprompt 1.1 | grep -c '^dn:'
+# Kubernetes: kubectl -n <ns> exec -i <pod> -c openldap -- ldapsearch ... (same arguments)
+```
+
+- **Docker:** `docker stop` every empty node (also ones already running) before the node with
+  data is up. Start that node, then `docker start` one empty node, wait until its count
+  equals the first node's, then start the next. Do not stop a node that has begun to copy.
+- **Kubernetes, data on pod `-0`:** the chart starts pods in order but does not compare
+  counts, and Ready does not mean synchronised. With auto-sync and writes paused,
+  `kubectl -n <ns> scale statefulset <sts> --replicas=1`, delete the claims of the empty
+  ordinals, then scale to 2, compare, then to 3, and so on. `kubectl scale` keeps replication
+  configured. To add replicas with Helm, raise `replicaCount` by one per upgrade.
+- **Kubernetes, data not on pod `-0`:** the StatefulSet cannot start that pod first. Back up
+  the node with data and restore it into ordinal `-0`
+  ([Restoring a replicated deployment](../charts/ldapium/README.md#restoring-a-replicated-deployment)).
+
+A new cluster does this by itself (nodes 2 and 3 copy from node 1 together): compare the
+counts of all nodes before you use it, especially with seed files.
+
 #### A database without its configuration
 
 The log says `already holds a database but /etc/openldap/slapd.d is empty`: standalone or
@@ -295,11 +328,13 @@ serverID 1 lost its configuration volume and kept its data volume. Nothing was c
 **Keep the data volume**: it may be the only copy (copy it before anything else).
 
 - Another node holds the directory (compare entry counts there first): delete **both** volumes
-  of this node; it refills from the peers.
+  of this node; it refills from the peers. If more than one node is empty,
+  [add them one at a time](#adding-empty-nodes-to-a-node-that-has-data).
 - Otherwise make a new configuration for the kept data: start the image once with the same
   settings, `LDAP_REPLICATION_ENABLED=false`, the configuration volume and an **empty
   throwaway** data volume, wait until it is up, stop it, then start the node normally with the
-  kept data volume. Docker:
+  kept data volume, **with every empty peer stopped**
+  ([then add them one at a time](#adding-empty-nodes-to-a-node-that-has-data)). Docker:
 
   ```bash
   docker run -d --name tmp-config -e <same LDAP_* settings> \
@@ -321,7 +356,9 @@ With the session log still on (#524) and nodes 0 and 1 rebuilt, pod 0 can crash-
 [A node that refuses to start](upgrading.md#a-node-that-refuses-to-start): pod 0 has no lower
 node, so `X` is `0`; set `LDAP_REPLICATION_SESSIONLOG=0` and
 `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false`, delete only the stuck pod, and run
-`disable` as soon as every node is up and identical.
+`disable` as soon as every node is up and identical. Two empty nodes meet the node with data
+here: back it up first, and compare entry counts on all nodes before any write or restart
+([why](#adding-empty-nodes-to-a-node-that-has-data)).
 
 ### Replication check CronJob and `LDAPiumReplicationCheckFailed`
 
@@ -411,7 +448,8 @@ false. Pass your full values file instead (see [Helm](#helm-install-and-upgrade)
 **A restored replicated cluster lost the restore again.** Restoring ordinal `-0` alone is not
 enough: the other replicas still hold the post-incident state and win by CSN. Scale to 0,
 delete the claims of every other ordinal, restore `-0`, start `-0` alone and verify, then
-scale up so the others refill from it. Never load the same backup into every pod. See
+add the others [one at a time](#adding-empty-nodes-to-a-node-that-has-data). Never load the same
+backup into every pod. See
 [Restoring a replicated deployment](../charts/ldapium/README.md#restoring-a-replicated-deployment).
 
 **A restored server refuses to boot** with `... non-empty but unmarked`: recreate the

@@ -40,8 +40,9 @@ English | **한국어**
 - peer를 기다리던 노드는 부트스트랩·seed 중에도 liveness가 유지되고(`LDAP_BOOTSTRAP_HEALTH_SECONDS`,
   기본 3600), 디렉터리에 대한 익명 작업과 `cn=config` 쓰기를 거부하며, 동일한 연결 제한을 적용합니다. 비ASCII root DN도
   replication에서 동작합니다.
-- **알려진 미해결 문제(#534):** 재구축하거나 추가한 노드는 항목 수가 peer와 같아지기 전에는 중지, 재시작,
-  업그레이드하지 마십시오.
+- **알려진 미해결 문제(#534):** 빈 노드는 한 번에 하나만 합류시키고, 재구축하거나 추가한 노드는 항목 수가
+  peer와 같아지기 전에는 중지, 재시작, 업그레이드하지 마십시오. 노드에 항목이 덜 채워질 수 있고, 이후 모든
+  노드에서 항목이 삭제될 수 있습니다([노드 추가 방법](docs/troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data)).
 
 ### Security
 
