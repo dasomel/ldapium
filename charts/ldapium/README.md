@@ -1321,7 +1321,9 @@ date -u +%FT%TZ > /etc/openldap/slapd.d/.bootstrapped
 chown -R 999:999 /etc/openldap/slapd.d /var/lib/openldap/data
 exit
 
-kubectl -n <ns> scale statefulset <fullname> --replicas=<original replicaCount>
+# One replica only. For a replicated deployment do NOT return to the original
+# count here: follow "Restoring a replicated deployment" below.
+kubectl -n <ns> scale statefulset <fullname> --replicas=1
 ```
 
 ### Restoring a replicated deployment

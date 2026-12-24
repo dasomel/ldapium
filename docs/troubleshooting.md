@@ -286,6 +286,7 @@ cannot read them as "no such entry".
 **The log says `holds files but no database (data.mdb)`.** The database directory (or
 `accesslog`) is not empty and holds no `data.mdb`. Nothing was changed. Move the named
 files out of the volume, keeping them if they are a renamed or partial copy of a database.
+A `lock.mdb` on its own holds no data (an interrupted start leaves it) and can be deleted.
 Copy files into a volume only while no `.bootstrapping` file exists on the configuration or
 data volume (an unfinished bootstrap): a `data.mdb` copied beside one is deleted at the next
 start.

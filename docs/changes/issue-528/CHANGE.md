@@ -86,11 +86,17 @@ newer CSNs, so when the peers come back syncrepl removes good entries on every n
 ## Adding empty nodes (#534, documentation only)
 
 Recovery, restore and scale-up procedures now start the node with data alone and add empty
-nodes one at a time, comparing entry counts. In local Docker (10 entries) that order gave
-equal counts on 3 nodes, also after a write and restarts, in 4 of 4 runs. The control (both
-empty peers already running when the data node returns) was complete in 3 of 3 runs, so the
-shortfall measured in review was **not reproduced** here. Not tried on Kubernetes. A new
-cluster has the same topology and is only covered by the advice to compare counts.
+nodes one at a time, comparing entry counts. Local Docker, 3 nodes, 10 entries:
+
+| Entries written on | Both empty peers running when the data node returns | One at a time |
+|---|---|---|
+| all three nodes (review) | short in 1 of 2 runs (10/10/8, equal `contextCSN`) | equal in 2 of 2 |
+| node 1 only | equal in 3 of 3 | equal in 4 of 4 |
+
+So the shortfall is intermittent, and the runs with entries from node 1 only are weak
+evidence. On Kubernetes, adding replicas with Helm (1, 2, 3) gave equal counts once; the
+`kubectl scale` steps were not run. A new cluster has the same topology and is only covered
+by the advice to compare counts.
 
 ## Rollback
 
