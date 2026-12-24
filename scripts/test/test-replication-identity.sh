@@ -16,7 +16,7 @@
 #            consumer fingerprint), E10 rollback through `rollback-admin` with mixed modes.
 #   chaos    (needs the cluster) hard kill of a consumer under writes, network partition of a
 #            consumer with writes on both sides, identity binds throughout, no err=49.
-#   pair     E8 contrast (admin mode, wiped sid 1, wrong LDAP_REPLICATION_PASSWORD loses the peer's data) and
+#   pair     E8 (admin mode, wiped sid 1, wrong LDAP_REPLICATION_PASSWORD: the peer keeps its data, #528) and
 #            E1/E10 (a dedicated consumer of a provider WITHOUT the prepare ACL silently loses
 #            userPassword; the check catches it; prepare + wipe repairs it).
 #   proxy    E17 contrast: with olcAuthzPolicy=to and an authzTo entry an ordinary user reads the
@@ -130,6 +130,12 @@ run() { last_rc=0; last_out="$("$@" 2>&1)" || last_rc=$?; printf '%s\n' "$last_o
 tlsx() { local n="$1"; shift; docker exec -i -e LDAPTLS_CACERT=/certs/ca.pem "$n" "$@"; }
 idbind() { local x=0; tlsx "$1" ldapwhoami -x -H "ldaps://$1:636" -D "$iddn" -y "/certs/$2" >/dev/null 2>&1 || x=$?; echo "$x"; }
 
+# serverID 1 creates the directory only once every listed peer is up (#528).
+# shellcheck disable=SC2317,SC2329 # invoked through poll
+has_dir() { docker exec "$1" ldapsearch -x -H ldap://localhost -D "$admin" -w "$pw" -b "$base" -s base dn; }
+# shellcheck disable=SC2317,SC2329 # invoked through poll
+wait_dir() { poll has_dir "$1" || { bad "$(short "$1") never got the directory"; exit 1; }; }
+
 # start_node <name> <sid> <mode> [docker args...]; mode: admin | prepare | file:<name in the certs volume>
 start_node() {
   local name="$1" sid="$2" mode="$3" args=()
@@ -229,6 +235,7 @@ if want_cluster; then
   boot "$n1" admin
   boot "$n2" admin
   boot "$n3" admin
+  wait_dir "$n1"
   bulk_users "$n1" 12
   add_user "$n1" alice
   for n in "$n2" "$n3"; do poll has_uid "$n" alice || bad "admin cluster: alice never reached $(short "$n")"; done
@@ -655,25 +662,32 @@ fi
 
 
 if want pair; then
-  echo "== E8 contrast: admin mode, sid 1 wiped, wrong replication credential"
+  echo "== E8: admin mode, sid 1 wiped, wrong replication credential"
   cur_peers="ldaps://${pa}:636,ldaps://${pc}:636"
   size_limit=10000
   boot "$pa" admin
   boot "$pc" admin
+  wait_dir "$pa"
   for u in alice bob carol; do add_user "$pa" "$u"; done
   poll has_uid "$pc" carol || bad "admin pair: carol never reached pc"
   wipe_node "$pa"
   boot "$pa" admin -e LDAP_REPLICATION_PASSWORD="$badpw"
-  # the loss propagates asynchronously: wait (bounded) until it is observed instead of a fixed sleep
+  # #528: before it, sid 1 minted a new tree here and the peer's users were deleted. Now it
+  # finds the data (ldaps, admin password) and joins; the wrong credential only stalls it.
+  poll has_dir "$pc" || bad "E8: pc lost the directory"
+  # give a loss time to propagate (it took seconds before the fix)
+  for _ in $(seq 1 20); do [ "$(uid_count "$pc")" = "3" ] || break; sleep 2; done
   e8="$(uid_count "$pc")"
-  for _ in $(seq 1 45); do [ "$e8" = "0" ] && break; sleep 2; e8="$(uid_count "$pc")"; done
   echo "observed: users left on the surviving peer after the wipe with a wrong credential: ${e8} of 3"
-  check "[E8] contrast: admin mode loses the peer's users when sid 1 is wiped with a wrong credential" "0" "$e8"
+  check "[E8] admin mode: a wiped sid 1 with a wrong replication credential loses nothing on the peer" "3" "$e8"
+  e8log="$(docker logs "$pa" 2>&1)"
+  check "[E8] the wiped sid 1 created no new directory" "0" "$(grep -c 'loading base DN' <<<"$e8log" || true)"
   wipe_node "$pa"; wipe_node "$pc"
 
   echo "== E1 / E10: a dedicated consumer of a provider without the prepare ACL"
   boot "$pa" admin
   boot "$pc" admin
+  wait_dir "$pa"
   add_user "$pa" alice
   poll has_uid "$pc" alice || bad "admin pair: alice never reached pc"
   boot "$pc" prepare
@@ -805,7 +819,7 @@ row E4 "test-replication-identity-prepare.sh (plaintext/ssf), -dedicated.sh (rog
 row E5 "unified: cluster (size limit 5, identity unbound, ordinary user cut, wiped node resyncs 14/14)"
 row E6 "test-replication-identity-dedicated.sh (wrong password: err=49, nothing written), -rotate.sh; E3 control (lockout)"
 row E7 "unified: cluster (R0 gate, rolling) and test-replication-identity-rotate.sh (R0-R4, premature removal)"
-row E8 "unified: pair (admin-mode contrast); test-replication-identity-dedicated.sh Part 2 (dedicated: nothing created)"
+row E8 "unified: pair (admin mode keeps the peer data, #528); test-replication-identity-dedicated.sh Part 2 (dedicated: nothing created)"
 row E9 "test-replication-identity-dedicated.sh Part 2 (sid 1 and sid 2 wipe, peers down); unified: chaos (data volume lost, config volume kept; recovery)"
 row E10 "unified: cluster (mixed modes, rollback-admin, back to admin) and pair; test-replication-identity-rollback-admin.sh"
 row E11 "unified: cluster (sustained writes, contrast, defects a-d)"

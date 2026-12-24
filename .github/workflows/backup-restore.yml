@@ -327,6 +327,11 @@ jobs:
           # default, and most cloud defaults — that is a guaranteed timeout on a
           # release that is otherwise perfectly healthy.
           kubectl -n directory rollout status statefulset/directory-ldapium --timeout=10m
+          # A new cluster has its directory once every node is up, not as soon as pod-0 is Ready (#528).
+          for ordinal in 0 1 2; do
+            kubectl -n directory exec "directory-ldapium-${ordinal}" -c openldap -- sh -c \
+              'i=0; until ldapsearch -x -H ldap://localhost:389 -D "cn=admin,dc=example,dc=org" -w "$LDAP_ADMIN_PASSWORD" -b "dc=example,dc=org" -s base dn >/dev/null 2>&1; do i=$((i+1)); [ "$i" -lt 60 ] || exit 1; sleep 2; done'
+          done
       - name: Seed data and wait for it to converge
         run: |
           set -euo pipefail

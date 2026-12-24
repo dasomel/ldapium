@@ -145,7 +145,8 @@ cases need a step on the **new** image first:
 
 **Restoring.** Offline with `slapadd` into empty volumes: the single-node procedure is
 [Restoring](../charts/ldapium/README.md#restoring). On a replicated deployment restore one
-node and let the others refill from it, never all of them from the same backup
+node and let the others refill from it [one at a time](troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data),
+never all of them from the same backup
 ([Restoring a replicated deployment](../charts/ldapium/README.md#restoring-a-replicated-deployment)).
 With `replication.identity=dedicated`, reconcile the replication credential after the
 restore ([migration.md](migration.md#restore-credential-reconciliation-dedicated-replication)).
@@ -157,6 +158,35 @@ before. "No action required" means the CHANGELOG states that the upgrade is an
 image/chart version bump.
 
 ### Unreleased
+
+**Do not let more than one empty node join at a time, and do not stop, restart or upgrade a
+rebuilt or added node before its entry count matches its peers.** A first synchronisation can
+leave a node short, and entries can then be deleted on every node
+([#534](https://github.com/dasomel/ldapium/issues/534), open; [how](troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data)).
+
+#### serverID 1 waits for its peers before creating a directory (#528)
+
+Before this release, serverID 1 (pod 0) started on an empty volume while no peer was
+reachable created a new directory, and replication then deleted good entries on every
+node. It now creates one only when every listed peer is proven empty, joins any peer
+that has data, and otherwise waits. Upgrading changes nothing on nodes that have data;
+standalone, `dedicated` and `prepare` behave as before. What changes:
+
+- **A new multi-provider cluster is usable only after the last node has started.** Pod 0
+  is Ready before that. Scripts must wait for a search of the base DN, not for Ready. Then
+  compare the entry counts of all nodes ([why](troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data)).
+- A peer that never starts blocks a new cluster until you confirm it
+  (`touch /var/lib/openldap/run/confirm-new-cluster` inside node 1, only when no node holds
+  data).
+- With a separate replication bind DN or password over `ldap://`, a new cluster cannot be
+  proven empty: use `ldaps://` or confirm it.
+- Standalone and serverID 1 now refuse to start on a data volume that holds a database while
+  the configuration volume is empty, instead of loading over it
+  ([recovery](troubleshooting.md#a-database-without-its-configuration)).
+- A single node started with several peers that do not exist (tests, one node of a
+  cluster) now waits.
+
+See [image/README.md](../image/README.md#waiting-for-the-peers).
 
 #### Replication session log (#524)
 
@@ -211,9 +241,8 @@ Afterwards:
   dump taken before the migration on one node only: both make a mixed cluster.
 - After **any restore of an older `cn=config`**, including a full restore that brings the
   log back on all nodes, run `disable` again.
-- **Never start serverID 1 on an empty volume unless a healthy peer is reachable.**
-  Otherwise it creates a new directory and good entries are deleted on every node
-  ([#528](https://github.com/dasomel/ldapium/issues/528); not fixed by this change).
+- An image **older** than the #528 fix must never start serverID 1 on an empty volume
+  unless a healthy peer is reachable; this release waits instead.
 - If replication uses its own bind DN or password over `ldap://`, set
   `replication.sessionlog: 0` explicitly, or new, rebuilt and added pods refuse to start.
 - With a `dedicated` or separate replication identity, a start does not look for a mix:
@@ -254,7 +283,7 @@ any of them keeps a log; otherwise `0`.
 | No **lower** node keeps a log, some higher one does | `0` | There is no lower log to match, and `0` is where the migration ends. The cluster stays mixed until `disable` is done. |
 | A lower node other than serverID 1 keeps a log (for example 1 off, 2 on, 3 stuck) | that size (`100`) | Same reason as the next row: match the lower node. |
 | serverID 1 keeps a log, others off | its size (`100`) | A node without a log above one that keeps it is the combination that deletes data. |
-| The stuck node is serverID 1 | `0` | It has no lower node. A healthy peer must be reachable ([#528](https://github.com/dasomel/ldapium/issues/528)). |
+| The stuck node is serverID 1 | `0` | It has no lower node. A rebuilt serverID 1 joins a reachable peer with data, and waits while none answers. |
 | All running nodes agree (`cannot tell`, `refused`) | that value (`0` if none keeps one) | Nothing is mixed; skip `disable`. |
 
 `refused` means the query failed for a reason that replication shares: the admin password
@@ -266,8 +295,7 @@ value back and rotate after this procedure. The refused node has already stored 
 password in its own `cn=config`, so it must also start from empty volumes again: delete the
 config **and** data claims of that node only, then its pod. Check the claim names twice, and
 do this only for the node that refused to start: it holds no data yet. If it is serverID 1,
-a healthy peer must be reachable first
-([#528](https://github.com/dasomel/ldapium/issues/528)).
+it waits until a peer with data answers; do not confirm a new cluster.
 
 **3. Kubernetes.** Suspend GitOps auto-sync for the release, and do not drain nodes until
 step 5. `<sts>` is the StatefulSet name.

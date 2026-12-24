@@ -120,6 +120,16 @@ poll() { # command... : retry once a second until it succeeds or the deadline pa
 # shellcheck disable=SC2317,SC2329 # invoked through poll
 ready() { docker exec "$1" ldapwhoami -x -H ldap://localhost >/dev/null 2>&1; }
 wait_ready() { poll ready "$1"; }
+# serverID 1 creates the directory only once every listed peer is up (#528).
+# shellcheck disable=SC2317,SC2329 # invoked through poll
+has_dir() { docker exec "$1" ldapsearch -x -H ldap://localhost -D "$admin" -w "$pw" -b "$base" -s base dn; }
+# shellcheck disable=SC2317,SC2329 # invoked through poll
+wait_dir() { poll has_dir "$1"; }
+# A serverID-1 volume whose peers never start waits (#528): confirm, then wait for pid 1.
+# shellcheck disable=SC2317,SC2329 # invoked through poll
+created() { [ "$(docker exec "$1" cat /proc/1/comm 2>/dev/null)" = slapd ] && ready "$1"; }
+# shellcheck disable=SC2317,SC2329 # invoked through poll
+confirm_new() { wait_ready "$1" && docker exec "$1" touch /var/lib/openldap/run/confirm-new-cluster && poll created "$1"; }
 # asearch succeeds only when ldapsearch exited 0 AND printed "result: 0 Success": the empty
 # output of a FAILED search must never read as "no such entry" (the default output keeps that result line).
 asearch() {
@@ -282,6 +292,7 @@ if want cluster; then
   start_node "$n2" 2 admin
   start_node "$n3" 3 admin
   { wait_ready "$n2" && wait_ready "$n3"; } || { bad "n2/n3 (admin) never ready"; exit 1; }
+  wait_dir "$n1" || { bad "n1 never got the directory"; exit 1; }
   add_user "$n1" alice
   add_user "$n1" bob
   for n in "$n2" "$n3"; do poll has_uid "$n" bob || bad "admin cluster: bob never replicated to $(short "$n")"; done
@@ -898,7 +909,7 @@ if want refusals; then
     -e LDAP_ROOT_DN="$base" -e LDAP_ADMIN_PASSWORD="$pw" -e LDAP_REPLICATION_ENABLED=true -e LDAP_SERVER_ID=1 -e "LDAP_REPLICATION_PEERS=${rv_peers}")
   rv_ded=(-e LDAP_REPLICATION_IDENTITY=dedicated -e "LDAP_REPLICATION_PASSWORD=${idpw}" "${tlsok[@]}")
   docker run -d "${rv_args[@]}" "$image" >/dev/null
-  wait_ready "$rv" || { bad "refusal volume never ready"; exit 1; }
+  confirm_new "$rv" || { bad "refusal volume never ready"; exit 1; }
   docker rm -f "$rv" >/dev/null
   rv_cfg() { off slapcat -n 0 -F /etc/openldap/slapd.d -o ldif-wrap=no; }
   # Every file's size, mtime, mode and content hash. lock.mdb is excluded: the read-only
@@ -1133,7 +1144,7 @@ if want repair; then
   docker rm -f "${rp_none}-c" >/dev/null
   docker run -d --name "${rp_load}-c" -v "${rp_load}-cfg:/etc/openldap/slapd.d" -v "${rp_load}-data:/var/lib/openldap/data" -e LDAP_ROOT_DN="$base" -e LDAP_ADMIN_PASSWORD="$pw" \
     -e LDAP_REPLICATION_ENABLED=true -e LDAP_SERVER_ID=1 -e "LDAP_REPLICATION_PEERS=ldap://rbx.test:389,ldap://rby.test:389" "$image" >/dev/null
-  wait_ready "${rp_load}-c" || bad "repair base (loadable) never ready"
+  confirm_new "${rp_load}-c" || bad "repair base (loadable) never ready"
   docker rm -f "${rp_load}-c" >/dev/null
 
   apply_authz() { # kind volume
@@ -1523,6 +1534,7 @@ if want base; then
           -e LDAP_REPLICATION_PEERS="$pp" -e LDAP_REPLICATION_SESSIONLOG=100 "$img" >/dev/null
         wait_ready "$n" || { bad "${label}: $(short "$n") (admin) never ready"; return 1; }
       done
+      wait_dir "$n1" || { bad "${label}: n1 never got the directory"; return 1; }
       dump "$n1" "${work}/${label}.admin.n1"
       dump "$n2" "${work}/${label}.admin.n2"
       for n in "$n1" "$n2"; do

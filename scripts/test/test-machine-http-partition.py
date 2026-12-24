@@ -37,6 +37,13 @@ def main():
         ensure(result.returncode == 0)
         ensure(original(['docker', 'network', 'connect', '--alias', 'peer-' + ('a' if index == 0 else 'b'), peer_network, nodes[index].name]).returncode == 0)
         ensure(original(['docker', 'start', nodes[index].name]).returncode == 0)
+        if index == 0:  # its peer starts later, so the new cluster has to be confirmed (#528)
+          def confirmed():
+            logs = original(['docker', 'logs', nodes[index].name])
+            if 'WAITING:' not in logs.stdout + logs.stderr:
+              return False
+            return original(['docker', 'exec', nodes[index].name, 'touch', '/var/lib/openldap/run/confirm-new-cluster']).returncode == 0
+          live.wait_until(confirmed, 'new cluster confirmed on node 1', 60)
         return result
       return original(cmd, **kwargs)
     live.run = run

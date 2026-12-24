@@ -100,6 +100,10 @@ helm install "$rel" "$chart" --namespace "$ns" --wait --timeout "${timeout_s}s" 
   --set image.repository="$repo" --set image.tag="$tag" --set image.pullPolicy=Never \
   --set auth.adminPassword="$pw" --set replicaCount=3 --set ui.enabled=false \
   --set tls.enabled=true --set tls.existingSecret=server-tls --set tls.caFile=/etc/openldap/tls/ca.crt >/dev/null
+# A new cluster has its directory shortly after every pod is up, not when pod-0 is Ready (#528).
+for i in 0 1 2; do
+  poll asearch "$(pod "$i")" -b "$base" -s base dn >/dev/null || bad "setup: pod-$i never got the directory"
+done
 check "OrderedReady is the StatefulSet policy" "OrderedReady" "$(kubectl -n "$ns" get sts "$full" -o jsonpath='{.spec.podManagementPolicy}')"
 for u in alice bob; do add_user "$(pod 0)" "$u"; done
 for i in 1 2; do poll has_uid "$(pod "$i")" bob || bad "admin: bob never reached pod-$i"; done

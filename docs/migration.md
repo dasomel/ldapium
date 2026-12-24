@@ -283,13 +283,14 @@ nodes to `dedicated` before every node has completed `prepare`.
 6. **Rollback.** `scripts/replication-identity.sh rollback-admin` is the gate: it changes
    nothing, refuses unless every node holds data, none is resynchronizing and the admin
    password is valid on all peers, and prints the remaining steps. Then switch DN and Secret together to `admin` (the chart refuses a leftover
-   `replication.existingSecret`), and never start an empty serverID 1 in `admin` mode
-   (it would bootstrap a new directory tree). `prepare` after `dedicated` is refused;
+   `replication.existingSecret`), and do not start an empty serverID 1 in `admin` mode
+   (it joins a peer that has data or waits (#528); an image older than that fix would
+   bootstrap a new directory tree). `prepare` after `dedicated` is refused;
    roll back through `admin`.
 7. **Total data loss (D63).** The identity entry lives only in the directory, so peers
    cannot rebuild it. With a backup: stop all peers, `restore.sh` onto one node, start it
    as `dedicated` with the current Secret, run `reconcile` (next section), verify, then
-   start the others empty so they resynchronize. Without a backup, rebuild as a new
+   start the others empty, [one at a time](troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data), so they resynchronize. Without a backup, rebuild as a new
    cluster (`admin` -> `prepare` -> `ensure` -> `dedicated`). The restore primitive is
    exercised by `scripts/test/test-replication-identity-restore.sh`; the full
    operator orchestration is not.
@@ -323,5 +324,6 @@ those acceptance paths remain pending in the replication identity change package
 The data volume is lost while the config volume is kept (a recreated data PVC, a wiped data disk):
 the image refuses to start in every mode, exits non-zero and creates nothing, naming the missing
 database directory (`olcDbDirectory`). Kubernetes crash-loops the pod. Delete BOTH the data and the
-config claims of that node and start it empty; it refills from its peers. Deleting only the data side
+config claims of that node and start it empty; it refills from its peers (several such nodes:
+[one at a time](troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data)). Deleting only the data side
 again, or only the config side, does not recover it.

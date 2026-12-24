@@ -101,6 +101,31 @@ See [docs/ha-profile.md](../../docs/ha-profile.md) for the binding HA topology
 profile (D11–D13), failure modes and recovery matrix, reference RPO/RTO SLAs, and
 observability boundaries.
 
+### New clusters and empty volumes
+
+`ordinal 0` (serverID 1) creates a new directory only when every other pod has answered
+and shown that it is empty; if any pod holds data it joins that one instead, and
+otherwise it waits (issue #528). While it waits the pod **is Ready**, so that
+`OrderedReady` starts the next one, but binds fail with `49` and its log says
+`WAITING` with the reason.
+
+- In a new install the directory appears once the last pod has started, a few seconds
+  after it on the other pods. `helm install --wait` returning is not proof that every
+  pod has it; `helm test` waits for it (`tests.timeoutSeconds`).
+- One pod that cannot be scheduled delays the directory until it starts. Only if this is
+  a brand-new cluster with no data anywhere:
+  `kubectl -n <ns> exec <fullname>-0 -c openldap -- touch /var/lib/openldap/run/confirm-new-cluster`.
+- With `replication.bindDN` or a separate replication password over `ldap://`, emptiness
+  cannot be proven: enable TLS, or confirm as above.
+- While pod 0 waits, the client Service routes to it: clients get `49`, and backup jobs
+  fail until the directory exists.
+- Scaling an existing single replica up does not wait: pod 0 already has its data. Raise
+  `replicaCount` **by one at a time** and compare entry counts before the next
+  ([how](../../docs/troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data)). After a
+  new install, compare the counts of all pods too.
+
+Details: [image/README.md](../../image/README.md#waiting-for-the-peers).
+
 ### Replication compatibility matrix
 
 This is the supported and tested boundary, not a claim that every OpenLDAP
@@ -114,7 +139,7 @@ version or the replication configuration changes.
 | Standalone | One StatefulSet provider with replication disabled | `helm test` and the standalone TLS scenario in `.github/workflows/e2e.yml`. |
 | HA topology | Three in-cluster StatefulSet providers, N-way multi-provider `syncrepl` with `refreshAndPersist`; every provider accepts writes and same-entry conflicts use OpenLDAP's CSN last-writer-wins behavior (D11) | `.github/workflows/replication-chaos-e2e.yml` verifies failure, partition healing, same-entry conflict observation, and convergence. |
 | Peer transport | `ldap://` inside the cluster, or `ldaps://` with a CA mounted and `tls.caFile` configured for strict peer-certificate verification | The TLS E2E verifies that a 3-provider install uses only `ldaps://`, rejects an invalid peer certificate, and converges a write. |
-| Bootstrap / recovery | One-provider offline LDIF seed or offline restore into ordinal `-0`, then scale to three providers for initial refresh | `replication-chaos-e2e.yml` and `backup-restore.yml` verify seed/restore followed by 3-provider convergence. |
+| Bootstrap / recovery | One-provider offline LDIF seed or offline restore into ordinal `-0`, then add providers one at a time, comparing entry counts, for initial refresh | `replication-chaos-e2e.yml` and `backup-restore.yml` verify seed/restore followed by 3-provider convergence. |
 
 The following combinations are **not supported**: a non-MDB backend; OpenLDAP
 versions other than the image-pinned version; Mirror mode, Active-Standby (D11),
@@ -1296,7 +1321,9 @@ date -u +%FT%TZ > /etc/openldap/slapd.d/.bootstrapped
 chown -R 999:999 /etc/openldap/slapd.d /var/lib/openldap/data
 exit
 
-kubectl -n <ns> scale statefulset <fullname> --replicas=<original replicaCount>
+# One replica only. For a replicated deployment do NOT return to the original
+# count here: follow "Restoring a replicated deployment" below.
+kubectl -n <ns> scale statefulset <fullname> --replicas=1
 ```
 
 ### Restoring a replicated deployment
@@ -1327,10 +1354,12 @@ kubectl -n <ns> delete pvc config-<fullname>-1 data-<fullname>-1 \
 kubectl -n <ns> scale statefulset <fullname> --replicas=1
 # ... verify with ldapsearch ...
 
-# Then scale up. The other ordinals start with empty volumes and, because
+# Then add ONE replica at a time: --replicas=2, wait until its entry count equals
+# -0's, then 3, and so on (docs/troubleshooting.md, "Adding empty nodes to a node
+# that has data"; #534). The new ordinals start with empty volumes and, because
 # only serverID 1 (= ordinal 0) ever creates the base DIT, they populate
 # themselves from -0 by syncrepl full refresh instead of minting their own.
-kubectl -n <ns> scale statefulset <fullname> --replicas=<original>
+kubectl -n <ns> scale statefulset <fullname> --replicas=2   # compare counts, then 3, ...
 ```
 
 Do not `slapadd` the same backup onto every replica independently — each

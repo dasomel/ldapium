@@ -28,6 +28,8 @@ For OpenLDAP configuration, directory operations, replication, LDAP auth, backup
 - The syncprov session log (`olcSpSessionlog`) loses changes for a returning provider while `contextCSN` looks equal (#524), so new overlays get none. Never change it on one node or at start-up: a mixed cluster can delete good data everywhere (`docs/changes/issue-524`, `scripts/replication-sessionlog.sh`).
 - ACL `search` vs `read` on the `entry` pseudo-attribute differ: `search` lets slapd use an entry as a search base or traverse it without ever returning it; `read` makes it returnable. `LDAP_ANONYMOUS_READ_BASE` scopes anonymous `read` to a subtree and leaves `by anonymous search` on `entry` elsewhere, so root-base `(uid=x)` lookups work while everything outside the base stays hidden. A filter on an attribute the identity has no `search` access to evaluates undefined (even `(objectClass=*)`), so those entries never match. Live-verified; see the `#__ANON_READ_ACCESS__` comment in `image/entrypoint.sh`.
 
+- serverID 1 on an empty volume creates the directory only when every listed peer is proven empty (#528); otherwise it joins or waits. A waiting node is healthy but has no directory and rejects binds: tests must wait for a base-DN search, and a node whose peers never start needs `touch /var/lib/openldap/run/confirm-new-cluster`.
+
 ## Attribute exposure
 
 `userPassword` must never reach an HTTP response, even hashed. It is a hard denylist (`entryRedactedAttrs` in `ui/backend/internal/ldapclient/tree.go`), not something directory ACLs are trusted to gate: a root/admin bind bypasses ACLs, so any handler requesting `"*"` and returning attributes verbatim needs its own check.

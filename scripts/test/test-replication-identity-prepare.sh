@@ -87,6 +87,16 @@ poll() { # command... : retry once a second until it succeeds or the deadline pa
 # shellcheck disable=SC2317,SC2329 # invoked through poll
 ready() { docker exec "$1" ldapwhoami -x -H ldap://localhost >/dev/null 2>&1; }
 wait_ready() { poll ready "$1"; }
+# A fresh serverID-1 volume whose peer is not running waits (#528): confirm the new cluster,
+# then wait for the real slapd (pid 1).
+# shellcheck disable=SC2317,SC2329 # invoked through poll
+created() { [ "$(docker exec "$1" cat /proc/1/comm 2>/dev/null)" = slapd ] && ready "$1"; }
+# shellcheck disable=SC2317,SC2329 # invoked through poll
+confirm_new() {
+  wait_ready "$1" || return 1
+  docker exec "$1" touch /var/lib/openldap/run/confirm-new-cluster || return 1
+  poll created "$1"
+}
 # admin ldapsearch on a node; extra args are attributes/filters
 asearch() { local n="$1"; shift; docker exec "$n" ldapsearch -x -LLL -H ldap://localhost -D "$admin" -w "$pw" "$@"; }
 # shellcheck disable=SC2317,SC2329 # invoked through poll
@@ -133,7 +143,7 @@ tls=(-v "${certs}:/certs:ro" -e LDAP_TLS_ENABLED=true -e LDAP_TLS_CERT_FILE=/cer
 
 # --- Part 1: fresh volume (serverID 2) and existing volume (serverID 1) ------
 start_node "$n1" 1 "${tls[@]}"
-wait_ready "$n1" || { bad "n1 (admin) never ready"; exit 1; }
+confirm_new "$n1" || { bad "n1 (admin) never ready"; exit 1; }
 add_user "$n1" alice
 add_user "$n1" bob
 
@@ -313,7 +323,7 @@ ab_args=(-d --name "$ab" -v "${ab}-cfg:/etc/openldap/slapd.d" -v "${ab}-data:/va
   -e LDAP_ROOT_DN="$base" -e LDAP_ADMIN_PASSWORD="$pw" -e LDAP_ANONYMOUS_READ_BASE="$base"
   -e LDAP_REPLICATION_ENABLED=true -e LDAP_SERVER_ID=1 -e "LDAP_REPLICATION_PEERS=ldap://${ab}:389,ldap://${ab}-peer:389")
 docker run "${ab_args[@]}" "$image" >/dev/null
-wait_ready "$ab" || { bad "anon-base node never ready"; exit 1; }
+confirm_new "$ab" || { bad "anon-base node never ready"; exit 1; }
 add_user "$ab" alice
 add_user "$ab" bob
 probe "$ab" >"${work}/ab.admin.probe"
@@ -336,7 +346,7 @@ rv_args=(--name "$rv" -v "${rv}-cfg:/etc/openldap/slapd.d" -v "${rv}-data:/var/l
   -e LDAP_ROOT_DN="$base" -e LDAP_ADMIN_PASSWORD="$pw"
   -e LDAP_REPLICATION_ENABLED=true -e LDAP_SERVER_ID=1 -e "LDAP_REPLICATION_PEERS=ldap://${rv}:389,ldap://${rv}-peer:389")
 docker run -d "${rv_args[@]}" "$image" >/dev/null
-wait_ready "$rv" || { bad "refusal volume never ready"; exit 1; }
+confirm_new "$rv" || { bad "refusal volume never ready"; exit 1; }
 docker rm -f "$rv" >/dev/null
 rv_cfg() { off slapcat -n 0 -F /etc/openldap/slapd.d -o ldif-wrap=no; }
 
@@ -578,7 +588,7 @@ alias_case() {
   docker volume create "${xv}-cfg" >/dev/null
   docker volume create "${xv}-data" >/dev/null
   docker run -d --name "$xv" "${envs[@]}" "$image" >/dev/null
-  if ! wait_ready "$xv"; then bad "${label}: admin-mode volume never ready"; docker logs "$xv" 2>&1 | tail -n 5 >&2; docker rm -f "$xv" >/dev/null; return; fi
+  if ! confirm_new "$xv"; then bad "${label}: admin-mode volume never ready"; docker logs "$xv" 2>&1 | tail -n 5 >&2; docker rm -f "$xv" >/dev/null; return; fi
   docker rm -f "$xv" >/dev/null
   docker run --rm -i -v "${xv}-cfg:/etc/openldap/slapd.d" -v "${xv}-data:/var/lib/openldap/data" --entrypoint slapmodify "$image" -n 0 -F /etc/openldap/slapd.d >/dev/null <<EOF
 dn: olcDatabase={1}mdb,cn=config
@@ -662,7 +672,7 @@ lv_search() { # bind-dn password -> "rc count" of a subtree search over TLS
   out="$(docker exec -e LDAPTLS_CACERT=/certs/c.pem -e LDAPTLS_REQCERT=never "$lv" ldapsearch -x -LLL -H ldaps://localhost -D "$1" -w "$2" -b "$base" '(objectClass=*)' dn 2>/dev/null)" || rc=$?
   printf '%s %s' "$rc" "$(printf '%s\n' "$out" | grep -c '^dn:' || true)"
 }
-lv_start; docker rm -f "$lv" >/dev/null
+lv_start; confirm_new "$lv"; docker rm -f "$lv" >/dev/null
 # A global size=1 time=1 rule is already stored ahead of everything.
 offv slapmodify -n 0 -F /etc/openldap/slapd.d >/dev/null <<EOF
 dn: olcDatabase={1}mdb,cn=config

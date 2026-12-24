@@ -203,6 +203,7 @@ refuse "prepare admin DN = reserved DN" "must not equal the reserved replication
 # refuse: a custom bind DN + password is supported) and log a WARNING without the
 # value; the same start with no password or with a custom bind DN must not warn.
 # warn_case <label> <want: warn|quiet> <docker -e args...>
+# serverID 2: it never waits for its peers (#528), so the node really starts.
 warn_case() {
   local label="$1" want="$2" name out w=0 got=quiet
   shift 2
@@ -215,8 +216,8 @@ warn_case() {
   docker run -d --name "$name" \
     -v "${name}-cfg:/etc/openldap/slapd.d" -v "${name}-data:/var/lib/openldap/data" \
     -e LDAP_ROOT_DN="$base" -e LDAP_ADMIN_PASSWORD="$pw" \
-    -e LDAP_REPLICATION_ENABLED=true -e LDAP_REPLICATION_PEERS="$peers" -e LDAP_SERVER_ID=1 \
-    -e LDAP_REPLICATION_SESSIONLOG=0 "$@" "$image" >/dev/null
+    -e LDAP_REPLICATION_ENABLED=true -e LDAP_REPLICATION_PEERS="$peers" -e LDAP_SERVER_ID=2 \
+    -e LDAP_REPLICATION_SESSIONLOG=0 -e LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false "$@" "$image" >/dev/null
   # The warning (or its absence) is decided before slapd starts; wait until slapd is up.
   while [ "$w" -lt "$refuse_deadline" ]; do
     docker exec "$name" ldapwhoami -x -H ldap://localhost >/dev/null 2>&1 && break
@@ -247,10 +248,13 @@ norm() { grep -v -E '^(entryCSN|entryUUID|modifyTimestamp|createTimestamp|olcRoo
 # D1: olcAccess values that do not mention the replication identity.
 base_norm() { grep -v -E '^olcAccess: ' "$1" || true; grep -i -E '^olcAccess: .*cn=replicator,' "$1" || true; }
 
+# Ready = the node holds the directory: a serverID 1 that waits for its peers answers on
+# its ports before that (#528).
 wait_ready() {
   local w=0
   while [ "$w" -lt "$timeout_s" ]; do
-    docker exec "$1" ldapwhoami -x -H ldap://localhost >/dev/null 2>&1 && return 0
+    docker exec "$1" ldapsearch -x -H ldap://localhost -D "cn=admin,${base}" -w "$pw" \
+      -b "$base" -s base 1.1 >/dev/null 2>&1 && return 0
     sleep 1
     w=$((w + 1))
   done
@@ -280,6 +284,9 @@ run_variant() { # label image [extra -e args...]
       -e LDAP_ROOT_DN="$base" -e LDAP_ADMIN_PASSWORD="$pw" \
       -e LDAP_REPLICATION_ENABLED=true -e LDAP_SERVER_ID="$([ "$n" = "$n1" ] && echo 1 || echo 2)" \
       -e LDAP_REPLICATION_PEERS="$peers" -e LDAP_REPLICATION_SESSIONLOG=100 "$@" "$img" >/dev/null
+  done
+  # Both are started first: a new cluster has its directory once every node is up (#528).
+  for n in "$n1" "$n2"; do
     wait_ready "$n" || { bad "${label}: ${n} never ready"; return 1; }
   done
   dump "$n1" "${work}/${label}.n1"

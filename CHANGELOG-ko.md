@@ -25,7 +25,24 @@ English | **한국어**
   `scripts/replication-sessionlog.sh status`를 사용하십시오.
 - 시작을 거부한 노드는 다른 노드를 재시작하지 않고 복구합니다
   ([안내](docs/upgrading.md#a-node-that-refuses-to-start)). 단순 `helm upgrade`를 쓰지 마십시오.
-- 여기서 고치지 않은 것: 정상 peer에 닿지 않으면 빈 볼륨의 serverID 1을 절대 시작하지 마십시오(#528).
+- **serverID 1은 peer가 증명되지 않으면 디렉터리를 만들지 않습니다(#528).** 이전에는 빈 볼륨에서 응답하지
+  않는 peer를 "디렉터리 없음"으로 읽었고, 새 트리가 모든 노드의 정상 항목을 삭제했습니다. 이제 데이터가 있는
+  peer에는 합류하고, 모든 peer가 비어 있음이 증명될 때만 생성하며, 그 밖에는 대기합니다(정상 상태이지만
+  디렉터리 없음). **새 클러스터는 마지막 노드가 시작한 뒤에야 사용할 수 있습니다.** peer를 시작할 수 없는 새
+  클러스터는 `touch /var/lib/openldap/run/confirm-new-cluster`로 한 번 확인합니다
+  ([안내](docs/upgrading.md#serverid-1-waits-for-its-peers-before-creating-a-directory-528)).
+  `helm test`는 모든 replica에서 base DN을 기다립니다.
+- **설정 볼륨을 잃어도 데이터베이스를 삭제하지 않습니다(#528).** 이전에는 부트스트랩이 실패하면 직접 만들지
+  않은 데이터 디렉터리까지 삭제했습니다. 이제 standalone과 serverID 1은 이런 시작을 거부하고
+  ([복구](docs/troubleshooting.md#a-database-without-its-configuration)), 강제 종료된 부트스트랩은 정리 후
+  다시 시도합니다. 파일은 있지만 `data.mdb`가 없는 데이터베이스 디렉터리는 사용하지 않고 거부하며
+  파일 이름을 알려 줍니다.
+- peer를 기다리던 노드는 부트스트랩·seed 중에도 liveness가 유지되고(`LDAP_BOOTSTRAP_HEALTH_SECONDS`,
+  기본 3600), 디렉터리에 대한 익명 작업과 `cn=config` 쓰기를 거부하며, 동일한 연결 제한을 적용합니다. 비ASCII root DN도
+  replication에서 동작합니다.
+- **알려진 미해결 문제(#534):** 빈 노드는 한 번에 하나만 합류시키고, 재구축하거나 추가한 노드는 항목 수가
+  peer와 같아지기 전에는 중지, 재시작, 업그레이드하지 마십시오. 노드에 항목이 덜 채워질 수 있고, 이후 모든
+  노드에서 항목이 삭제될 수 있습니다([노드 추가 방법](docs/troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data)).
 
 ### Security
 

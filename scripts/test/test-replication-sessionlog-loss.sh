@@ -80,8 +80,9 @@ for count in ${NODE_COUNTS:-2 3}; do
     docker run -d --name "$(node "$i")" --hostname "$(node "$i")" --network "$net" \
       -e LDAP_ROOT_DN="$base" -e LDAP_ADMIN_PASSWORD="$pw" -e LDAP_REPLICATION_ENABLED=true \
       -e LDAP_SERVER_ID="$i" -e LDAP_REPLICATION_PEERS="$peers" "$image" >/dev/null
-    ready "$i"
   done
+  # node 1 creates the directory only after every peer is up (#528)
+  for i in $(seq 1 "$count"); do ready "$i"; done
 
   modify 1 <<LDIF
 dn: cn=changed,${base}
