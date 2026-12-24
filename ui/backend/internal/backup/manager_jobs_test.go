@@ -487,15 +487,23 @@ func TestCancelWriteFailureSendsNoSignal(t *testing.T) {
 func TestCompletionWriteFailureMarksDirtyAndTickRetries(t *testing.T) {
 	e := newEnv(t)
 	var failing atomic.Bool
+	// The worker is held until the failure is on; otherwise the completion write
+	// can succeed before the switch and nothing is left dirty.
+	release := make(chan struct{})
+	fw := &fakeWorker{run: func(_ context.Context, kind, jobID string) ([]byte, error) {
+		<-release
+		return okOut(kind, jobID), nil
+	}}
 	m := e.manager(t, func(m *Manager) {
 		free(m)
-		m.runWorker = (&fakeWorker{}).fn
+		m.runWorker = fw.fn
 		m.writer = failJobWrites(e.jobs, failing.Load, "fail completion persist")
 	})
 	if _, err := m.StartJob(context.Background(), RunRequest{Kind: "data"}); err != nil {
 		t.Fatal(err)
 	}
 	failing.Store(true)
+	close(release)
 	waitIdle(t, m)
 
 	jobs := m.Jobs("data", "", 10)
