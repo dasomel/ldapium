@@ -788,6 +788,7 @@ cell_staletoken() {
   has_dir 1 90 || { bad "stale token: no directory"; return; }
   add_device 1 precious
   docker stop -t 30 "$(node 1)" >/dev/null
+  # shellcheck disable=SC2016 # expanded by the shell in the container
   in_volumes 1 'for f in /c/.bootstrapping /d/mdb/.bootstrapping /d/accesslog/.bootstrapping; do echo t1 > $f && chown ldap:ldap $f; done'
   docker start "$(node 1)" >/dev/null
   has_dir 1 90 || bad "stale token: node did not come back"
