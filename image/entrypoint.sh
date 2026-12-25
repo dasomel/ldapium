@@ -271,15 +271,6 @@ case "$LDAP_REPLICATION_IDENTITY" in
       done
       return 0
     }
-    # interval=dd:hh:mm:ss (two digits each, hh < 24, mm and ss < 60, not all zero)
-    ri_interval_valid() {
-      case "$1" in
-        00:00:00:00) return 1 ;;
-        [0-9][0-9]:[01][0-9]:[0-5][0-9]:[0-5][0-9]) return 0 ;;
-        [0-9][0-9]:2[0-3]:[0-5][0-9]:[0-5][0-9]) return 0 ;;
-      esac
-      return 1
-    }
     ri_id_norm=$(ldap_dn_norm "cn=replicator,${LDAP_ROOT_DN}") ||
       die "cannot normalize the reserved replication identity DN cn=replicator,<LDAP_ROOT_DN>; refusing"
     ri_admin_norm=$(ldap_dn_norm "$LDAP_ADMIN_DN") ||
@@ -357,8 +348,6 @@ case "$LDAP_REPLICATION_IDENTITY" in
       # The other operator text rendered into olcSyncrepl values.
       ri_retry_valid "${LDAP_REPLICATION_RETRY:-5 10 30 +}" ||
         die "LDAP_REPLICATION_IDENTITY=dedicated requires LDAP_REPLICATION_RETRY to be <interval> <count> pairs of positive integers separated by single spaces, where only the last count may be + (e.g. \"5 10 30 +\")"
-      ri_interval_valid "${LDAP_REPLICATION_INTERVAL:-00:00:00:10}" ||
-        die "LDAP_REPLICATION_IDENTITY=dedicated requires LDAP_REPLICATION_INTERVAL in the form dd:hh:mm:ss (not all zero)"
     fi
     ;;
   *) die "LDAP_REPLICATION_IDENTITY must be one of: admin, prepare, dedicated" ;;
@@ -950,7 +939,12 @@ if [ "$LDAP_REPLICATION_ENABLED" = "true" ] || [ "$LDAP_REPLICATION_ENABLED" = "
   # taking over a minute to converge in one direction. Peers are normally
   # reachable within seconds of each other, so retry fast first, then back off.
   LDAP_REPLICATION_RETRY="${LDAP_REPLICATION_RETRY:-5 10 30 +}"
-  LDAP_REPLICATION_INTERVAL="${LDAP_REPLICATION_INTERVAL:-00:00:00:10}"
+  # D536-1 (docs/changes/replication-interval): no interval= in olcSyncrepl. It only has a
+  # meaning for refreshOnly, and with refreshAndPersist its presence makes OpenLDAP 2.6 use
+  # 0: slapd then spins while a catch-up refresh runs under writes, which stalls deletes
+  # and renames. Cost: with several peers a later refresh can start a few seconds later.
+  [ -z "${LDAP_REPLICATION_INTERVAL:-}" ] ||
+    log "LDAP_REPLICATION_INTERVAL is deprecated and ignored: olcSyncrepl has no interval= (refreshAndPersist does not use it)"
 
   # Issue #524 (docs/changes/issue-524): a syncprov session log makes a provider that
   # was down lose changes, so new clusters get none (0). Only used when this node
@@ -1560,7 +1554,7 @@ fs_start() {
     fss_retry='86400 +'
     [ "${2:-}" != resume ] || fss_retry='5 +'
     printf '%s\n' "$fs_consumers" | grep "^olcSyncrepl: rid=$1 " |
-      sed -e "s/ retry=\"[^\"]*\" interval=[^ ]*/ retry=\"${fss_retry}\" interval=00:00:00:10/" \
+      sed -e "s/ retry=\"[^\"]*\"/ retry=\"${fss_retry}\"/" \
         -e 's/$/ keepalive=10:3:5/' > "$FS_DIR/consumer"
     [ -s "$FS_DIR/consumer" ] || die "first synchronisation: no consumer for rid $1"
   else
@@ -4374,11 +4368,11 @@ if [ "$LDAP_REPLICATION_ENABLED" = "true" ] || [ "$LDAP_REPLICATION_ENABLED" = "
       emitted_count=$((emitted_count + 1))
       if [ "$LDAP_REPLICATION_IDENTITY" = "dedicated" ]; then
         # REQ-008: verified TLS only (ldaps:// peers were enforced above).
-        printf 'olcSyncrepl: rid=%s provider=%s bindmethod=simple binddn="%s" credentials="%s" searchbase="%s" type=refreshAndPersist retry="%s" interval=%s tls_reqcert=demand tls_cacert=%s\n' \
-          "$rid" "$peer" "$LDAP_REPLICATION_BIND_DN" "$LDAP_REPLICATION_PASSWORD" "$LDAP_ROOT_DN" "$LDAP_REPLICATION_RETRY" "$LDAP_REPLICATION_INTERVAL" "$LDAP_TLS_CA_FILE"
+        printf 'olcSyncrepl: rid=%s provider=%s bindmethod=simple binddn="%s" credentials="%s" searchbase="%s" type=refreshAndPersist retry="%s" tls_reqcert=demand tls_cacert=%s\n' \
+          "$rid" "$peer" "$LDAP_REPLICATION_BIND_DN" "$LDAP_REPLICATION_PASSWORD" "$LDAP_ROOT_DN" "$LDAP_REPLICATION_RETRY" "$LDAP_TLS_CA_FILE"
       else
-        printf 'olcSyncrepl: rid=%s provider=%s bindmethod=simple binddn="%s" credentials="%s" searchbase="%s" type=refreshAndPersist retry="%s" interval=%s\n' \
-          "$rid" "$peer" "$LDAP_REPLICATION_BIND_DN" "$LDAP_REPLICATION_PASSWORD" "$LDAP_ROOT_DN" "$LDAP_REPLICATION_RETRY" "$LDAP_REPLICATION_INTERVAL"
+        printf 'olcSyncrepl: rid=%s provider=%s bindmethod=simple binddn="%s" credentials="%s" searchbase="%s" type=refreshAndPersist retry="%s"\n' \
+          "$rid" "$peer" "$LDAP_REPLICATION_BIND_DN" "$LDAP_REPLICATION_PASSWORD" "$LDAP_ROOT_DN" "$LDAP_REPLICATION_RETRY"
       fi
     done
     IFS=$OLDIFS

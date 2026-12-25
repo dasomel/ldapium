@@ -245,6 +245,19 @@ start_node() {
     -e LDAP_REPLICATION_ENABLED=true -e LDAP_SERVER_ID="$sid" \
     -e LDAP_REPLICATION_PEERS="$peers" ${args[@]+"${args[@]}"} "$@" "$image" >/dev/null
 }
+# Stop the node and put back the value an older image stored (D536-1: the next start drops it).
+store_interval() { # node
+  local n
+  docker stop -t 30 "$1" >/dev/null
+  docker run --rm --entrypoint sh -v "$1-cfg:/etc/openldap/slapd.d" -v "$1-data:/var/lib/openldap/data" -v "${certs}:/certs:ro" "$image" -c '
+    set -e
+    { printf "dn: olcDatabase={1}mdb,cn=config\nchangetype: modify\nreplace: olcSyncrepl\n"
+      slapcat -n 0 -F /etc/openldap/slapd.d -o ldif-wrap=no |
+        sed -n "/^olcSyncrepl: /s/ retry=\"[^\"]*\"/& interval=00:00:00:10/p"
+    } | slapmodify -n 0 -F /etc/openldap/slapd.d' >/dev/null
+  n="$(docker run --rm --entrypoint slapcat -v "$1-cfg:/etc/openldap/slapd.d" -v "$1-data:/var/lib/openldap/data" -v "${certs}:/certs:ro" "$image" -n 0 -F /etc/openldap/slapd.d -o ldif-wrap=no | grep -c '^olcSyncrepl: .* interval=' || true)"
+  check "precondition: $(short "$1") stores interval= like an older image" "2" "$n"
+}
 sid_of() { case "$1" in "$n1") echo 1 ;; "$n2") echo 2 ;; *) echo 3 ;; esac; }
 restart_node() { # name mode
   docker rm -f "$1" >/dev/null
@@ -305,11 +318,17 @@ if want cluster; then
     "$(nlines "$sl"):$(grep -c "binddn=\"${admin}\"" <<<"$sl" || true):$(grep -c 'tls_reqcert' <<<"$sl" || true)"
 
   for n in "$n1" "$n2" "$n3"; do
+    check "admin mode, fresh volume $(short "$n"): no interval=" "0" "$(grep -c ' interval=' <<<"$(syncrepl_list "$n")" || true)"
+  done
+
+  for n in "$n1" "$n2" "$n3"; do
+    store_interval "$n"
     restart_node "$n" prepare
     wait_ready "$n" || { bad "$(short "$n") (prepare) never ready"; docker logs "$n" 2>&1 | tail -n 15 >&2; exit 1; }
   done
   for n in "$n1" "$n2" "$n3"; do
     check "prepare: identity rule is the first rule on $(short "$n")" "olcAccess: ${want_acl}" "$(acl_list "$n" | head -n 1)"
+    check "prepare, restart over a stored interval= $(short "$n"): none left" "0" "$(grep -c ' interval=' <<<"$(syncrepl_list "$n")" || true)"
   done
   poll has_uid "$n1" bob
 
@@ -338,6 +357,7 @@ EOF
   for n in "$n2" "$n3" "$n1"; do
     mode=dedicated
     [ "$n" = "$n2" ] && mode=dedicated-file
+    store_interval "$n"
     restart_node "$n" "$mode"
     wait_ready "$n" || { bad "$(short "$n") (${mode}) never ready"; docker logs "$n" 2>&1 | tail -n 20 >&2; exit 1; }
     # the checks below are about the opened node: until then PID 1 is the entrypoint (#534)
@@ -345,6 +365,7 @@ EOF
     sl="$(syncrepl_list "$n")"
     check "${mode} $(short "$n"): two olcSyncrepl values, all bound as the identity" "2:2" \
       "$(nlines "$sl"):$(grep -c "binddn=\"${iddn}\"" <<<"$sl" || true)"
+    check "${mode}, restart over a stored interval= $(short "$n"): none left" "0" "$(grep -c ' interval=' <<<"$sl" || true)"
     check "${mode} $(short "$n"): no olcSyncrepl value binds as the admin DN" "0" "$(grep -c "binddn=\"${admin}\"" <<<"$sl" || true)"
     check "${mode} $(short "$n"): tls_reqcert=demand and tls_cacert on every value" "2:2" \
       "$(grep -c 'tls_reqcert=demand' <<<"$sl" || true):$(grep -c 'tls_cacert=/certs/ca.pem' <<<"$sl" || true)"
@@ -754,18 +775,12 @@ if want refusals; then
   fresh_refuse "password with a double quote" "double quotes and backslashes are not allowed" "${peers_ok[@]}" "${tlsok[@]}" -e "LDAP_REPLICATION_PASSWORD=${idpw}\"provider=ldap://x:389"
   fresh_refuse "password with a backslash" "double quotes and backslashes are not allowed" "${peers_ok[@]}" "${tlsok[@]}" -e "LDAP_REPLICATION_PASSWORD=${idpw}\\x"
   retrymsg="requires LDAP_REPLICATION_RETRY to be <interval> <count> pairs"
-  intervalmsg="requires LDAP_REPLICATION_INTERVAL in the form dd:hh:mm:ss"
   fresh_refuse "retry with option text" "$retrymsg" "${peers_ok[@]}" "${rpw[@]}" "${tlsok[@]}" -e 'LDAP_REPLICATION_RETRY=5 +" provider=ldap://x:389 x="'
-  fresh_refuse "interval with option text" "$intervalmsg" "${peers_ok[@]}" "${rpw[@]}" "${tlsok[@]}" -e 'LDAP_REPLICATION_INTERVAL=00:00:00:10 provider=ldap://x:389'
   # Strict retry grammar: each rejected value was confirmed against slapd itself (offline
   # slapmodify stores it, the next config load fails) or is a deliberately stricter shape.
   retry_bad=('+' '5' '5 10 30' '5 3 +' '5 + 10 3' '05 3' '5 03' '0 3' '5 0' '5  3' ' 5 3' '5 3 ' '5 -3' '5 ++' '5 +3' '1000000 3' '5 10000' 'a b' '5,3')
   for rv_bad in "${retry_bad[@]}"; do
     fresh_refuse "retry '${rv_bad}'" "$retrymsg" "${peers_ok[@]}" "${rpw[@]}" "${tlsok[@]}" -e "LDAP_REPLICATION_RETRY=${rv_bad}"
-  done
-  interval_bad=('10' '00:10' '00:00:00:00' '00:00:00:60' '00:24:00:00' '00:00:60:00' '0:0:0:10' '00:00:00:1x' '00:00:00:10:00' ' 00:00:00:10' '00:00:00:010')
-  for iv_bad in "${interval_bad[@]}"; do
-    fresh_refuse "interval '${iv_bad}'" "$intervalmsg" "${peers_ok[@]}" "${rpw[@]}" "${tlsok[@]}" -e "LDAP_REPLICATION_INTERVAL=${iv_bad}"
   done
 
   # probe_start <docker args...>: a fresh sid-2 dedicated node (peers are not up, so its consumers retry)
@@ -782,15 +797,22 @@ if want refusals; then
   }
   probe_done() { docker rm -fv "$probe_name" >/dev/null; docker volume rm -f "${probe_name}-cfg" "${probe_name}-data" >/dev/null; }
   # Accepted forms really start slapd and are stored as given.
-  retry_ok=('5 +|00:00:00:10' '5 3|01:02:03:04' '1 1 60 +|00:00:01:00' '999999 9999|23:23:59:59')
-  for pair in "${retry_ok[@]}"; do
-    r_ok="${pair%%|*}"
-    i_ok="${pair##*|}"
-    probe_start "${rpw[@]}" -e "LDAP_REPLICATION_RETRY=${r_ok}" -e "LDAP_REPLICATION_INTERVAL=${i_ok}"
-    if wait_ready "$probe_name"; then ok "retry '${r_ok}' / interval '${i_ok}': node starts"; else bad "retry '${r_ok}' / interval '${i_ok}': never ready"; fi
+  retry_ok=('5 +' '5 3' '1 1 60 +' '999999 9999')
+  for r_ok in "${retry_ok[@]}"; do
+    probe_start "${rpw[@]}" -e "LDAP_REPLICATION_RETRY=${r_ok}"
+    if wait_ready "$probe_name"; then ok "retry '${r_ok}': node starts"; else bad "retry '${r_ok}': never ready"; fi
     psl="$(syncrepl_list "$probe_name")"
-    check "retry '${r_ok}' / interval '${i_ok}': stored as given on both values" "2:2" \
-      "$(grep -c "retry=\"${r_ok}\"" <<<"$psl" || true):$(grep -c "interval=${i_ok}" <<<"$psl" || true)"
+    check "retry '${r_ok}': stored as given on both values" "2" "$(grep -c "retry=\"${r_ok}\"" <<<"$psl" || true)"
+    probe_done
+  done
+  # D536-1: LDAP_REPLICATION_INTERVAL is ignored, so no value of it, however odd, is stored.
+  interval_odd=('00:00:00:10' '00:00:00:10 provider=ldap://x:389' '10' '00:10' '00:00:00:00' '00:00:00:60' '00:24:00:00' '00:00:60:00' '0:0:0:10' '00:00:00:1x' '00:00:00:10:00' ' 00:00:00:10' '00:00:00:010')
+  for iv in "${interval_odd[@]}"; do
+    probe_start "${rpw[@]}" -e "LDAP_REPLICATION_INTERVAL=${iv}"
+    if wait_ready "$probe_name"; then ok "interval '${iv}': node starts"; else bad "interval '${iv}': never ready"; fi
+    psl="$(syncrepl_list "$probe_name")"
+    check "interval '${iv}': two values, no interval= and no extra text" "2:0" \
+      "$(nlines "$psl"):$(grep -c -E ' interval=|x:389' <<<"$psl" || true)"
     probe_done
   done
 
@@ -1523,6 +1545,8 @@ if want base; then
     dump() { cfg_dump "$1" | norm >"$2.cfg"; grep '^olcSyncrepl' "$2.cfg" >"$2.syncrepl" || true; }
     # D1: olcAccess values that do not mention the replication identity.
     base_norm() { grep -v -E '^olcAccess: ' "$1" || true; grep -i -E '^olcAccess: .*cn=replicator,' "$1" || true; }
+    # D536-1: a base image from before #536 still writes interval=; drop it from the BASE side only.
+    drop_interval() { sed 's/^\(olcSyncrepl: .*\) interval=00:00:00:10/\1/'; }
     # main-database olcAccess without {n} and without the replication rule
     acl_rest() { grep -E '^olcAccess: ' "$1" | grep -v -i 'cn=replicator,' | sed 's/^olcAccess: {[0-9]*}/olcAccess: /' || true; }
     # LDAP_REPLICATION_SESSIONLOG=100 below: a base image from before #524 always wrote it.
@@ -1562,7 +1586,7 @@ if want base; then
     run_prepare_pair new "$image" || exit 1
     for part in n1 n2; do
       [ -s "${work}/base.${part}.cfg" ] || bad "${part}: empty base dump"
-      if diff -u <(base_norm "${work}/base.${part}.cfg") <(base_norm "${work}/new.${part}.cfg") >"${work}/${part}.diff"; then
+      if diff -u <(base_norm "${work}/base.${part}.cfg" | drop_interval) <(base_norm "${work}/new.${part}.cfg") >"${work}/${part}.diff"; then
         ok "prepare ${part}: cn=config identical to the base image (olcAccess compared for the replication identity only, D1)"
       else
         bad "prepare ${part}: cn=config differs from the base image"
@@ -1576,7 +1600,7 @@ if want base; then
         head -n 40 "${work}/${part}.acl.diff" >&2
       fi
       [ -s "${work}/base.${part}.syncrepl" ] || bad "${part}: no olcSyncrepl rendered"
-      if diff -u "${work}/base.${part}.syncrepl" "${work}/new.${part}.syncrepl" >/dev/null; then
+      if diff -u <(drop_interval <"${work}/base.${part}.syncrepl") "${work}/new.${part}.syncrepl" >/dev/null; then
         ok "prepare ${part}: olcSyncrepl identical to the base image"
       else
         bad "prepare ${part}: olcSyncrepl differs from the base image"

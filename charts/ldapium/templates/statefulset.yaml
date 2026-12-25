@@ -209,8 +209,6 @@ spec:
             {{- end }}
             - name: LDAP_REPLICATION_RETRY
               value: {{ .Values.replication.retry | quote }}
-            - name: LDAP_REPLICATION_INTERVAL
-              value: {{ .Values.replication.interval | quote }}
             {{- if not (kindIs "invalid" .Values.replication.sessionlog) }}
             - name: LDAP_REPLICATION_SESSIONLOG
               value: {{ .Values.replication.sessionlog | int | quote }}

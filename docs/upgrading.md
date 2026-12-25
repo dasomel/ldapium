@@ -159,6 +159,14 @@ image/chart version bump.
 
 ### Unreleased
 
+#### `olcSyncrepl` loses `interval=` (#536)
+
+No action required. Each node rewrites its stored `olcSyncrepl` without `interval=` at its
+next start. `LDAP_REPLICATION_INTERVAL` and `replication.interval` are ignored; remove them
+when convenient. A `scripts/detect-config-drift.sh` baseline taken before the upgrade
+reports the changed lines once: take a new one. With several peers, a later peer's refresh
+can start some seconds after the first one has finished.
+
 #### A node's first copy of the data runs closed (#534)
 
 **Before this upgrade, on a multi-provider cluster: compare the entries of every node** (the

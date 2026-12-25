@@ -53,6 +53,8 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   opens. Before upgrading a multi-provider cluster, compare the DN list of every node
   ([guide](docs/upgrading.md#a-nodes-first-copy-of-the-data-runs-closed-534)). Data loaded
   offline must be marked with `echo done > .first-sync`.
+- `LDAP_REPLICATION_INTERVAL` and chart `replication.interval` are deprecated and ignored.
+  No action is needed; see Fixed.
 
 ### Security
 
@@ -95,6 +97,11 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   failing to connect or bind for `replicationPeerUnreachableFor` (default 10m). In a network
   partition the exporter keeps the last replication delta, so the lag and divergence alerts stayed
   quiet (#523).
+- Replication: `olcSyncrepl` no longer carries `interval=`. With `refreshAndPersist` it made a
+  node spin while catching up under writes: deletes and renames stalled, CPU stayed busy and the
+  node was slow to catch up. Every node's stored value is rewritten at its next start. With
+  several peers a later peer's refresh can start some seconds after the first one (#536; this
+  does not fix returned entries).
 
 ## [0.3.3] — 2026-12-15
 

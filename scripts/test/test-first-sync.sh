@@ -298,6 +298,13 @@ cell_clientops() {
   local i rc=0 out before after
   cluster_without 1
   midcopy 1
+  # the temporary slapd's only consumer: no reconnection (#534), no interval= (D536-1)
+  out="$(docker exec "$(node 1)" sh -c 'slapcat -n 0 -F /tmp/ldapium-tmp/first-sync.*/config -o ldif-wrap=no' | grep '^olcSyncrepl: ' || true)"
+  if has "$out" 'retry="86400 +"' && ! has "$out" ' interval='; then
+    ok "first-copy consumer: retry 86400 + and no interval="
+  else
+    bad "first-copy consumer: wrong retry or interval= ($(printf '%s' "$out" | sed 's/credentials="[^"]*"//'))"
+  fi
   before="$(search 1 -b "uid=alice,$base" -s base '*' '+' 2>/dev/null || true)"
   add_device 1 refused-write 2>/dev/null || rc=$?
   if [ "$rc" = 53 ]; then ok "client write while copying: refused (53)"; else bad "client write while copying: rc $rc"; fi
