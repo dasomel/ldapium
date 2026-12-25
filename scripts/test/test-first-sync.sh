@@ -230,7 +230,7 @@ midcopy() {
   shift
   wmem="$(docker exec "$(node "$(others "$v" | head -n 1)")" cat /proc/sys/net/ipv4/tcp_wmem)"
   for attempt in 1 2 3 4; do
-    for p in $(others "$v"); do send_buffer "$p" "4096 16384 32768"; done
+    for p in $(others "$v"); do send_buffer "$p" "4096 16384 32768" || bad "cannot set the send buffer of node $p"; done
     start "$v" --cpus "$cpus" --sysctl "net.ipv4.tcp_rmem=4096 16384 65536" "$@"
     c=0
     w=0
@@ -251,7 +251,7 @@ midcopy() {
       if [ "$c" = "$last" ]; then same=$((same + 1)); else same=0; fi
       last=$c
     done
-    for p in $(others "$v"); do send_buffer "$p" "$wmem"; done
+    for p in $(others "$v"); do send_buffer "$p" "$wmem" || bad "cannot restore the send buffer of node $p"; done
     if [ "$same" -ge 5 ] && [ "$c" -ge 1 ] && [ "$c" -lt "$total" ] && [ "$(times "$v" 'the copy has arrived')" = 0 ]; then
       printf 'node %s is mid-copy with %s of %s entries (attempt %s)\n' "$v" "$c" "$total" "$attempt"
       return 0
@@ -260,7 +260,7 @@ midcopy() {
     remove_node "$v"
     cpus="$(awk -v c="$cpus" 'BEGIN { printf "%.2f", c / 2 }')"
   done
-  bad "node $v: the copy finished before it could be caught, $attempt times ($c of $total)"
+  bad "node $v: no stable mid-copy state in $attempt attempts (last count $c of $total)"
   return 1
 }
 thaw() { local p; for p in $(others "$1"); do docker unpause "$(node "$p")" >/dev/null; done; }
