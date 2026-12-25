@@ -4,8 +4,8 @@ Copyright 2026 dasomel
 This product includes software developed by the OpenLDAP Project.
 
 The container images published by this project bundle binaries of OpenLDAP
-Software compiled from the official upstream source release with one carried
-syncrepl patch (image/patches/, also at /usr/share/doc/openldap/patches/); the
+Software compiled from the official upstream source release with two carried
+patches (image/patches/, also at /usr/share/doc/openldap/patches/); the
 binaries are therefore modified.
 
     OpenLDAP Software

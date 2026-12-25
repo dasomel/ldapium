@@ -66,7 +66,7 @@ jobs:
           echo "PASS: candidate is in $tag and release cooling window has elapsed"
           rm -rf "$tmp"
 
-      - name: Build stock OpenLDAP image without LDAPium retry_diff patch
+      - name: Build stock OpenLDAP image without LDAPium patches
         env:
           VERSION: ${{ inputs.openldap_version }}
           SHA256: ${{ inputs.openldap_sha256 }}
@@ -76,8 +76,9 @@ jobs:
             --build-arg OPENLDAP_VERSION="$VERSION" \
             --build-arg OPENLDAP_SHA256="$SHA256" \
             --build-arg APPLY_RETRY_DIFF_PATCH=false \
+            --build-arg APPLY_POOL_JOIN_PATCH=false \
             -t ldapium:stock image
-          test "$(docker image inspect ldapium:stock --format '{{ index .Config.Labels "io.ldapium.openldap.patches" }}')" = "false (ITS#10664 retry_diff); $VERSION + ldapium patches"
+          test "$(docker image inspect ldapium:stock --format '{{ index .Config.Labels "io.ldapium.openldap.patches" }}')" = "false (ITS#10664 retry_diff); false (ITS#8901 pool join); $VERSION + ldapium patches"
 
       - name: Race regression — plain attribute modifications
         env:
@@ -104,7 +105,7 @@ jobs:
             echo
             echo "- OpenLDAP: $VERSION"
             echo "- Reviewed upstream commit: $COMMIT"
-            echo "- Image: ldapium:stock (APPLY_RETRY_DIFF_PATCH=false)"
+            echo "- Image: ldapium:stock (APPLY_RETRY_DIFF_PATCH=false, APPLY_POOL_JOIN_PATCH=false)"
             echo "- Required: plain and password race tests both pass with zero persistent divergence."
             echo "- This workflow does not remove the carried patch or close #471."
           } >> "$GITHUB_STEP_SUMMARY"

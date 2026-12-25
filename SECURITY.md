@@ -21,8 +21,8 @@ configuration.
 
 Not in scope: vulnerabilities in OpenLDAP itself. Report those to
 [the OpenLDAP project](https://bugs.openldap.org/). This repo compiles upstream
-source plus the patches listed in `image/patches/` (since 0.3.0, one syncrepl
-fix; see `docs/legal.md`); a defect in one of those patches is in scope here.
+source plus the patches listed in `image/patches/` (syncrepl fix since 0.3.0, plus a
+thread-pool shutdown fix; see `docs/legal.md`); a defect in one of those patches is in scope here.
 Once a fix is released upstream, bumping the pinned version here is an ordinary
 issue, not a security report.
 

@@ -86,6 +86,11 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ### Fixed
 
+- slapd could crash (exit 139) while stopping: the thread pool was closed before its
+  threads had ended (#539). No data loss was found. It could also make a node's first copy
+  fail, so that the node started over or stayed down. The image carries a second patch,
+  `image/patches/openldap-2.6.16-its-pool-join.patch`, derived from upstream's ITS#8901
+  change. Releases up to 0.3.3 are affected.
 - Monitoring: new alert `LDAPiumReplicationPeerMissing` fires when a provider has writes of its own
   but a configured peer never received any (serverID 1-9). The lag and divergence alerts cannot
   see that case, because the exporter has no series for such a peer (#520).

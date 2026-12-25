@@ -1,0 +1,108 @@
+slapd could crash (SIGSEGV, exit 139) while stopping: ldapium issue #539.
+
+What: thread pool workers were created detached, and ldap_pvt_thread_pool_close()
+only waited for them to decrement ltp_open_count. They still ran pthread_exit()
+after that, including the thread-specific destructors.
+Why it crashes: back-mdb keeps its LMDB reader slot in such a key. After
+pool_close() returned, slapd closed the LMDB environment (unmapping the reader
+table) and unloaded back_mdb.so while mdb_env_reader_dest() was still running.
+
+Fix: workers are joinable. Every worker that leaves the pool joins the one that
+left before it, and pool_close() joins the last one.
+
+Origin: derived from upstream OpenLDAP commit
+fb41f6a14c5af5af0504eb6975dc2a9d94805a23 ("ITS#8901 tpool: use joinable threads
+instead of detached", Howard Chu; in 2.7, not in 2.6), OpenLDAP Public License
+2.8. Changed by LDAPium: upstream joins only the last worker and detaches the
+others, which can still be running their destructors. Here all of them are
+joined, so ldap_pvt_thread_detach() (commit 2fa6d246) is not needed.
+
+Remove when: the OpenLDAP release compiled here waits for every pool worker to
+end before pool_close() returns. The upstream change as cited above does not.
+
+--- a/libraries/libldap/tpool.c
++++ b/libraries/libldap/tpool.c
+@@ -176,6 +176,13 @@
+ 
+ 	/* Max pending + paused + idle tasks, negated when ltp_finishing */
+ 	int ltp_max_pending;
++
++	/* The last thread that left the pool, not yet joined. Each thread
++	 * that leaves joins the one before it, pool_close() joins this one.
++	 * Protected by ldap_pvt_thread_pool_mutex.
++	 */
++	int ltp_last_valid;
++	ldap_pvt_thread_t ltp_last;
+ };
+ 
+ static ldap_int_tpool_plist_t empty_pending_list =
+@@ -433,7 +440,7 @@
+ 		pq->ltp_open_count++;
+ 
+ 		if (0 != ldap_pvt_thread_create(
+-			&thr, 1, ldap_int_thread_pool_wrapper, pq))
++			&thr, 0, ldap_int_thread_pool_wrapper, pq))
+ 		{
+ 			/* couldn't create thread.  back out of
+ 			 * ltp_open_count and check for even worse things.
+@@ -846,7 +853,8 @@
+ 	struct ldap_int_thread_pool_s *pool, *pptr;
+ 	struct ldap_int_thread_poolq_s *pq;
+ 	ldap_int_thread_task_t *task;
+-	int i;
++	ldap_pvt_thread_t last;
++	int i, join_last;
+ 
+ 	if (tpool == NULL)
+ 		return(-1);
+@@ -897,6 +905,18 @@
+ 		ldap_pvt_thread_mutex_unlock(&pq->ltp_mutex);
+ 	}
+ 
++	/* ltp_open_count drops before a thread has ended: its thread-specific
++	 * destructors still run. Do not return until they are done, the
++	 * caller tears down what they use.
++	 */
++	ldap_pvt_thread_mutex_lock(&ldap_pvt_thread_pool_mutex);
++	join_last = pool->ltp_last_valid;
++	last = pool->ltp_last;
++	pool->ltp_last_valid = 0;
++	ldap_pvt_thread_mutex_unlock(&ldap_pvt_thread_pool_mutex);
++	if (join_last)
++		ldap_pvt_thread_join(last, NULL);
++
+ 	return(0);
+ }
+ 
+@@ -958,6 +978,8 @@
+ 	ldap_int_thread_userctx_t ctx, *kctx;
+ 	unsigned i, keyslot, hash;
+ 	int pool_lock = 0, freeme = 0;
++	ldap_pvt_thread_t prev;
++	int join_prev;
+ 
+ 	assert(pool != NULL);
+ 
+@@ -1070,6 +1092,12 @@
+ 	ldap_pvt_thread_pool_context_reset(&ctx);
+ 
+ 	thread_keys[keyslot].ctx = DELETED_THREAD_CTX;
++
++	/* before ltp_open_count drops, so pool_close() cannot miss us */
++	join_prev = pool->ltp_last_valid;
++	prev = pool->ltp_last;
++	pool->ltp_last = ctx.ltu_id;
++	pool->ltp_last_valid = 1;
+ 	ldap_pvt_thread_mutex_unlock(&ldap_pvt_thread_pool_mutex);
+ 
+ 	pq->ltp_open_count--;
+@@ -1092,6 +1120,9 @@
+ 		LDAP_FREE(pq->ltp_free);
+ 		pq->ltp_free = NULL;
+ 	}
++	/* no lock is held here, and the previous thread needs none */
++	if (join_prev)
++		ldap_pvt_thread_join(prev, NULL);
+ 	ldap_pvt_thread_exit(NULL);
+ 	return(NULL);
+ }

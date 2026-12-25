@@ -398,6 +398,16 @@ and the `io.ldapium.openldap.patches` label names them.
   `upstream-its-watch.yml` workflow checks ITS status, the `retry_diff` code on
   the upstream master and 2.6 branches, and the latest 2.6 release; changes are
   reported on #471 for maintainer review. The watcher does not change the patch.
+- `openldap-2.6.16-its-pool-join.patch` (#539): `ldap_pvt_thread_pool_close()`
+  returned while detached workers were still ending, so slapd could crash (exit
+  139) while stopping, when `back_mdb` was unloaded under LMDB's thread-key
+  destructor. Workers are now joinable and all of them are joined. Derived from
+  the upstream 2.7 change for
+  [ITS#8901](https://bugs.openldap.org/show_bug.cgi?id=8901), which joins only
+  the last worker; the patch header records the difference. Rebase it on the next
+  OpenLDAP bump, or drop it once the compiled release waits for every worker.
+  `scripts/test/test-slapd-stop.sh` fails on an image built with
+  `--build-arg APPLY_POOL_JOIN_PATCH=false`.
 
 ## Replication
 

@@ -131,6 +131,9 @@ jobs:
           SHARD: long
         run: ./scripts/test/test-first-sync.sh ldapium:e2e
 
+      - name: slapd stops without crashing, also inside a first copy — #539
+        run: ./scripts/test/test-slapd-stop.sh ldapium:e2e
+
       - name: Returning provider loses no change (2 and 3 providers) — #524
         run: ./scripts/test/test-replication-sessionlog-loss.sh ldapium:e2e
 
