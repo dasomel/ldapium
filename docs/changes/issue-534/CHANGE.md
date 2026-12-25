@@ -69,7 +69,10 @@ good entries. An interruption during the copy has the same effect.
   `first-sync-copying` while the node is closed and every peer answers, set in one place
   (the end of each round of peer queries, which precedes every closed slapd); the chart's
   readiness probe reads it. Before this, a pod was Ready while closed (kind: `helm --wait`
-  returned and a `cn=config` write got 53). With a peer unanswered the pod stays Ready:
+  returned and a `cn=config` write got 53). The marker appears only after a round in which
+  every peer answered and goes when a peer has been silent in 3 rounds over 10 s, or 2 over
+  25 s: one probe success keeps a pod Ready for 30 s, so a single slow or restarting peer must
+  not remove it (seen once on kind). With a peer away the pod becomes Ready:
   with OrderedReady the missing pod may be created, or a peer changed by a rolling update,
   only after this one is Ready. Cost: a new cluster of three or more (pod 1) and a scale-up
   from standalone (pods 1 and 2, about 20 s on kind) have Ready pods that refuse clients; a

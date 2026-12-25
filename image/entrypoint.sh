@@ -1684,6 +1684,8 @@ fs_ask() {
   fi
   printf '%s %s %s %s\n' "$fa_state" "$(printf '%03d' "$2")" "$1" "$fa_why" > "$fs_tmp/peer.$2"
 }
+fs_silent_rounds=0 # D534-16: rounds in a row with a peer unanswered, while the marker is there
+fs_answered_at=0   # when every peer last answered
 # fs_round: ask every other peer at once. Sets fp_rid/fp_url/fp_own/fp_pos (the complete
 # peer with the highest CSN of this serverID, or empty), fp_max (that CSN over every peer
 # that holds a copy) and fp_down (peers without a usable answer, with the reason).
@@ -1737,9 +1739,22 @@ fs_round() {
     esac
   done
   # D534-16: a closed node is not Ready while every peer answers. Every closed slapd starts
-  # after a round, so no probe sees one without this. With a peer away it stays Ready: an
-  # ordered rollout may need that to create the missing pod.
-  if [ -z "$fp_down" ]; then : > "$FS_COPYING"; else rm -f "$FS_COPYING"; fi
+  # after a round, so no probe sees one without this. With a peer away it becomes Ready: an
+  # ordered rollout may need that to create the missing pod. One slow or restarting peer must
+  # not do that (a single probe success keeps a pod Ready for 30 s), so the peer has to be
+  # silent in 3 rounds over 10 s, or in 2 over 25 s when rounds are slow.
+  if [ -z "$fp_down" ]; then
+    : > "$FS_COPYING"
+    fs_silent_rounds=0
+    fs_answered_at=$(date +%s)
+  elif [ -e "$FS_COPYING" ]; then
+    fs_silent_rounds=$((fs_silent_rounds + 1))
+    fr_away=$(($(date +%s) - fs_answered_at))
+    if { [ "$fs_silent_rounds" -ge 3 ] && [ "$fr_away" -ge 10 ]; } ||
+      { [ "$fs_silent_rounds" -ge 2 ] && [ "$fr_away" -ge 25 ]; }; then
+      rm -f "$FS_COPYING"
+    fi
+  fi
 }
 
 # D534-8: a stored contextCSN alone does not prove a complete copy: a provider can itself be
