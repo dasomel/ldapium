@@ -515,8 +515,10 @@ check "clean admin-mode volume: identity rule is the first rule" "olcAccess: ${w
 docker rm -f "$rv" >/dev/null
 
 # Refusals that must happen before ANY state change on a fresh volume.
+fresh_n=0 # a counter, not $RANDOM: the names must not repeat within one run
 fresh_refuse() { # label fragment env...
-  local label="$1" want="$2" out rc w=0 state name="ldapium-ridprep-f${RANDOM}-${suffix}" listing
+  fresh_n=$((fresh_n + 1))
+  local label="$1" want="$2" out rc w=0 state name="ldapium-ridprep-f${fresh_n}-${suffix}" listing
   shift 2
   reg_containers+=("$name")
   reg_vols+=("${name}-cfg" "${name}-data")
