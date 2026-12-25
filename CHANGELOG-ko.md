@@ -78,6 +78,11 @@ English | **한국어**
 
 ### Fixed
 
+- slapd가 종료 중에 충돌(exit 139)할 수 있었습니다. 스레드 풀이 스레드가 모두 끝나기 전에 닫혔기
+  때문입니다(#539). 데이터 유실은 발견되지 않았습니다. 노드의 첫 복사가 실패해 처음부터 다시 하거나
+  노드가 내려간 채 남을 수도 있었습니다. 이미지에 두 번째 패치
+  `image/patches/openldap-2.6.16-its-pool-join.patch`(업스트림 ITS#8901 변경에서 파생)를 포함합니다.
+  0.3.3까지의 릴리스가 해당합니다.
 - 모니터링: 새 경보 `LDAPiumReplicationPeerMissing`은 provider에 자체 쓰기가 있는데 설정된 peer가 이를 한 번도
   받지 못했을 때 울립니다(serverID 1-9). exporter에 그런 peer의 series가 없어 지연·불일치 경보로는 알 수
   없던 경우입니다(#520).

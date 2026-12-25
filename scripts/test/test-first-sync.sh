@@ -276,6 +276,33 @@ EOF
   [ -n "$b" ] && [ -n "$d" ] && [[ "$a" < "$d" ]] && [[ "$c" < "$b" ]]
 }
 
+# start_overlapping <docker run args...>: start the empty nodes 1 and 2 so that their first
+# copies run at the same time, whatever the speed of the machine: node 1 is held mid-copy
+# until node 2 copies too. Node 2 is not slowed, and the hold ends after 25s at the latest
+# (the consumer keepalive).
+start_overlapping() {
+  local w held cpus="$victim_cpus" attempt
+  for attempt in 1 2 3 4; do
+    start 1 --cpus "$cpus" "$@"
+    w=0
+    until has "$(logs 1)" "first synchronisation: copying from"; do
+      [ "$w" -lt 600 ] || { bad "node 1 never started copying"; logs 1 | tail -8 >&2; return 1; }
+      sleep 0.2
+      w=$((w + 1))
+    done
+    docker pause "$(node 1)" >/dev/null
+    has "$(logs 1)" "the copy has arrived" || break
+    docker unpause "$(node 1)" >/dev/null
+    remove_node 1
+    cpus="$(awk -v c="$cpus" 'BEGIN { printf "%.2f", c / 2 }')"
+    [ "$attempt" -lt 4 ] || { bad "node 1: the copy finished before it could be held, $attempt times"; return 1; }
+  done
+  start 2 "$@"
+  held=$SECONDS
+  until has "$(logs 2)" "first synchronisation: copying from" || [ $((SECONDS - held)) -ge 25 ]; do sleep 0.2; done
+  docker unpause "$(node 1)" >/dev/null
+}
+
 interrupted() { # victim kill|stop
   local v="$1"
   cluster_without "$v"
@@ -688,8 +715,7 @@ cell_twodedicated() {
   remove_node 1
   remove_node 2
   args+=(-e LDAP_REPLICATION_IDENTITY=dedicated -e "LDAP_REPLICATION_PASSWORD=${idpw}")
-  start 1 --cpus "$victim_cpus" "${args[@]}"
-  start 2 --cpus "$victim_cpus" "${args[@]}"
+  start_overlapping "${args[@]}" || return 0
   serving 1 300 || return 0
   serving 2 300 || return 0
   if overlapped 1 2; then ok "condition met: both nodes copied at the same time"; else bad "condition not met: the two copies did not overlap"; fi
@@ -1544,8 +1570,7 @@ cell_two() {
   cluster_without 1
   docker rm -f "$(node 2)" >/dev/null
   remove_node 2
-  start 1 --cpus "$victim_cpus"
-  start 2 --cpus "$victim_cpus"
+  start_overlapping || return 0
   serving 1 300
   serving 2 300
   if overlapped 1 2; then ok "condition met: both nodes copied at the same time"; else bad "condition not met: the two copies did not overlap"; fi

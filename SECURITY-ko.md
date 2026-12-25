@@ -30,7 +30,7 @@ English | **한국어**
 
 ## 범위
 
-이 프로젝트의 패키징, Helm chart, 관리 UI, CI/CD 및 공급망 구성에 대한 취약점은 프로젝트 범위에 포함됩니다. OpenLDAP 서버 자체의 구현 취약점은 [OpenLDAP 프로젝트](https://bugs.openldap.org/)에 신고하십시오. 이 저장소는 업스트림 소스에 `image/patches/`의 패치(0.3.0부터 syncrepl 수정 1건, `docs/legal-ko.md` 참고)를 적용해 컴파일하며, 그 패치의 결함은 이 프로젝트 범위입니다. 업스트림 수정이 릴리스된 뒤 고정 버전을 올리는 일은 보안 신고가 아니라 일반 issue입니다.
+이 프로젝트의 패키징, Helm chart, 관리 UI, CI/CD 및 공급망 구성에 대한 취약점은 프로젝트 범위에 포함됩니다. OpenLDAP 서버 자체의 구현 취약점은 [OpenLDAP 프로젝트](https://bugs.openldap.org/)에 신고하십시오. 이 저장소는 업스트림 소스에 `image/patches/`의 패치(0.3.0부터 syncrepl 수정, 그리고 스레드 풀 종료 수정. `docs/legal-ko.md` 참고)를 적용해 컴파일하며, 그 패치의 결함은 이 프로젝트 범위입니다. 업스트림 수정이 릴리스된 뒤 고정 버전을 올리는 일은 보안 신고가 아니라 일반 issue입니다.
 
 ## 지원 버전
 
