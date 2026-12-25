@@ -330,11 +330,25 @@ image, compare the counts of all nodes before you use it, especially with seed f
 A replicated node stays closed until its copy is complete
 ([how it works](../image/README.md#the-first-copy-of-the-data)).
 
-On Kubernetes such a pod is not Ready while every peer answers, and an ordered rollout does
-not go on past it. If the fix is a change of the chart values (for example a larger
-`ldap.dbMaxSize`), run `helm upgrade` with the new values and then delete the stuck pod
-(`kubectl -n <ns> delete pod <pod>`): the StatefulSet does not replace a pod that is not
-Ready by itself. `kubectl exec` works on it, also for the confirmation below.
+On Kubernetes such a pod is not Ready while every peer answers, and the rolling update
+does not go on past it: the StatefulSet does not replace a pod that is not Ready by itself.
+To get a changed template onto it, run `helm upgrade` (or `helm rollback <release>
+<revision>`) and then delete the stuck pod; it comes back with the new template:
+
+```bash
+kubectl -n <ns> delete pod <pod>
+```
+
+Settings that are stored when the node is created, such as `ldap.dbMaxSize`, are only
+applied to empty volumes. For those, and only for a pod that never finished its copy (its
+log says `stays closed`; another node holds the directory), delete its claims too:
+
+```bash
+kubectl -n <ns> delete pvc config-<pod> data-<pod> --wait=false
+kubectl -n <ns> delete pod <pod>
+```
+
+`kubectl exec` works on a pod that is not Ready, also for the confirmation below.
 
 By log line:
 

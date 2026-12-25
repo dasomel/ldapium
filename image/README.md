@@ -570,7 +570,7 @@ What a closed node answers. Do not take these as statements about the directory:
 | anonymous | write | refused (`8`) |
 | anonymous | anonymous bind, whoami | success |
 | a user | simple bind, also with the correct password | `49` (slapd cannot be told to answer `53` without also refusing the peers' bind) |
-| admin rootDN | bind | success |
+| admin rootDN | bind | success; `49` while the node has no peer to copy from and keeps a partial copy, and while the finished copy is flushed (that `slapd` holds no root password) |
 | admin rootDN | search, compare | what has been copied so far: `32` for an entry that is not here yet |
 | admin rootDN | write | `53` |
 

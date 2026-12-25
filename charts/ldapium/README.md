@@ -125,10 +125,17 @@ otherwise it waits (issue #528). While it waits the pod **is Ready**, so that
   ([how](../../docs/troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data)).
 
 A new or rebuilt pod stays closed until it holds a complete copy of the data (#534): it
-accepts no client operations and no peer replicates from it. While the copy runs and every
-peer answers, the pod is **not Ready**; while it waits for a peer that does not answer (for
-example the next pod of a scale-up, which is not created yet) it is Ready, so an ordered
-rollout is never blocked, and clients that reach it get no data and `49` or `53`. A pod
+accepts no client operation and no peer replicates from it. While every peer answers, such
+a pod is **not Ready**, so the client Service leaves it out. While a peer does not answer
+(for example the next pod of a scale-up, which is not created yet) it is Ready, because an
+ordered rollout may need that; clients that reach it get `53`, or `49` for a user's bind
+([all answers](../../image/README.md#the-first-copy-of-the-data)). A peer that goes away is
+noticed after about 15 to 45 seconds; one that vanishes while the copy is being compared
+with it only when that query ends, up to 10 minutes. Ready and `helm install --wait` are
+not proof that every pod is open.
+
+A pod that is closed and not Ready holds a rolling update
+([the way out](../../docs/troubleshooting.md#an-unfinished-first-synchronisation)). A pod
 that logs `WAITING` names the reason; only after reading
 [The first copy of the data](../../image/README.md#the-first-copy-of-the-data):
 `kubectl -n <ns> exec <pod> -c openldap -- touch /var/lib/openldap/run/confirm-first-sync`.

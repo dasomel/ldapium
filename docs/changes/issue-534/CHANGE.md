@@ -72,7 +72,10 @@ good entries. An interruption during the copy has the same effect.
   returned and a `cn=config` write got 53). The marker appears only after a round in which
   every peer answered and goes when a peer has been silent in 3 rounds over 10 s, or 2 over
   25 s: one probe success keeps a pod Ready for 30 s, so a single slow or restarting peer must
-  not remove it (seen once on kind). With a peer away the pod becomes Ready:
+  not remove it (seen once on kind). Bound: about 15 s for refused connections, 26 s for
+  hanging ones, 45 s when every query runs into its time limit; a peer that vanishes during a
+  comparison listing delays the next round by up to the 600 s query limit. A clock that
+  stepped back does not extend it. With a peer away the pod becomes Ready:
   with OrderedReady the missing pod may be created, or a peer changed by a rolling update,
   only after this one is Ready. Cost: a new cluster of three or more (pod 1) and a scale-up
   from standalone (pods 1 and 2, about 20 s on kind) have Ready pods that refuse clients; a
