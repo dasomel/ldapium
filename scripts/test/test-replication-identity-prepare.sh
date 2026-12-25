@@ -141,11 +141,41 @@ docker run --rm --user 0 -v "${certs}:/certs" --entrypoint chown "$image" -R 999
 docker run --rm --user 0 -v "${certs}:/certs" --entrypoint chmod "$image" 600 /certs/k.pem
 tls=(-v "${certs}:/certs:ro" -e LDAP_TLS_ENABLED=true -e LDAP_TLS_CERT_FILE=/certs/c.pem -e LDAP_TLS_KEY_FILE=/certs/k.pem)
 
+# D536-1: no stored olcSyncrepl carries interval=.
+no_interval() { # label node
+  local sl
+  sl="$(cfg_dump "$2" | grep '^olcSyncrepl: ' || true)"
+  check "$1: one olcSyncrepl value, without interval=" "1:0" \
+    "$(grep -c . <<<"$sl" || true):$(grep -c -E ' interval=|x:389' <<<"$sl" || true)"
+}
+# Stop the node and put back the value an older image stored.
+store_interval() { # node
+  local n
+  docker stop -t 30 "$1" >/dev/null
+  docker run --rm --entrypoint sh -v "$1-cfg:/etc/openldap/slapd.d" -v "$1-data:/var/lib/openldap/data" -v "${certs}:/certs:ro" "$image" -c '
+    set -e
+    { printf "dn: olcDatabase={1}mdb,cn=config\nchangetype: modify\nreplace: olcSyncrepl\n"
+      slapcat -n 0 -F /etc/openldap/slapd.d -o ldif-wrap=no |
+        sed -n "/^olcSyncrepl: /s/ retry=\"[^\"]*\"/& interval=00:00:00:10/p"
+    } | slapmodify -n 0 -F /etc/openldap/slapd.d' >/dev/null
+  n="$(docker run --rm --entrypoint slapcat -v "$1-cfg:/etc/openldap/slapd.d" -v "$1-data:/var/lib/openldap/data" -v "${certs}:/certs:ro" "$image" -n 0 -F /etc/openldap/slapd.d -o ldif-wrap=no | grep -c '^olcSyncrepl: .* interval=' || true)"
+  check "precondition: $1 stores interval= like an older image" "1" "$n"
+}
+
 # --- Part 1: fresh volume (serverID 2) and existing volume (serverID 1) ------
 start_node "$n1" 1 "${tls[@]}"
 confirm_new "$n1" || { bad "n1 (admin) never ready"; exit 1; }
 add_user "$n1" alice
 add_user "$n1" bob
+no_interval "admin mode, fresh volume" "$n1"
+# An older stored value, and LDAP_REPLICATION_INTERVAL with option text: neither is stored.
+store_interval "$n1"
+docker rm "$n1" >/dev/null
+start_node "$n1" 1 "${tls[@]}" -e 'LDAP_REPLICATION_INTERVAL=00:00:00:10 provider=ldap://x:389'
+poll created "$n1" || { bad "n1 (admin, restart) never ready"; exit 1; }
+no_interval "admin mode, restart over a stored interval=" "$n1"
+check "LDAP_REPLICATION_INTERVAL set: one log line says it is ignored" "1" \
+  "$(docker logs "$n1" 2>&1 | grep -c 'LDAP_REPLICATION_INTERVAL is deprecated and ignored' || true)"
 
 probe() { # node -> deterministic behaviour summary of anonymous, user and admin access
   local n="$1" rc=0 out=""
@@ -189,6 +219,8 @@ acl_list "$n2" >"${work}/n2.acl"
 check "fresh volume: first olcAccess rule is the identity rule" "olcAccess: ${want_acl}" "$(head -n 1 "${work}/n2.acl")"
 check "fresh volume: identity rule stored exactly once" "1" "$(grep -c "$iddn" "${work}/n2.acl" || true)"
 check "fresh volume: olcLimits stored" "olcLimits: {0}${want_lim}" "$(lim_list "$n2" | head -n 1)"
+no_interval "prepare mode, fresh volume" "$n2"
+check "LDAP_REPLICATION_INTERVAL unset: nothing logged about it" "0" "$(grep -c 'LDAP_REPLICATION_INTERVAL' <<<"$n2log" || true)"
 check "fresh volume: olcSyncrepl still binds as the admin DN" "1" "$(cfg_dump "$n2" | grep '^olcSyncrepl' | grep -c "binddn=\"${admin}\"" || true)"
 check "fresh volume: hashes replicate to the prepared node" "1" "$(asearch "$n2" -b "$base" '(uid=alice)' userPassword | grep -c '^userPassword' || true)"
 probe "$n2" >"${work}/n2.probe"
@@ -208,13 +240,15 @@ check "second start: installed only once across both starts" "1" "$(grep -c 'ins
 
 # Existing admin-mode volume restarted with prepare.
 users_before="$(asearch "$n1" -b "$base" '(objectClass=inetOrgPerson)' uid | sed -n 's/^uid: //p' | sort | tr '\n' ' ')"
-docker rm -f "$n1" >/dev/null
+store_interval "$n1"
+docker rm "$n1" >/dev/null
 start_node "$n1" 1 "${tls[@]}" -e LDAP_REPLICATION_IDENTITY=prepare
 wait_ready "$n1" || { bad "n1 (prepare, existing volume) never ready"; docker logs "$n1" 2>&1 | tail -n 15 >&2; exit 1; }
 acl_list "$n1" >"${work}/n1.prepare.acl"
 check "existing volume: first olcAccess rule is the identity rule" "olcAccess: ${want_acl}" "$(head -n 1 "${work}/n1.prepare.acl")"
 check "existing volume: olcLimits stored" "olcLimits: {0}${want_lim}" "$(lim_list "$n1" | head -n 1)"
 check "existing volume: data intact" "$users_before" "$(asearch "$n1" -b "$base" '(objectClass=inetOrgPerson)' uid | sed -n 's/^uid: //p' | sort | tr '\n' ' ')"
+no_interval "prepare mode, restart over a stored interval=" "$n1"
 check "existing volume: olcSyncrepl still binds as the admin DN" "1" "$(cfg_dump "$n1" | grep '^olcSyncrepl' | grep -c "binddn=\"${admin}\"" || true)"
 probe "$n1" >"${work}/n1.prepare.probe"
 check "existing volume: probes identical before and after prepare" "$(cat "${work}/n1.admin.probe")" "$(cat "${work}/n1.prepare.probe")"
