@@ -2,7 +2,7 @@
 
 - Change class: `D` (replication semantics / data safety)
 - Related issue: [#534](https://github.com/dasomel/ldapium/issues/534) (P0); stacked on #533 (#528)
-- Status: `Implemented on branch fix/first-copy-closed; review pending`
+- Status: `Implemented; security and data-safety reviews passed`
 
 ## Problem
 
@@ -35,8 +35,7 @@ good entries. An interruption during the copy has the same effect.
   copy. An entry that is missing or older here, although this node already claims it (its
   contextCSN covers the peer's entryCSN, or neither node's contextCSN names that serverID),
   keeps the node closed with a message; nothing is chosen automatically. It opens only if each
-  of those peers was compared in a completed look with nothing missing, or two completed
-  looks 5 s apart share no missing DN. Not proven, so closed and tried again 30 s later:
+  of those peers was compared in one completed look with nothing missing (D534-15). Not proven, so closed and tried again 30 s later:
   no peer to compare with, a listing or local read that fails or lacks the suffix entry or
   an entryCSN, no local contextCSN, too little free space in /tmp, or a peer that changes
   during the comparison. The same one-shot confirmation overrides it. Both listings stream
