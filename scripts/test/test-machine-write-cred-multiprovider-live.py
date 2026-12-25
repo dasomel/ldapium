@@ -420,7 +420,7 @@ def main():
   probe = f'to dn.exact="cn=cfgprobe-{secrets.token_hex(3)},{BASE_DN}" by * break'
   before_b = olc_access(B)
   ensure(A.config_tool('ldapmodify', [], f'dn: {main_db[A.name]}\nchangetype: modify\nadd: olcAccess\nolcAccess: {probe}\n').returncode == 0, 'probe rule on A')
-  time.sleep(15)   # past LDAP_REPLICATION_INTERVAL (10 s); refreshAndPersist would be immediate
+  time.sleep(15)   # margin for a replicated change to arrive; refreshAndPersist would be immediate
   seen_a = any(probe in x for x in olc_access(A))
   live.check(seen_a, 'M4 the probe olcAccess rule is present on A (read back)')
   seen_b = any(probe in x for x in olc_access(B))

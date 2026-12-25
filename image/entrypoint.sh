@@ -942,7 +942,8 @@ if [ "$LDAP_REPLICATION_ENABLED" = "true" ] || [ "$LDAP_REPLICATION_ENABLED" = "
   # D536-1 (docs/changes/replication-interval): no interval= in olcSyncrepl. It only has a
   # meaning for refreshOnly, and with refreshAndPersist its presence makes OpenLDAP 2.6 use
   # 0: slapd then spins while a catch-up refresh runs under writes, which stalls deletes
-  # and renames. Cost: with several peers a later refresh can start a few seconds later.
+  # and renames. Cost: with several peers the next refresh may wait for slapd's listener to
+  # wake: usually it starts at once, at most about a minute later (measured max 24.8 s).
   [ -z "${LDAP_REPLICATION_INTERVAL:-}" ] ||
     log "LDAP_REPLICATION_INTERVAL is deprecated and ignored: olcSyncrepl has no interval= (refreshAndPersist does not use it)"
 
@@ -1554,7 +1555,7 @@ fs_start() {
     fss_retry='86400 +'
     [ "${2:-}" != resume ] || fss_retry='5 +'
     printf '%s\n' "$fs_consumers" | grep "^olcSyncrepl: rid=$1 " |
-      sed -e "s/ retry=\"[^\"]*\"/ retry=\"${fss_retry}\"/" \
+      sed -e "s/ type=refreshAndPersist retry=\"[^\"]*\"/ type=refreshAndPersist retry=\"${fss_retry}\"/" \
         -e 's/$/ keepalive=10:3:5/' > "$FS_DIR/consumer"
     [ -s "$FS_DIR/consumer" ] || die "first synchronisation: no consumer for rid $1"
   else

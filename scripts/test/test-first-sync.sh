@@ -478,9 +478,11 @@ stays_closed() { # label
 }
 cell_unlisted() {
   local n
-  local args=(-e "LDAP_REPLICATION_BIND_DN=uid=repl,$base" -e LDAP_REPLICATION_PASSWORD=replPassword534 -e LDAP_REPLICATION_SESSIONLOG=0)
+  # the first copy must arrive with a password that ends like the start of a consumer option
+  local rpw="replPassword534 retry="
+  local args=(-e "LDAP_REPLICATION_BIND_DN=uid=repl,$base" -e "LDAP_REPLICATION_PASSWORD=$rpw" -e LDAP_REPLICATION_SESSIONLOG=0)
   cluster_without 1
-  printf 'dn: uid=repl,%s\nchangetype: add\nobjectClass: inetOrgPerson\nuid: repl\ncn: repl\nsn: r\nuserPassword: replPassword534\n' "$base" | modify 2
+  printf 'dn: uid=repl,%s\nchangetype: add\nobjectClass: inetOrgPerson\nuid: repl\ncn: repl\nsn: r\nuserPassword: %s\n' "$base" "$rpw" | modify 2
   until search 3 -b "uid=repl,$base" -s base 1.1 >/dev/null 2>&1; do sleep 1; done
 
   paged 3 add
