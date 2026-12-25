@@ -48,7 +48,7 @@ docker build -q -t "$shim" --build-arg DEBIAN="$debian" --build-arg IMAGE="$imag
 ARG DEBIAN
 ARG IMAGE
 FROM ${DEBIAN} AS shim
-RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev
+RUN apt-get -o Acquire::Retries=3 update && apt-get -o Acquire::Retries=3 install -y --no-install-recommends gcc libc6-dev
 COPY slowexit.c /slowexit.c
 RUN gcc -shared -fPIC -O2 -Wall -Werror -o /slowexit.so /slowexit.c
 FROM ${IMAGE}

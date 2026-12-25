@@ -109,6 +109,9 @@ jobs:
       - name: Paged-search total opt-in (LDAP_PAGED_TOTAL_LIMIT) — #215
         run: ./scripts/test/test-paged-total-limit.sh ldapium:e2e
 
+      - name: slapd stops without crashing, also inside a first copy — #539
+        run: ./scripts/test/test-slapd-stop.sh ldapium:e2e
+
       - name: Wiped serverID-1 node resyncs without peer data loss — #206
         run: ./scripts/test/test-wiped-node-resync.sh ldapium:e2e
 
@@ -130,9 +133,6 @@ jobs:
           RECHECK: "30"
           SHARD: long
         run: ./scripts/test/test-first-sync.sh ldapium:e2e
-
-      - name: slapd stops without crashing, also inside a first copy — #539
-        run: ./scripts/test/test-slapd-stop.sh ldapium:e2e
 
       - name: Returning provider loses no change (2 and 3 providers) — #524
         run: ./scripts/test/test-replication-sessionlog-loss.sh ldapium:e2e

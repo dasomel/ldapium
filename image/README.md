@@ -400,8 +400,11 @@ and the `io.ldapium.openldap.patches` label names them.
   reported on #471 for maintainer review. The watcher does not change the patch.
 - `openldap-2.6.16-its-pool-join.patch` (#539): `ldap_pvt_thread_pool_close()`
   returned while detached workers were still ending, so slapd could crash (exit
-  139) while stopping, when `back_mdb` was unloaded under LMDB's thread-key
-  destructor. Workers are now joinable and all of them are joined. Derived from
+  139) while stopping: closing the database (`mdb_env_close0`) unmapped the LMDB
+  reader table while a worker's thread-key destructor was still writing to it.
+  Workers are now joinable and all of them are joined, so a stop waits for a stuck
+  thread, bounded only by the container's stop timeout. Workers of a queue removed
+  by lowering `olcThreadQueues` at runtime are not covered. Derived from
   the upstream 2.7 change for
   [ITS#8901](https://bugs.openldap.org/show_bug.cgi?id=8901), which joins only
   the last worker; the patch header records the difference. Rebase it on the next
