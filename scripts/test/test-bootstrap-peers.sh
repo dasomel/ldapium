@@ -88,6 +88,15 @@ ready() {
   bad "node $1 never became ready"
   logs "$1" | tail -20 >&2
 }
+# On a failure: whether each node still runs, and what its entrypoint last said.
+node_states() {
+  local i l
+  for i in 1 2 3; do
+    printf 'node %s: %s\n' "$i" "$(docker inspect -f '{{.State.Status}}, exit code {{.State.ExitCode}}, OOMKilled {{.State.OOMKilled}}' "$(node "$i")" 2>&1)" >&2
+    l="$(logs "$i" || true)"
+    printf '%s\n' "$l" | grep -a entrypoint | tail -20 >&2 || true
+  done
+}
 # rc of an admin base search: 0 has the directory, 32 empty, 49 waiting.
 admin_rc() {
   local rc=0
@@ -145,6 +154,7 @@ converged() { # label: equal DNs, attributes, entryCSN and contextCSN, again aft
     if [ "$w" -ge 120 ]; then
       bad "$1: nodes never converged"
       for i in 1 2 3; do printf 'node %s: %s entries\n' "$i" "$(dns "$(dump "$i")" | grep -c . || true)" >&2; done
+      node_states
       return 1
     fi
     sleep 2
@@ -165,7 +175,7 @@ cluster() { # [docker run args...]
   for i in 1 2 3; do start "$i" "$@"; done
   for i in 1 2 3; do ready "$i"; done
   has_dir 1 120 || { bad "cluster: no directory"; logs 1 | tail >&2; exit 1; }
-  peers_have_dir || { bad "cluster: peers never got the directory"; exit 1; }
+  peers_have_dir || { bad "cluster: peers never got the directory"; node_states; exit 1; }
   for i in 1 2 3; do add_device "$i" "seed$i"; done
   local w=0
   until same_on_all && [ "$(dns "$same_dump" | grep -c 'cn=seed')" = 3 ]; do
@@ -229,7 +239,7 @@ late() { # label seconds: a new cluster whose peers come that much later
   ready 2
   ready 3
   has_dir 1 120 || bad "$1: node 1 never created the directory"
-  peers_have_dir || bad "$1: peers never got the directory"
+  peers_have_dir || { bad "$1: peers never got the directory"; node_states; }
   add_device 3 late-write
   converged "$1" || true
   if has "$(logs 1)" "loading base DN"; then ok "$1: node 1 created the directory once every peer was up"; else bad "$1: no creation"; fi
