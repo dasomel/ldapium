@@ -120,14 +120,14 @@ is meant to be deployable commercially without obligations beyond attribution.
 
 ## Bundled in the server image
 
-The image compiles OpenLDAP from the upstream source release plus one carried
-syncrepl patch (image/patches/, also in the image at
+The image compiles OpenLDAP from the upstream source release plus two carried
+patches (image/patches/, also in the image at
 /usr/share/doc/openldap/patches/), so the binaries are modified. See [NOTICE](NOTICE) and
 [docs/OPENLDAP-PUBLIC-LICENSE-2.8.txt](docs/OPENLDAP-PUBLIC-LICENSE-2.8.txt).
 
 | Component | Version | License |
 |---|---|---|
-| OpenLDAP Software | ${OPENLDAP_VERSION} + 1 patch | OpenLDAP Public License 2.8; modified (syncrepl fix) |
+| OpenLDAP Software | ${OPENLDAP_VERSION} + 2 patches | OpenLDAP Public License 2.8; modified (syncrepl fix, thread-pool shutdown fix) |
 | Debian base (\`debian:trixie-slim\`) | rolling | Various; redistributed unmodified |
 | OpenSSL, Cyrus SASL, libargon2 | as packaged by Debian | Apache-2.0 / BSD-style / CC0-1.0 |
 
