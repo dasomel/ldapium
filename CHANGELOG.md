@@ -100,8 +100,9 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 - Replication: `olcSyncrepl` no longer carries `interval=`. With `refreshAndPersist` it made a
   node spin while catching up under writes: deletes and renames stalled, CPU stayed busy and the
   node was slow to catch up. Every node's stored value is rewritten at its next start. With
-  several peers a later peer's refresh can start some seconds after the first one (#536; this
-  does not fix returned entries).
+  several peers, the next peer's refresh after the first one usually starts at once, but can
+  be up to about a minute late (measured maximum 24.8 s) (#536; this does not fix returned
+  entries).
 
 ## [0.3.3] — 2026-12-15
 

@@ -20,8 +20,9 @@ stop (one run over 180 s) and 38-196 s of CPU, against 5-6 s and 1.1 s without `
 - **D536-1 - render no `interval=`**, in the stored values and in the first-copy consumer.
   Section 4 replaces `olcSyncrepl` on every start in every identity mode, so existing
   volumes are converted at their next start; no migration.
-  Cost: with several peers a later refresh can start after the first has finished
-  (57 samples: median 0, 5 over 1 s, maximum 24.8 s). Escape hatch: none by setting;
+  Cost: with several peers, `refresh_finished` reschedules the paused consumer without
+  waking the listener, so the next refresh starts at the next listener event or timer:
+  usually at once, at most about a minute (57 samples: median 0, 5 over 1 s, maximum 24.8 s). Escape hatch: none by setting;
   run the previous image.
 - **D536-2 - keep the inputs, ignore them.** `LDAP_REPLICATION_INTERVAL` and
   `replication.interval` stay accepted so upgrades do not break; a set variable logs one
