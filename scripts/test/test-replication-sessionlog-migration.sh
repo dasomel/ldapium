@@ -210,12 +210,12 @@ cell_legacy() {
   docker stop -t 30 "$(node 1)" >/dev/null
   remove_node 2
   start 2 3 "$image" -e LDAP_REPLICATION_SESSIONLOG_WAIT=8
-  if wait_up 2; then
-    # node 3 still keeps the log, so following it is safe; this must not create "off"
-    expect "$(stored 2)" "100" "rebuilt node 2 with node 1 down follows the log node 3 keeps"
-  else
-    bad "rebuilt node 2 with node 1 down and node 3 on: did not start"
-  fi
+  # node 2 stays closed until node 1 answers too (#534), so wait for its complete copy
+  local w=0
+  until has "$(logs 2)" "WAITING: the first copy has arrived" || [ "$w" -ge 150 ]; do sleep 1; w=$((w + 1)); done
+  expect "$(logs 2)" "WAITING: the first copy has arrived" "rebuilt node 2 with node 1 down copies from node 3 and stays closed"
+  # node 3 still keeps the log, so following it is safe; this must not create "off"
+  expect "$(stored 2)" "100" "rebuilt node 2 with node 1 down follows the log node 3 keeps"
   # now no reachable peer can say what node 1 uses
   docker stop -t 30 "$(node 3)" >/dev/null
   remove_node 2
@@ -407,15 +407,24 @@ cell_scale() {
   reset
   start 1 1 "$image" -e LDAP_REPLICATION_ENABLED=false
   up 1
+  # nodes 2 and 3 are closed until node 1 replicates and they have copied from it (#534)
   start 2 3 "$image"
-  up 2
+  wait_answers 2
   expect "$(logs 2)" "no peer has a syncprov overlay to match" "scale-up: a standalone peer is neutral"
   start 3 3 "$image"
-  up 3
+  wait_answers 3
   start 1 3 "$image"
   up 1
+  up 2
+  up 3
   expect "$(settings 3)" "off off off " "scale-up from standalone: no node keeps a session log"
   wait_same 3 || bad "scaled cluster did not converge"
+}
+
+# The separate replication account: without it a new node can copy nothing and never
+# serves (#534).
+repl_account() { # node
+  printf 'dn: cn=repl,%s\nchangetype: add\nobjectClass: organizationalRole\nobjectClass: simpleSecurityObject\ncn: repl\nuserPassword: separateReplPw1\n' "$base" | modify "$1"
 }
 
 cell_secrets() {
@@ -430,6 +439,7 @@ cell_secrets() {
   expect "$(logs 2)" "set LDAP_REPLICATION_SESSIONLOG explicitly" "and tells the operator what to do"
   if has "$(logs 2)" "$pw" || has "$(logs 2)" "separateReplPw1"; then bad "a password reached the log"; else ok "no password in the log"; fi
   remove_node 2
+  repl_account 1
   start 2 2 "$image" "${sep[@]}" -e LDAP_REPLICATION_SESSIONLOG=0
   up 2
   expect "$(stored 2)" "off" "explicit setting lets the node start"
@@ -500,6 +510,7 @@ restart_binds() { # [identity args] -> node 2 restarts beside a peer that differ
   tls_start 2 ca.crt "$@"
   up 1
   wait_dir 1
+  [ $# = 0 ] || repl_account 1
   up 2
   [ "$(config_binds 1)" -gt 0 ] || bad "creating the overlay did not ask the peer (the bind count proves nothing)"
   set_log 1 100 # now the two differ, so a start-time look would warn

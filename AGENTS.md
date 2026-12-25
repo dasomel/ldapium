@@ -29,6 +29,7 @@ For OpenLDAP configuration, directory operations, replication, LDAP auth, backup
 - ACL `search` vs `read` on the `entry` pseudo-attribute differ: `search` lets slapd use an entry as a search base or traverse it without ever returning it; `read` makes it returnable. `LDAP_ANONYMOUS_READ_BASE` scopes anonymous `read` to a subtree and leaves `by anonymous search` on `entry` elsewhere, so root-base `(uid=x)` lookups work while everything outside the base stays hidden. A filter on an attribute the identity has no `search` access to evaluates undefined (even `(objectClass=*)`), so those entries never match. Live-verified; see the `#__ANON_READ_ACCESS__` comment in `image/entrypoint.sh`.
 
 - serverID 1 on an empty volume creates the directory only when every listed peer is proven empty (#528); otherwise it joins or waits. A waiting node is healthy but has no directory and rejects binds: tests must wait for a base-DN search, and a node whose peers never start needs `touch /var/lib/openldap/run/confirm-new-cluster`.
+- A replicated node that did not create the directory is closed until `$DATA_DIR/.first-sync` says `done` (#534, `docs/changes/issue-534`): tests wait for `starting slapd (pid 1)` and a base search, not for health or for the base DN alone (the rootDN sees a partial copy). Anything that writes a database offline must write `done`. Never let a control decision read slapd's log (clients write text into it), and never let a first copy reconnect its consumer.
 
 ## Attribute exposure
 

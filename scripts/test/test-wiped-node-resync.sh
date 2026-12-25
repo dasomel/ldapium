@@ -70,6 +70,18 @@ wait_uids_base() { # node -> 0 once the admin can read the suffix
   return 1
 }
 
+# A new node shows its entries while it is still closed to writes (#534): wait until the
+# normal slapd runs.
+wait_serving() { # node
+  local w=0
+  while [ "$w" -lt "$timeout_s" ]; do
+    case "$(docker logs "$1" 2>&1)" in *"starting slapd (pid 1)"*) wait_uids_base "$1" && return 0 ;; esac
+    sleep 1
+    w=$((w + 1))
+  done
+  return 1
+}
+
 add_user() { # node uid
   docker exec -i "$1" ldapadd -x -H ldap://localhost -D "$admin" -w "$pw" >/dev/null <<LDIF
 dn: uid=$2,${base}
@@ -103,6 +115,7 @@ wait_uids_base "$n1" || { bad "node1 never created the directory"; exit 1; }
 add_user "$n1" alice
 want="alice bob eve "
 wait_uids "$n2" "alice " || bad "initial sync: alice did not reach node2"
+wait_serving "$n2" || { bad "node2 never served"; exit 1; }
 add_user "$n1" bob
 add_user "$n2" eve
 wait_uids "$n1" "$want" || bad "pre-wipe: bob/eve did not reach node1"

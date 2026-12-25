@@ -94,10 +94,13 @@ admin_rc() {
   docker exec "$(node "$1")" ldapsearch -x -H "$ldapi" -D "$admin" -w "$pw" -b "$base" -s base 1.1 >/dev/null 2>&1 || rc=$?
   echo "$rc"
 }
+serving_now() { case "$(logs "$1")" in *"starting slapd (pid 1)"*) return 0 ;; *) return 1 ;; esac; }
+# The directory is there AND the node serves it: a node in its first copy (#534) already
+# shows the suffix to the rootDN but refuses writes.
 has_dir() { # n seconds
   local w=0
   while [ "$w" -lt "$2" ]; do
-    [ "$(admin_rc "$1")" = 0 ] && return 0
+    serving_now "$1" && [ "$(admin_rc "$1")" = 0 ] && return 0
     sleep 1
     w=$((w + 1))
   done
@@ -247,6 +250,7 @@ cell_wrongpw() {
   ready 1
   sleep 15
   expect_waiting 1 "wrong replication password"
+  check "condition met: a peer refused the wrong password" has "$(logs 2)$(logs 3)" "err=49"
   if [ "$(dump 2)" = "$before" ] && [ "$(dump 3)" = "$before" ]; then
     ok "wrong replication password: peers kept their data"
   else
@@ -311,11 +315,15 @@ cell_sepid() {
   if [ "$(dump 2)" = "$before" ] && [ "$(dump 3)" = "$before" ]; then ok "separate replication identity: peers kept their data"; else bad "separate identity: peers changed"; fi
 }
 
+started_at() { docker inspect -f '{{.State.StartedAt}}' "$(node "$1")" 2>/dev/null; }
 cell_kill9() {
   reset
   start 1
   ready 1
   sleep 8
+  expect_waiting 1 "before kill -9"
+  local started
+  started="$(started_at 1)"
   docker kill -s KILL "$(node 1)" >/dev/null
   local n
   n="$(docker run --rm --entrypoint sh -v "$(node 1)-cfg:/c" -v "$(node 1)-data:/d" "$image" -c 'find /c /d -mindepth 1 | wc -l' | tr -d ' ')"
@@ -323,6 +331,7 @@ cell_kill9() {
   docker start "$(node 1)" >/dev/null
   ready 1
   sleep 8
+  check "condition met: the node was killed and started again" test "$(started_at 1)" != "$started"
   expect_waiting 1 "restarted after kill -9"
   local t0 t1
   t0=$(date +%s)
@@ -386,9 +395,13 @@ cell_override() {
   ready 2
   docker run --rm -v "$(node 1)-run:/r" --entrypoint touch "$image" /r/confirm-new-cluster
   docker unpause "$(node 1)" >/dev/null
-  has_dir 1 90 || bad "override with a data peer: node 1 never joined"
+  # node 1 has joined; it opens only once node 3 answers too (#534)
+  local w=0
+  until [ "$(admin_rc 1)" = 0 ] || [ "$w" -ge 90 ]; do sleep 1; w=$((w + 1)); done
+  [ "$(admin_rc 1)" = 0 ] || bad "override with a data peer: node 1 never joined"
   docker start "$(node 3)" >/dev/null
   ready 3
+  has_dir 1 90 || bad "override with a data peer: node 1 never served"
   converged "override with a data peer" || true
   unchanged "override with a data peer" || true
   local l
@@ -445,8 +458,12 @@ cell_writes() {
   ) &
   local writer=$!
   sleep 3
+  local n0 n1
+  n0="$(wc -l < "$tmp/written" | tr -d ' ')"
   start 1
   has_dir 1 90 || bad "writes while joining: node 1 never joined"
+  n1="$(wc -l < "$tmp/written" | tr -d ' ')"
+  check "condition met: writes landed before the join (${n0}) and during it ($((n1 - n0)))" test "$n0" -gt 0 -a "$n1" -gt "$n0"
   sleep 5
   touch "$tmp/stop"
   wait "$writer"
@@ -595,12 +612,15 @@ cell_interrupted() {
 
 # The chart's liveness probe (every 10 s, 3 failures) must not fail while a node that was
 # waiting, and so already Ready, bootstraps and seeds.
-live_until_started() { # n -> sets live_max (longest run of failed probes, seconds) and live_secs
+live_until_started() { # n -> sets live_max (longest run of failed probes, seconds), live_secs
+  # and live_probes (probes made while the seed was being applied)
   local t0 now fail_since=0
   t0=$(date +%s)
   live_max=0
+  live_probes=0
   while ! has "$(logs "$1")" "starting slapd (pid 1)"; do
     now=$(date +%s)
+    ! has "$(logs "$1")" "applying seed file" || live_probes=$((live_probes + 1))
     if docker exec "$(node "$1")" ldapwhoami -Y EXTERNAL -H "$ldapi" >/dev/null 2>&1; then
       fail_since=0
     else
@@ -623,6 +643,7 @@ cell_liveness() {
   start 2
   start 3
   live_until_started 1
+  check "condition met: probed ${live_probes} time(s) while the seed was applied" test "$live_probes" -ge 3
   check "waiting node answers the probe while it bootstraps (longest failure ${live_max}s of ${live_secs}s)" test "$live_max" -lt 20
   has_dir 1 120 || bad "liveness: no directory"
   check "liveness: all $seeded seeded entries" test "$(count_many 1)" = "$seeded"
@@ -688,14 +709,19 @@ cell_hardening() {
   done
   refused_rc 53 "waiting: cn=config is read-only over the network" \
     docker exec "$n" sh -c "printf 'dn: cn=config\nchangetype: modify\nreplace: olcLogFile\nolcLogFile: $override\n' | ldapmodify -x -H ldap://localhost -D cn=admin,cn=config -w $pw"
-  docker exec "$n" sh -c "echo x > $override"
-  sleep 6
-  docker exec "$n" ln -s /dev/null "$override"
-  sleep 6
-  docker exec -u 0 "$n" touch "$override"
-  sleep 6
+  local kind before_count after_count
+  for kind in non-empty symlinked root-owned; do
+    before_count="$(logs 1 | grep -c "ignoring $override" || true)"
+    case "$kind" in
+      non-empty) docker exec "$n" sh -c "echo x > $override" ;;
+      symlinked) docker exec "$n" ln -s /dev/null "$override" ;;
+      root-owned) docker exec -u 0 "$n" touch "$override" ;;
+    esac
+    sleep 6
+    after_count="$(logs 1 | grep -c "ignoring $override" || true)"
+    check "waiting: a $kind confirmation file is seen and ignored" test "$after_count" -gt "$before_count"
+  done
   expect_waiting 1 "non-empty, symlinked and root-owned confirmation files"
-  check "waiting: ignored confirmations are logged" has "$(logs 1)" "ignoring $override"
 }
 
 # A SIGKILL skips every trap: the next start must still remove the password files.
@@ -705,10 +731,15 @@ cell_tmpfiles() {
   ready 1
   sleep 5
   n="$(node 1)"
+  count="$(docker exec "$n" find /tmp -name peer-admin-pw | wc -l | tr -d ' ')"
+  check "condition met: a password file exists before the kill (${count})" test "$count" = 1
+  local started
+  started="$(started_at 1)"
   docker kill -s KILL "$n" >/dev/null
   docker start "$n" >/dev/null
   ready 1
   sleep 5
+  check "condition met: the node was killed and started again" test "$(started_at 1)" != "$started"
   count="$(docker exec "$n" find /tmp -name peer-admin-pw | wc -l | tr -d ' ')"
   check "kill -9: only the running start's password files are in /tmp (${count})" test "$count" = 1
 }
@@ -741,6 +772,7 @@ cell_confirmbackoff() {
   ready 1
   sleep 8
   check "confirm in back-off: node 1 waits" has "$(logs 1)" "WAITING:"
+  check "condition met: the peer rejected the password, so node 1 is backing off" has "$(logs 2)" "err=49"
   printf 'dn: uid=repl,%s\nchangetype: modify\nreplace: userPassword\nuserPassword: replicaPeersPw1\n' "$base" | modify 2
   docker exec "$(node 1)" touch "$override"
   sleep 10
@@ -790,6 +822,7 @@ cell_staletoken() {
   docker stop -t 30 "$(node 1)" >/dev/null
   # shellcheck disable=SC2016 # expanded by the shell in the container
   in_volumes 1 'for f in /c/.bootstrapping /d/mdb/.bootstrapping /d/accesslog/.bootstrapping; do echo t1 > $f && chown ldap:ldap $f; done'
+  check "condition met: the three leftover tokens are there" test "$(in_volumes 1 'find /c /d -name .bootstrapping | wc -l' | tr -d ' ')" = 3
   docker start "$(node 1)" >/dev/null
   has_dir 1 90 || bad "stale token: node did not come back"
   docker stop -t 30 "$(node 1)" >/dev/null

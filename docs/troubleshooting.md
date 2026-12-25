@@ -257,11 +257,11 @@ claims and let it refill from its peers by initial syncrepl refresh. If only the
 was lost, delete both the data and the config claim (see the start-up table above). An
 empty ordinal 0 waits until a peer with data answers (next item).
 
-**Do not let more than one empty node join at a time, and do not stop, restart or upgrade a
-rebuilt or added node before its entry count matches its peers.** A first synchronisation
-can leave a node short although `contextCSN` is equal, and entries can then be deleted on
-every node ([#534](https://github.com/dasomel/ldapium/issues/534), open). See
-[Adding empty nodes](#adding-empty-nodes-to-a-node-that-has-data).
+**A node serves nothing and logs `first synchronisation` or `WAITING: ... closed`.** It is
+taking its first copy of the data ([#534](https://github.com/dasomel/ldapium/issues/534)); see
+[An unfinished first synchronisation](#an-unfinished-first-synchronisation).
+Meanwhile it refuses binds it cannot check yet with 49 and writes with 53: the other nodes'
+logs show this until it opens, and it needs no action.
 
 **Pod 0 is Ready but every bind fails with `49`; the log says `WAITING: not creating a new
 directory`.** serverID 1 is on an empty volume and not every peer is proven empty
@@ -293,12 +293,14 @@ start.
 
 #### Adding empty nodes to a node that has data
 
-Use this whenever more than one node is empty or new (lost volumes, restore, adding
-replicas). Two empty nodes that synchronise at the same time can leave one short with equal
-`contextCSN`, without anything being interrupted
-([#534](https://github.com/dasomel/ldapium/issues/534)). So start the node that has the data
-**alone**, then add the empty nodes **one at a time**, and compare **entry counts** (not
-`contextCSN`) before adding the next:
+For lost volumes, restore and added replicas. **Always start the node that has the data
+first.** With this image an empty node copies while closed and checks its copy before it
+opens ([An unfinished first synchronisation](#an-unfinished-first-synchronisation)), so
+several empty nodes may start together. **While any node runs an older image**, add the
+empty nodes **one at a time** and compare **entry counts** (not `contextCSN`) before adding
+the next: two empty nodes of an older image that synchronise at the same time can leave one
+short although `contextCSN` is equal
+([#534](https://github.com/dasomel/ldapium/issues/534)).
 
 ```bash
 printf %s "$ADMIN_PW" | docker exec -i <container> ldapsearch -x -LLL \
@@ -307,10 +309,10 @@ printf %s "$ADMIN_PW" | docker exec -i <container> ldapsearch -x -LLL \
 # Kubernetes: kubectl -n <ns> exec -i <pod> -c openldap -- ldapsearch ... (same arguments)
 ```
 
-- **Docker:** `docker stop` every empty node (also ones already running) before the node with
+- **Docker, older image:** `docker stop` every empty node (also ones already running) before the node with
   data is up. Start that node, then `docker start` one empty node, wait until its count
   equals the first node's, then start the next. Do not stop a node that has begun to copy.
-- **Kubernetes, data on pod `-0`:** the chart starts pods in order but does not compare
+- **Kubernetes, data on pod `-0`, older image:** the chart starts pods in order but does not compare
   counts, and Ready does not mean synchronised. With auto-sync and writes paused,
   `kubectl -n <ns> scale statefulset <sts> --replicas=1`, delete the claims of the empty
   ordinals, then scale to 2, compare, then to 3, and so on. `kubectl scale` keeps replication
@@ -319,8 +321,56 @@ printf %s "$ADMIN_PW" | docker exec -i <container> ldapsearch -x -LLL \
   the node with data and restore it into ordinal `-0`
   ([Restoring a replicated deployment](../charts/ldapium/README.md#restoring-a-replicated-deployment)).
 
-A new cluster does this by itself (nodes 2 and 3 copy from node 1 together): compare the
-counts of all nodes before you use it, especially with seed files.
+A new cluster does this by itself (nodes 2 and 3 copy from node 1 together). With an older
+image, compare the counts of all nodes before you use it, especially with seed files.
+
+#### An unfinished first synchronisation
+
+A replicated node stays closed until its copy is complete
+([how it works](../image/README.md#the-first-copy-of-the-data)). By log line:
+
+- *no peer has a complete copy to take*: no peer is running with a complete copy, or each
+  rejects the replication password. Start one or fix the reason shown.
+- *the replication account ... cannot read N entries*: give that account read access to
+  every entry and attribute on every peer, then restart this node.
+- *the copy is being brought up to date, it is behind ...*: the node is catching up with
+  writes made while it waited; it reconnects by itself.
+- *the database reached its size limit*: delete both volumes of this node and create it
+  with a larger `LDAP_DB_MAX_SIZE` (chart `ldap.dbMaxSize` or a larger data claim).
+- *the data volume is full*: enlarge the volume and restart the node.
+- *these peers did not answer*: start them. Confirm with `confirm-first-sync` only if they
+  are lost for good; changes made on this node that only they hold are then lost.
+- *a peer that is not finished itself holds newer changes*: wait for that node.
+- *shows no contextCSN*: that peer serves the directory without replication state (for
+  example it runs with replication disabled). Fix that peer.
+- *cannot be compared: /tmp has ... free*: give the container more temporary space.
+- *the copy does not match its peers*: one node is short or stale although `contextCSN` looks equal.
+  Compare the DN lists of all nodes, wipe and rebuild the short one, then restart this node.
+  The peer named may instead still hold entries that were deleted elsewhere
+  ([#536](https://github.com/dasomel/ldapium/issues/536)): delete the returned entry on the
+  node that holds it, and this node opens by itself.
+- *the peers change faster than the copy can be compared*, or a confirmation discarded
+  because *the reason changed since it was logged*: entries are being renamed or changed on
+  the peers. Very frequent renames of parents with children can keep a new node closed until
+  they stop (measured with 100,000 entries: one rename every 5 s on both peers kept it
+  closed for more than 150 s in 2 of 3 runs, one a minute 40 and 87 s, none 33 to 54 s).
+  Pause them until the node has opened.
+- *newer than anything ... has: refusing to guess*: this volume was half filled by an older
+  image and also holds entries no complete peer has. Nothing was changed. Copy the volume,
+  export what you need with `slapcat -n 1`, then delete both volumes of the node.
+- *never finished and no replication peer is configured*: restore replication. If the
+  peers are gone and you accept a partial directory, run
+  `echo done > /var/lib/openldap/data/.first-sync` against the volume.
+
+**The log says `.first-sync is empty, unreadable or not one of done, pending, unknown`.**
+Nothing was changed. The image writes this file only by an atomic rename, so something else
+edited or damaged it (check the volume). If you know this node's database is complete, run
+`echo done > /var/lib/openldap/data/.first-sync` against the volume; otherwise delete both
+volumes of the node so that it copies from its peers again.
+
+`mdb.unfinished` in the data volume is the old database of a half filled volume that was
+refilled. Delete it after you have compared the nodes. Keeping it needs free space for the
+new copy; without it the node refuses to start and changes nothing.
 
 #### A database without its configuration
 
@@ -329,13 +379,13 @@ serverID 1 lost its configuration volume and kept its data volume. Nothing was c
 **Keep the data volume**: it may be the only copy (copy it before anything else).
 
 - Another node holds the directory (compare entry counts there first): delete **both** volumes
-  of this node; it refills from the peers. If more than one node is empty,
-  [add them one at a time](#adding-empty-nodes-to-a-node-that-has-data).
+  of this node; it refills from the peers. If more than one node is empty, see
+  [Adding empty nodes](#adding-empty-nodes-to-a-node-that-has-data).
 - Otherwise make a new configuration for the kept data: start the image once with the same
   settings, `LDAP_REPLICATION_ENABLED=false`, the configuration volume and an **empty
   throwaway** data volume, wait until it is up, stop it, then start the node normally with the
   kept data volume, **with every empty peer stopped**
-  ([then add them one at a time](#adding-empty-nodes-to-a-node-that-has-data)). Docker:
+  ([then add them](#adding-empty-nodes-to-a-node-that-has-data)). Docker:
 
   ```bash
   docker run -d --name tmp-config -e <same LDAP_* settings> \
@@ -345,7 +395,8 @@ serverID 1 lost its configuration volume and kept its data volume. Nothing was c
   ```
 
   Kubernetes: scale the StatefulSet to 0, run that step as a pod that mounts only the config
-  claim at `/etc/openldap/slapd.d`, delete the pod, then scale back.
+  claim at `/etc/openldap/slapd.d`, delete the pod, scale to 1, then add the other nodes as in
+  [Adding empty nodes](#adding-empty-nodes-to-a-node-that-has-data).
 
 A `cn=config` backup can be restored instead (`charts/ldapium/README.md`, restore). serverID 2
 and higher take such a database over by themselves.
@@ -358,8 +409,8 @@ With the session log still on (#524) and nodes 0 and 1 rebuilt, pod 0 can crash-
 node, so `X` is `0`; set `LDAP_REPLICATION_SESSIONLOG=0` and
 `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK=false`, delete only the stuck pod, and run
 `disable` as soon as every node is up and identical. Two empty nodes meet the node with data
-here: back it up first, and compare entry counts on all nodes before any write or restart
-([why](#adding-empty-nodes-to-a-node-that-has-data)).
+here: back it up first. While any node runs an older image, compare entry counts on all
+nodes before any write or restart ([why](#adding-empty-nodes-to-a-node-that-has-data)).
 
 ### Replication check CronJob and `LDAPiumReplicationCheckFailed`
 
@@ -449,7 +500,7 @@ false. Pass your full values file instead (see [Helm](#helm-install-and-upgrade)
 **A restored replicated cluster lost the restore again.** Restoring ordinal `-0` alone is not
 enough: the other replicas still hold the post-incident state and win by CSN. Scale to 0,
 delete the claims of every other ordinal, restore `-0`, start `-0` alone and verify, then
-add the others [one at a time](#adding-empty-nodes-to-a-node-that-has-data). Never load the same
+add the others ([how](#adding-empty-nodes-to-a-node-that-has-data)). Never load the same
 backup into every pod. See
 [Restoring a replicated deployment](../charts/ldapium/README.md#restoring-a-replicated-deployment).
 

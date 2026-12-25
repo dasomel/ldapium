@@ -117,6 +117,20 @@ jobs:
           RECHECK: "30"
         run: ./scripts/test/test-bootstrap-peers.sh ldapium:e2e
 
+      - name: A node's first copy of the data runs closed and survives interruptions — #534
+        timeout-minutes: 30
+        env:
+          RECHECK: "30"
+          SHARD: short
+        run: ./scripts/test/test-first-sync.sh ldapium:e2e
+
+      - name: The first copy, cells that run for minutes — #534
+        timeout-minutes: 30
+        env:
+          RECHECK: "30"
+          SHARD: long
+        run: ./scripts/test/test-first-sync.sh ldapium:e2e
+
       - name: Returning provider loses no change (2 and 3 providers) — #524
         run: ./scripts/test/test-replication-sessionlog-loss.sh ldapium:e2e
 

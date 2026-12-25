@@ -247,11 +247,22 @@ spec:
           readinessProbe:
             exec:
               command:
+                {{- if eq (include "ldapium.replicationEnabled" .) "true" }}
+                # Not Ready while a first copy runs and every peer answers (#534). A peer
+                # that stops answering makes the pod Ready again, so an ordered rollout is
+                # never blocked on it.
+                - /bin/sh
+                - -c
+                - >-
+                  test ! -e /var/lib/openldap/run/first-sync-copying &&
+                  exec ldapwhoami -Y EXTERNAL -H ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi
+                {{- else }}
                 - ldapwhoami
                 - -Y
                 - EXTERNAL
                 - -H
                 - ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi
+                {{- end }}
             periodSeconds: {{ .Values.readinessProbe.periodSeconds }}
             timeoutSeconds: {{ .Values.readinessProbe.timeoutSeconds }}
             failureThreshold: {{ .Values.readinessProbe.failureThreshold }}
