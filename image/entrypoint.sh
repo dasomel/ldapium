@@ -1749,7 +1749,10 @@ fs_round() {
     fs_answered_at=$(date +%s)
   elif [ -e "$FS_COPYING" ]; then
     fs_silent_rounds=$((fs_silent_rounds + 1))
-    fr_away=$(($(date +%s) - fs_answered_at))
+    fr_now=$(date +%s)
+    # a clock that stepped back must not keep the marker for the length of the step
+    [ "$fs_answered_at" -le "$fr_now" ] || fs_answered_at=$fr_now
+    fr_away=$((fr_now - fs_answered_at))
     if { [ "$fs_silent_rounds" -ge 3 ] && [ "$fr_away" -ge 10 ]; } ||
       { [ "$fs_silent_rounds" -ge 2 ] && [ "$fr_away" -ge 25 ]; }; then
       rm -f "$FS_COPYING"
