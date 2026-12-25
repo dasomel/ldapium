@@ -85,7 +85,7 @@ func newRevocationLiveFixture(t *testing.T, replicas int) *revocationLiveFixture
 	for i := range f.names {
 		f.wait(func() bool {
 			_, err := f.ldap(i, "ldapsearch", "", "-LLL", "-b", f.base, "-s", "base", "dn")
-			return err == nil
+			return err == nil && f.serves(i)
 		}, "LDAP readiness")
 		f.ports = append(f.ports, strings.TrimSpace(f.must("", "docker", "port", f.names[i], "389/tcp")))
 	}
@@ -106,6 +106,14 @@ func newRevocationLiveFixture(t *testing.T, replicas int) *revocationLiveFixture
 		f.clientRelays(image)
 	}
 	return f
+}
+
+// serves: a replicated node runs closed until its first copy is complete (#534) and answers
+// base searches before. Same predicate as scripts/test/wait-serving.sh.
+func (f *revocationLiveFixture) serves(node int) bool {
+	_, err := f.command("", "docker", "exec", f.names[node], "sh", "-c",
+		`[ "$(cat /proc/1/comm)" = slapd ] && ldapwhoami -Y EXTERNAL -H ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi`)
+	return err == nil
 }
 
 func (f *revocationLiveFixture) command(input string, args ...string) (string, error) {

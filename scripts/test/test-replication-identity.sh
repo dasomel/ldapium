@@ -97,7 +97,15 @@ trap 'exit 143' TERM
 
 poll() { local w=0; until "$@" >/dev/null 2>&1; do sleep 1; w=$((w + 1)); [ "$w" -lt "$timeout_s" ] || return 1; done; }
 # shellcheck disable=SC2317,SC2329 # invoked through poll
-ready() { docker exec "$1" ldapwhoami -x -H ldap://localhost >/dev/null 2>&1; }
+# A node answers the health probe already during its closed first copy (#534), when it
+# refuses writes: a node that is copying is ready only once the normal slapd runs. One that
+# waits for its peers is not copying, and is ready for them to be started.
+ready() {
+  local l
+  l="$(docker logs "$1" 2>&1)"
+  case "$l" in *"starting slapd (pid 1)"*) ;; *"first synchronisation: copying from"*) return 1 ;; esac
+  docker exec "$1" ldapwhoami -x -H ldap://localhost >/dev/null 2>&1
+}
 # asearch fails unless ldapsearch exits 0: an empty result of a FAILED search never reads as "absent".
 asearch() { local n="$1"; shift; docker exec "$n" ldapsearch -x -LLL -o ldif-wrap=no -H ldap://localhost -D "$admin" -w "$pw" "$@"; }
 amodify() { docker exec -i "$1" ldapmodify -e relax -x -H ldap://localhost -D "$admin" -w "$pw" >/dev/null; }
@@ -121,6 +129,19 @@ cn: $2
 sn: $2
 userPassword: ${alicepw}
 EOF
+}
+# err=49 results logged after the last "starting slapd (pid 1)" line of a node.
+refused_after_start() {
+  docker logs "$1" 2>&1 | awk '/\[entrypoint\] starting slapd \(pid 1\)/ { n = 0; next } / err=49 / { n++ } END { print n + 0 }'
+}
+# err=49 results before that line whose connection did not try to bind as the identity.
+refused_others_before_start() {
+  docker logs "$1" 2>&1 | awk -v id="BIND dn=\"${iddn}\"" '
+    /\[entrypoint\] starting slapd \(pid 1\)/ { exit }
+    { conn = ""; if (match($0, /conn=[0-9]+/)) conn = substr($0, RSTART, RLENGTH) }
+    index($0, id) { as_identity[conn] = 1 }
+    / err=49 / && !(conn in as_identity) { n++ }
+    END { print n + 0 }'
 }
 err49() { local o; o="$(docker logs "$1" 2>&1)"; grep -c 'err=49' <<<"$o" || true; }
 cfg_dump() { docker exec "$1" slapcat -n 0 -o ldif-wrap=no; }
@@ -619,7 +640,29 @@ if want chaos; then
   check "[E9] chaos: ... same base entryUUID on every node, no new DIT" "1" \
     "$(for n in "$n1" "$n2" "$n3"; do asearch "$n" -b "$base" -s base entryUUID | sed -n 's/^entryUUID: //p'; done | sort -u | grep -c .)"
   check "[E9] chaos: ... the refilled node holds alice's hash" "$(hash_of "$n1" alice)" "$(hash_of "$n3" alice)"
-  check "[E16] chaos: no consumer ever logged err=49 (the identity bound throughout)" "$e49" "$(err49 "$n1"):$(err49 "$n2"):$(err49 "$n3")"
+  # A node in its first copy refuses binds it cannot check yet (#534): the peers' consumers
+  # get 49 until its database holds the identity. That is allowed only on the rebuilt node,
+  # only for the identity, and only before the normal slapd of this start runs.
+  check "[E16] chaos: no consumer of the other nodes ever logged err=49 (the identity bound throughout)" \
+    "${e49%:*}" "$(err49 "$n1"):$(err49 "$n2")"
+  check "[E16] chaos: ... the rebuilt node refused nothing once it was open" 0 "$(refused_after_start "$n3")"
+  check "[E16] chaos: ... and before that only the replication identity" 0 "$(refused_others_before_start "$n3")"
+  # the refusal has no lasting effect: a write on the rebuilt node reaches the peers soon
+  # (their consumers retry every 5 s, then every 30 s), and no policy state is left behind
+  t0=$(date +%s)
+  add_user "$n3" after-open
+  w=0
+  until has_uid "$n1" after-open && has_uid "$n2" after-open; do
+    [ "$w" -lt 90 ] || break
+    sleep 1
+    w=$((w + 1))
+  done
+  w=$(($(date +%s) - t0))
+  echo "INFO: [E16] a write on the rebuilt node reached both peers after ${w}s (identity refused $(err49 "$n3") time(s) while it was closed)"
+  check "[E16] chaos: ... a write on the rebuilt node reaches both peers within 45 s" yes \
+    "$(has_uid "$n1" after-open && has_uid "$n2" after-open && [ "$w" -le 45 ] && echo yes || echo no)"
+  check "[E16] chaos: ... no password policy state on the identity on any node" "" \
+    "$(for n in "$n1" "$n2" "$n3"; do asearch "$n" -b "$iddn" -s base pwdFailureTime pwdAccountLockedTime | grep '^pwd' || true; done)"
 fi
 
 if want cluster; then

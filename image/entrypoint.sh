@@ -42,6 +42,21 @@ rm -rf "$ENTRY_TMP"
 mkdir -m 700 "$ENTRY_TMP"
 export TMPDIR="$ENTRY_TMP"
 
+# D534-1: the state file of the first synchronisation (section 2c). No file means an older
+# volume and is judged by its content. A file that is there but does not say a known word is
+# never guessed about: refuse before anything changes. This image writes it only by an atomic
+# rename, so a crash cannot leave it half written.
+FIRST_SYNC="${DATA_DIR}/.first-sync"
+if [ -e "$FIRST_SYNC" ] || [ -L "$FIRST_SYNC" ]; then
+  fs_value=""
+  if [ -f "$FIRST_SYNC" ]; then fs_value=$(cat "$FIRST_SYNC" 2>/dev/null) || fs_value=""; fi
+  case "$fs_value" in
+    'done' | pending | unknown) ;;
+    *) die "${FIRST_SYNC} is empty, unreadable or not one of done, pending, unknown: refusing to start, nothing was changed. If you know this node's database is complete: echo done > ${FIRST_SYNC}. If not, delete both volumes of this node so that it copies from its peers again (docs/troubleshooting.md, \"An unfinished first synchronisation\")" ;;
+  esac
+  unset fs_value
+fi
+
 # ---------------------------------------------------------------------------
 # 1. Validate the env contract. Fail fast and loudly — never fall back to a
 #    default admin password.
@@ -958,6 +973,12 @@ mkdir -p "$RUN_DIR"
 # this process runs, so one left in a kept run directory can never stay on.
 CONFIRM_NEW_CLUSTER="${RUN_DIR}/confirm-new-cluster"
 rm -rf "$CONFIRM_NEW_CLUSTER"
+# D534-4: the same kind of override for a finished first copy. FS_COPYING exists while this
+# node is closed and every peer answers (set in fs_round only); the chart's readiness probe
+# reads it.
+FS_CONFIRM="${RUN_DIR}/confirm-first-sync"
+FS_COPYING="${RUN_DIR}/first-sync-copying"
+rm -rf "$FS_CONFIRM" "$FS_COPYING"
 rm -rf /tmp/ldapium-wait.*
 # How long the temporary slapd of a node that waited (#528) keeps answering the health
 # probes while that node bootstraps. After it the liveness probe fails again.
@@ -1004,7 +1025,8 @@ stop_temp_slapd() {
 #     choice (#524).
 # ---------------------------------------------------------------------------
 # peer_search <url> <cleartext-ok 0|1> <bind-dn> <password-file> <stderr-file> <seconds>
-# [ldapsearch args]: one bounded, TLS-verified search. Sets ps_state to "" when the peer
+# [ldapsearch args]: one bounded, TLS-verified search (anonymous with an empty <bind-dn>).
+# With ps_to set, the output goes there instead of ps_out. Sets ps_state to "" when the peer
 # was asked (ps_rc = exit status = LDAP result code, ps_out = output), insecure when the
 # password may not go there in cleartext, or refused when the CA file is unusable.
 peer_search() {
@@ -1035,6 +1057,7 @@ peer_search() {
   ps_err=$5
   ps_secs=$6
   shift 6
+  [ -z "$ps_dn" ] || set -- -D "$ps_dn" -y "$ps_pw" "$@"
   ps_rc=0
   ps_out=$(
     export LDAPTLS_REQCERT=demand
@@ -1044,8 +1067,9 @@ peer_search() {
     elif [ -z "$ps_ca" ]; then
       unset LDAPTLS_CACERT
     fi
+    [ -z "${ps_to:-}" ] || exec > "$ps_to"
     exec timeout -k 2 "$ps_secs" ldapsearch -x -LLL -o ldif-wrap=no -o nettimeout=3 -l 5 \
-      -H "$ps_url" -D "$ps_dn" -y "$ps_pw" "$@" 2>"$ps_err"
+      -H "$ps_url" "$@" 2>"$ps_err"
   ) || ps_rc=$?
 }
 
@@ -1070,6 +1094,62 @@ ldif_value() {
   else
     printf '%s\n' "$1" | sed -n "s/^$2: //p"
   fi
+}
+
+# A rejected password counts towards that account's lockout on the peer (ppolicy), so after
+# rc 49 the next try waits 1, 2, 4 ... up to 60 minutes. bind_due <hold-file>, then, after
+# such a try, bind_rejected <hold-file>.
+bind_due() {
+  bh_next=0
+  bh_delay=30
+  [ ! -f "$1" ] || read -r bh_next bh_delay < "$1"
+  # no hold is longer than an hour, also after the clock stepped back
+  [ "$bh_next" -le $(($(date +%s) + 3600)) ] || return 0
+  [ "$(date +%s)" -ge "$bh_next" ]
+}
+bind_rejected() {
+  bh_delay=$((bh_delay * 2))
+  [ "$bh_delay" -le 3600 ] || bh_delay=3600
+  printf '%s %s\n' "$(($(date +%s) + bh_delay))" "$bh_delay" > "$1"
+}
+
+# A temporary slapd of a node without a complete copy says so on its rootDSE (D534-3).
+# tag_rootdse <cn-config.ldif> <description>...
+tag_rootdse() {
+  tr_ldif=$1
+  shift
+  { printf 'dn:\n'; printf 'description: %s\n' "$@"; } > "${tr_ldif}.rootdse"
+  awk -v f="${tr_ldif}.rootdse" '{ print } $0 == "dn: cn=config" { print "olcRootDSE: " f }' \
+    "$tr_ldif" > "${tr_ldif}.tagged"
+  mv "${tr_ldif}.tagged" "$tr_ldif"
+}
+# peer_tag <url> <password-file> <stderr-file> [anonymous]: 0 = that peer is such a node,
+# 1 = it is not, 2 = it could not be asked (never read as "not"). "anonymous" after a
+# rejected password, so that one failed bind is not followed by another.
+peer_tag() {
+  tg_dn=$LDAP_REPLICATION_BIND_DN
+  tg_pw=$2
+  if [ "${4:-}" = anonymous ]; then
+    tg_dn=""
+    tg_pw=""
+  fi
+  peer_search "$1" 1 "$tg_dn" "$tg_pw" "$3" 5 -b '' -s base '(objectClass=*)' description
+  [ -z "$ps_state" ] && [ "$ps_rc" -eq 0 ] || return 2
+  printf '%s\n' "$ps_out" | grep -qx 'description: ldapium-first-sync'
+}
+
+# take_confirmation <file>: an operator override made with `touch`: an empty regular file of
+# this user, nothing else. Whatever is at that path is removed.
+take_confirmation() {
+  [ -e "$1" ] || [ -L "$1" ] || return 1
+  tc_rc=1
+  if [ -f "$1" ] && [ ! -L "$1" ] && [ ! -s "$1" ] && [ -O "$1" ]; then
+    tc_rc=0
+  else
+    log "WARNING: ignoring $1: it must be an empty regular file owned by uid $(id -u) (run touch as that user)"
+  fi
+  rm -rf "$1"
+  return "$tc_rc"
 }
 
 # peer_classify <url> <list-position>: D528-1. Writes "<data|empty|unknown> <url> <why>"
@@ -1114,19 +1194,12 @@ peer_classify() {
   # still show that a peer HAS data; it can never show that a peer is empty.
   if [ "$pc_state" = unknown ] &&
     { [ "$LDAP_REPLICATION_BIND_DN" != "$LDAP_ADMIN_DN" ] || [ "$LDAP_REPLICATION_PASSWORD" != "$LDAP_ADMIN_PASSWORD" ]; }; then
-    # A rejected password counts towards that account's lockout on the peer (ppolicy), so
-    # after rc 49 the next try waits 1, 2, 4 ... up to 60 minutes.
     pc_hold="$work/repl49.$2"
-    pc_next=0
-    pc_delay=30
-    [ ! -f "$pc_hold" ] || read -r pc_next pc_delay < "$pc_hold"
-    if [ "$(date +%s)" -ge "$pc_next" ]; then
+    if bind_due "$pc_hold"; then
       peer_search "$1" 1 "$LDAP_REPLICATION_BIND_DN" "$work/peer-repl-pw" "$pc_err" 8 \
         -b "$LDAP_ROOT_DN" -s base '(objectClass=*)' 1.1
       if [ -z "$ps_state" ] && [ "$ps_rc" -eq 49 ]; then
-        pc_delay=$((pc_delay * 2))
-        [ "$pc_delay" -le 3600 ] || pc_delay=3600
-        printf '%s %s\n' "$(($(date +%s) + pc_delay))" "$pc_delay" > "$pc_hold"
+        bind_rejected "$pc_hold"
       fi
       if [ -z "$ps_state" ] && [ "$ps_rc" -eq 0 ] && printf '%s\n' "$ps_out" | grep -q '^dn:'; then
         pc_state=data
@@ -1285,6 +1358,12 @@ waiting_start() {
     printf '\ndn: olcDatabase={0}config,cn=config\nchangetype: modify\nreplace: olcReadOnly\nolcReadOnly: TRUE\n'
   } > "$WAIT_DIR/restrict.ldif"
   slapmodify -n 0 -F "$WAIT_DIR/config" -l "$WAIT_DIR/restrict.ldif"
+  # Tagged like any node without a copy (D534-3): it holds no directory.
+  slapcat -n 0 -F "$WAIT_DIR/config" -o ldif-wrap=no > "$WAIT_DIR/tagged.ldif"
+  tag_rootdse "$WAIT_DIR/tagged.ldif" ldapium-first-sync
+  rm -rf "${WAIT_DIR:?}/config"
+  mkdir -m 700 "$WAIT_DIR/config"
+  slapadd -n 0 -F "$WAIT_DIR/config" -l "$WAIT_DIR/tagged.ldif"
   if slapcat -n 0 -F "$WAIT_DIR/config" | sed -n '/^dn: olcDatabase={1}mdb,cn=config$/,/^$/p' | grep -qE '^olc(RootPW|Syncrepl)'; then
     die "the waiting configuration still holds a root password or a consumer; refusing to start"
   fi
@@ -1336,16 +1415,7 @@ decide_new_directory() {
   nd_logged=0
   nd_confirmed=0
   while :; do
-    # An empty regular file of this user, nothing else (`touch` in the container).
-    if [ -e "$CONFIRM_NEW_CLUSTER" ] || [ -L "$CONFIRM_NEW_CLUSTER" ]; then
-      if [ -f "$CONFIRM_NEW_CLUSTER" ] && [ ! -L "$CONFIRM_NEW_CLUSTER" ] &&
-        [ ! -s "$CONFIRM_NEW_CLUSTER" ] && [ -O "$CONFIRM_NEW_CLUSTER" ]; then
-        nd_confirmed=1
-      else
-        log "WARNING: ignoring ${CONFIRM_NEW_CLUSTER}: it must be an empty regular file owned by uid $(id -u) (run touch as that user)"
-      fi
-      rm -rf "$CONFIRM_NEW_CLUSTER"
-    fi
+    if take_confirmation "$CONFIRM_NEW_CLUSTER"; then nd_confirmed=1; fi
     if [ "$nd_confirmed" = 1 ]; then peer_round_live; else peer_round; fi
     if [ -z "$pr_data" ] && { [ -z "$pr_unknown" ] || [ "$nd_confirmed" = 1 ]; }; then
       peer_round_live
@@ -1380,6 +1450,1166 @@ decide_new_directory() {
   done
   rm -f "$work/peer-admin-pw" "$work/peer-repl-pw"
   [ -z "$WAIT_PID" ] || waiting_bound
+}
+
+# ---------------------------------------------------------------------------
+# 2c. The first copy of the data (#534, docs/changes/issue-534). A node that did not create
+#     the directory must not serve clients or peers before its copy is complete: its peers
+#     would take the partial copy for the newer state and delete good entries.
+#     $DATA_DIR/.first-sync: pending = no complete copy, what is in the database may be
+#     discarded; unknown = an existing database of unproven completeness; done = complete.
+# ---------------------------------------------------------------------------
+fs_state() {
+  [ -e "$FIRST_SYNC" ] || return 0
+  case "$(cat "$FIRST_SYNC")" in
+    'done') echo 'done' ;;
+    pending) echo pending ;;
+    unknown) echo unknown ;;
+    *) echo invalid ;;
+  esac
+}
+fs_mark() {
+  { printf '%s\n' "$1" > "${FIRST_SYNC}.new" && sync "${FIRST_SYNC}.new" &&
+    mv "${FIRST_SYNC}.new" "$FIRST_SYNC" && sync "$DATA_DIR"; } ||
+    die "cannot record the state '$1' in ${FIRST_SYNC}"
+}
+# fs_content: the main database is empty, holds entries, or is unreadable (never "empty").
+fs_content() {
+  [ -e "${MDB_DIR}/data.mdb" ] || { echo empty; return 0; }
+  fc_line=$({ slapcat -n 1 -F "$CONFIG_DIR" -o ldif-wrap=no 2>/dev/null || echo unreadable; } |
+    grep -m1 -e '^dn:' -e '^unreadable$' || true)
+  case "$fc_line" in
+    '') echo empty ;;
+    unreadable) echo unreadable ;;
+    *) echo entries ;;
+  esac
+}
+# fs_mine_csn: the contextCSN of the running temporary slapd, by a base search over ldapi:
+# a short read transaction. A long one (slapcat) pins the pages a copy frees, which grows
+# the database until it is full (#534), so none runs while a copy does.
+fs_mine_csn() {
+  { timeout 10 ldapsearch -Q -Y EXTERNAL -H "$LDAPI_URL" -LLL -o ldif-wrap=no -l 5 \
+    -b "$LDAP_ROOT_DN" -s base '(objectClass=*)' contextCSN 2>/dev/null || true; } |
+    sed -n 's/^contextCSN: //p'
+}
+# fs_copy_csn: fs_mine_csn, or, once the copy is known complete, the stored value: a
+# temporary slapd that answers nobody (connections used up) must not hide it.
+fs_copy_csn() {
+  fk_csn=$(fs_mine_csn)
+  [ -n "$fk_csn" ] || [ "${fs_complete:-0}" = 0 ] || fk_csn=$(fs_local_csn)
+  printf '%s' "$fk_csn"
+}
+# fs_limit: why the database cannot grow any more, or nothing.
+fs_limit() {
+  fl_max=$(slapcat -n 0 -F "$CONFIG_DIR" -o ldif-wrap=no 2>/dev/null |
+    sed -n '/^dn: olcDatabase={1}mdb,cn=config$/,/^$/s/^olcDbMaxSize: //p')
+  fl_size=$(stat -c %s "${MDB_DIR}/data.mdb" 2>/dev/null || echo 0)
+  fl_free=$(df -Pk "$DATA_DIR" | awk 'NR == 2 { print $4 }')
+  if [ -n "$fl_max" ] && [ "$fl_size" -ge $((fl_max * 97 / 100)) ]; then
+    echo "the database reached its size limit (olcDbMaxSize ${fl_max} bytes, from LDAP_DB_MAX_SIZE when the node was created). Delete both volumes of this node and create it with a larger LDAP_DB_MAX_SIZE"
+  elif [ "$fl_free" -lt 4096 ]; then
+    echo "the data volume is full (${fl_free} KiB free). Enlarge it and restart this node"
+  fi
+}
+# The contextCSN values STORED in the suffix entry. A consumer stores them only when a copy
+# is complete. Only for a database no temporary slapd is copying into.
+fs_local_csn() {
+  slapcat -n 1 -F "$CONFIG_DIR" -o ldif-wrap=no -H "ldap:///${LDAP_ROOT_DN}??base" 2>/dev/null |
+    sed -n 's/^contextCSN: //p'
+}
+# fs_own: the CSN of this node's serverID among the values on stdin, or "-".
+fs_own() {
+  fo_csn=$(grep "#$(printf '%03x' "$LDAP_SERVER_ID")#" | LC_ALL=C sort | tail -n 1 || true)
+  printf '%s\n' "${fo_csn:--}"
+}
+csn_ge() { [ "$(printf '%s\n%s\n' "$1" "$2" | LC_ALL=C sort | tail -n 1)" = "$1" ]; }
+
+FS_PID=""
+FS_DIR=""
+FS_RC=0
+fs_stop() {
+  FS_RC=0
+  if [ -n "$FS_PID" ]; then
+    kill -TERM "$FS_PID" 2>/dev/null || true
+    wait "$FS_PID" 2>/dev/null || FS_RC=$?
+    FS_PID=""
+  fi
+  [ -z "$FS_DIR" ] || rm -rf "$FS_DIR"
+  FS_DIR=""
+}
+# Of the operator's settings the closed configuration leaves out olcDisallows and olcRequires:
+# two nodes that copy together could not ask each other for the tag (and would wait for each
+# other for ever). A global ACL then leaves an anonymous client the tag on the rootDSE and
+# nothing else (no naming context, schema or cn=config). The real configuration is not touched.
+# fs_start <rid, or empty: no provider yet>: a temporary slapd on the normal ports with the
+# configuration of this node, without syncprov, ppolicy and multi-provider (so it never
+# creates a contextCSN, refuses client writes and peers' sync requests), nothing readable by
+# clients, a read-only cn=config and exactly one consumer. Without a provider it serves an
+# empty directory and leaves the volume alone.
+fs_start() {
+  FS_DIR=$(mktemp -d /tmp/ldapium-tmp/first-sync.XXXXXX)
+  mkdir -m 700 "$FS_DIR/config"
+  fss_db=$MDB_DIR
+  fss_log=$ACCESSLOG_DIR
+  fss_nopw=""
+  : > "$FS_DIR/consumer"
+  if [ -n "$1" ]; then
+    # retry: a partial copy is never resumed (a new connection would carry on without a
+    # cookie and keep what the peers deleted meanwhile; a lost one starts again from empty).
+    # A complete copy (second argument "resume") has its cookie and reconnects as usual.
+    fss_retry='86400 +'
+    [ "${2:-}" != resume ] || fss_retry='5 +'
+    printf '%s\n' "$fs_consumers" | grep "^olcSyncrepl: rid=$1 " |
+      sed -e "s/ retry=\"[^\"]*\" interval=[^ ]*/ retry=\"${fss_retry}\" interval=00:00:00:10/" \
+        -e 's/$/ keepalive=10:3:5/' > "$FS_DIR/consumer"
+    [ -s "$FS_DIR/consumer" ] || die "first synchronisation: no consumer for rid $1"
+  else
+    mkdir -m 700 "$FS_DIR/data" "$FS_DIR/accesslog"
+    fss_db="$FS_DIR/data"
+    fss_log="$FS_DIR/accesslog"
+    # A kept partial copy: no rootDN password, so no peer can take this node for "empty".
+    [ "$(fs_content)" = empty ] || fss_nopw=1
+  fi
+  # the suffix as a quoted ACL value
+  fss_root=$(printf '%s' "$LDAP_ROOT_DN" | sed 's/[\\"]/\\&/g')
+  slapcat -n 0 -F "$CONFIG_DIR" -o ldif-wrap=no |
+    fss_root=$fss_root awk -v cf="$FS_DIR/consumer" -v nopw="$fss_nopw" -v db="olcDbDirectory: $MDB_DIR" -v newdb="olcDbDirectory: $fss_db" \
+      -v al="olcDbDirectory: $ACCESSLOG_DIR" -v newal="olcDbDirectory: $fss_log" \
+      -v me="gidNumber=$(id -g)+uidNumber=$(id -u),cn=peercred,cn=external,cn=auth" '
+      function flush() { if (rec != "" && !drop) printf "%s\n", rec; rec = ""; drop = 0; main = 0; conf = 0; front = 0; glob = 0 }
+      BEGIN { consumer = ""; if ((getline line < cf) > 0) consumer = line }
+      /^$/ { flush(); next }
+      /^dn: / {
+        main = ($0 == "dn: olcDatabase={1}mdb,cn=config")
+        conf = ($0 == "dn: olcDatabase={0}config,cn=config")
+        front = ($0 == "dn: olcDatabase={-1}frontend,cn=config")
+        glob = ($0 == "dn: cn=config")
+        if ($0 ~ /^dn: olcOverlay=(\{[0-9]+\})?(syncprov|ppolicy),olcDatabase=\{1\}mdb,/) drop = 1
+      }
+      main && /^(olcMultiProvider|olcMirrorMode|olcReadOnly|olcAccess|olcSyncrepl|olcDbEnvFlags|olcLastBind|olcLastBindPrecision):/ { next }
+      # accesslog would record what refused clients send, on the volume or in /tmp.
+      /^dn: olcOverlay=(\{[0-9]+\})?accesslog,olcDatabase=\{-1\}frontend,/ { drop = 1 }
+      conf && /^olcReadOnly:/ { next }
+      glob && /^(olcDisallows|olcRequires):/ { next }
+      (main || front || conf) && /^olcRequires:/ { next }
+      front && /^olcAccess:/ { next }
+      main && nopw != "" && /^olcRootPW:/ { next }
+      $0 == db { $0 = newdb }
+      $0 == al { $0 = newal }
+      { rec = rec $0 "\n" }
+      main && /^dn: / {
+        rec = rec "olcAccess: to dn.base=\"" ENVIRON["fss_root"] "\" attrs=entry,objectClass,contextCSN by dn.exact=\"" me "\" read by * none\n"
+        rec = rec "olcAccess: to * by * none\n"
+        # anonymous search and compare: 53, not "no such object"
+        rec = rec "olcRequires: authc\n"
+        if (consumer == "") rec = rec "olcReadOnly: TRUE\n"
+        else rec = rec "olcDbEnvFlags: nosync\n" consumer "\n"
+      }
+      conf && /^dn: / { rec = rec "olcReadOnly: TRUE\n" }
+      front && /^dn: / {
+        rec = rec "olcAccess: to dn.base=\"\" attrs=entry,objectClass,description by * read\nolcAccess: to * by * none\n"
+      }
+      END { flush() }' > "$FS_DIR/config.ldif"
+  if [ -n "$fs_sessionlog" ]; then
+    tag_rootdse "$FS_DIR/config.ldif" ldapium-first-sync "ldapium-sessionlog=${fs_sessionlog}"
+  else
+    tag_rootdse "$FS_DIR/config.ldif" ldapium-first-sync
+  fi
+  slapadd -n 0 -F "$FS_DIR/config" -l "$FS_DIR/config.ldif" ||
+    die "first synchronisation: cannot build the consumer configuration"
+  # Nothing is read from this log: clients can put any text into it.
+  env -u LDAP_ADMIN_PASSWORD -u LDAP_REPLICATION_PASSWORD \
+    slapd -F "$FS_DIR/config" -h "$LISTEN_URLS" -d "$LDAP_LOG_LEVEL" &
+  FS_PID=$!
+}
+
+# fs_ask <url> <list-position>: writes "<full|busy|none|down> <rid> <url> <why>" to
+# peer.<position>. full = a complete copy (a stored contextCSN); busy = a complete copy
+# that is itself not finished; none = nothing to copy; down = no usable answer.
+fs_ask() {
+  fa_state=down
+  fa_why=""
+  fa_err="$fs_tmp/err.$2"
+  fa_hold="$fs_tmp/rc49.$2"
+  if bind_due "$fa_hold"; then
+    peer_search "$1" 1 "$LDAP_REPLICATION_BIND_DN" "$fs_tmp/pw" "$fa_err" 8 \
+      -b "$LDAP_ROOT_DN" -s base '(objectClass=*)' contextCSN
+    if [ -n "$ps_state" ]; then
+      fa_why=$ps_state
+    else
+      case "$ps_rc" in
+        0)
+          if printf '%s\n' "$ps_out" | grep -q '^contextCSN: '; then
+            fa_tag=0
+            # before peer_tag, which replaces ps_out; without the stored values the peer
+            # would pass as having nothing newer
+            fa_csn="$fs_tmp/csn.$2"
+            { printf '%s\n' "$ps_out" | sed -n 's/^contextCSN: //p' > "$fa_csn" && [ -s "$fa_csn" ]; } || fa_tag=3
+            [ "$fa_tag" != 0 ] || peer_tag "$1" "$fs_tmp/pw" "$fa_err" || fa_tag=$?
+            case "$fa_tag" in
+              0) fa_state=busy ;;
+              1) fa_state=full ;;
+              *) fa_why="it did not say whether its copy is finished" ;;
+            esac
+          elif printf '%s\n' "$ps_out" | grep -q '^dn:'; then
+            if peer_tag "$1" "$fs_tmp/pw" "$fa_err"; then
+              fa_state=none
+            else
+              fa_why="it serves the directory but shows no contextCSN"
+            fi
+          else
+            fa_why="search succeeded without the entry"
+          fi ;;
+        32)
+          # To the rootDN "no such object" means empty; to another identity it can also
+          # mean "no access", so that peer must say itself that it has no copy.
+          if [ "$LDAP_REPLICATION_BIND_DN" = "$LDAP_ADMIN_DN" ] || peer_tag "$1" "$fs_tmp/pw" "$fa_err"; then
+            fa_state=none
+          else
+            fa_why="no suffix (rc 32)"
+          fi ;;
+        49)
+          if peer_tag "$1" "$fs_tmp/pw" "$fa_err" anonymous; then
+            fa_state=none
+          else
+            fa_why="it rejects the password of the replication account ${LDAP_REPLICATION_BIND_DN} (rc 49)"
+            [ "$LDAP_REPLICATION_BIND_DN" = "$LDAP_ADMIN_DN" ] || bind_rejected "$fa_hold"
+          fi ;;
+        124 | 137) fa_why="no answer within the time limit" ;;
+        *) fa_why="rc ${ps_rc}" ;;
+      esac
+    fi
+  else
+    fa_why="it rejected the replication password; not asked again yet"
+  fi
+  printf '%s %s %s %s\n' "$fa_state" "$(printf '%03d' "$2")" "$1" "$fa_why" > "$fs_tmp/peer.$2"
+}
+fs_silent_rounds=0 # D534-16: rounds in a row with a peer unanswered, while the marker is there
+fs_answered_at=0   # when every peer last answered
+# fs_round: ask every other peer at once. Sets fp_rid/fp_url/fp_own/fp_pos (the complete
+# peer with the highest CSN of this serverID, or empty), fp_max (that CSN over every peer
+# that holds a copy) and fp_down (peers without a usable answer, with the reason).
+fs_round() {
+  rm -f "$fs_tmp"/peer.* "$fs_tmp"/csn.*
+  fr_pos=0
+  fr_pids=""
+  OLDIFS=$IFS
+  IFS=','
+  for peer in $LDAP_REPLICATION_PEERS; do
+    IFS=$OLDIFS
+    peer=$(printf '%s' "$peer" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    [ -n "$peer" ] || continue
+    fr_pos=$((fr_pos + 1))
+    [ "$fr_pos" -ne "$LDAP_SERVER_ID" ] || continue
+    ( fs_ask "$peer" "$fr_pos" ) &
+    fr_pids="${fr_pids} $!"
+  done
+  IFS=$OLDIFS
+  # A query that failed leaves no usable state file and is not counted: go on, stay closed.
+  # shellcheck disable=SC2086
+  [ -z "$fr_pids" ] || wait $fr_pids || true
+  fp_rid=""
+  fp_url=""
+  fp_pos=""
+  fp_own="-"
+  fp_max="-"
+  fp_down=""
+  fr_last=$fr_pos
+  fr_pos=0
+  while [ "$fr_pos" -lt "$fr_last" ]; do
+    fr_pos=$((fr_pos + 1))
+    [ "$fr_pos" -ne "$LDAP_SERVER_ID" ] || continue
+    fr_state=down
+    fr_url="peer ${fr_pos}"
+    fr_why="the query did not finish"
+    fr_rid=""
+    [ ! -f "$fs_tmp/peer.$fr_pos" ] || read -r fr_state fr_rid fr_url fr_why < "$fs_tmp/peer.$fr_pos" || fr_state=down
+    case "$fr_state" in
+      full | busy)
+        fr_own=$(fs_own < "$fs_tmp/csn.$fr_pos")
+        csn_ge "$fp_max" "$fr_own" || fp_max=$fr_own
+        if [ "$fr_state" = full ] && { [ -z "$fp_rid" ] || ! csn_ge "$fp_own" "$fr_own"; }; then
+          fp_rid=$fr_rid
+          fp_url=$fr_url
+          fp_pos=$fr_pos
+          fp_own=$fr_own
+        fi ;;
+      none) ;;
+      *) fp_down="${fp_down}${fp_down:+; }${fr_url} (${fr_why})" ;;
+    esac
+  done
+  # D534-16: a closed node is not Ready while every peer answers. Every closed slapd starts
+  # after a round, so no probe sees one without this. With a peer away it becomes Ready: an
+  # ordered rollout may need that to create the missing pod. One slow or restarting peer must
+  # not do that (a single probe success keeps a pod Ready for 30 s), so the peer has to be
+  # silent in 3 rounds over 10 s, or in 2 over 25 s when rounds are slow.
+  if [ -z "$fp_down" ]; then
+    : > "$FS_COPYING"
+    fs_silent_rounds=0
+    fs_answered_at=$(date +%s)
+  elif [ -e "$FS_COPYING" ]; then
+    fs_silent_rounds=$((fs_silent_rounds + 1))
+    fr_now=$(date +%s)
+    # a clock that stepped back must not keep the marker for the length of the step
+    [ "$fs_answered_at" -le "$fr_now" ] || fs_answered_at=$fr_now
+    fr_away=$((fr_now - fs_answered_at))
+    if { [ "$fs_silent_rounds" -ge 3 ] && [ "$fr_away" -ge 10 ]; } ||
+      { [ "$fs_silent_rounds" -ge 2 ] && [ "$fr_away" -ge 25 ]; }; then
+      rm -f "$FS_COPYING"
+    fi
+  fi
+}
+
+# D534-8: a stored contextCSN alone does not prove a complete copy: a provider can itself be
+# short with the same contextCSN (one filled by an older image). The node opens only when,
+# for every peer that holds a copy, a completed comparison found nothing missing. Anything
+# that cannot be read, listed or compared is "not proven", never "nothing missing".
+#
+# fs_entries: LDIF on stdin to "<dn line><TAB><entryCSN><TAB><r|g>" lines, g for a glue
+# entry: it only holds the place of one that is not there (hidden from ordinary searches;
+# slapcat and the ManageDSAit control show it). Fails unless every other entry has an
+# entryCSN and the suffix entry ($fl_base) is among them.
+fs_entries() {
+  awk -F '\n' '
+    {
+      dn = ""; csn = ""; kind = "r"
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^dn:/) dn = $i
+        else if ($i ~ /^entryCSN: /) csn = substr($i, 11)
+        else if ($i == "objectClass: glue") kind = "g"
+      }
+      if (dn == "") next
+      if (kind == "r") {
+        dns++
+        if (dn == ENVIRON["fl_base"]) base = 1
+        if (csn != "") csns++
+        else next
+      }
+      print dn "\t" (csn == "" ? "-" : csn) "\t" kind
+    }
+    END { if (!base || dns != csns) exit 1 }' RS=
+}
+# Sorted on disk with a small buffer: the size of the directory must not decide the memory.
+fs_sort() { LC_ALL=C sort -t "$(printf '\t')" -k1,1 -S 8M -T "$fs_tmp" -o "$1"; }
+# D534-11: a comparison proves only what its account can read. The admin rootDN reads
+# everything, so it makes the listing wherever its password may be sent under the #528
+# rule: where syncrepl already sends that very secret, or over verified ldaps://.
+# fs_compare_as <url>: sets fc_dn and fc_pw.
+fs_compare_as() {
+  fc_dn=$LDAP_REPLICATION_BIND_DN
+  fc_pw="$fs_tmp/pw"
+  [ "$fs_as_admin" = 1 ] || return 0
+  case " ${fs_rejected} " in *" $1 "*) return 0 ;; esac
+  case "$1" in
+    ldaps://*)
+      fc_dn=$LDAP_ADMIN_DN
+      fc_pw="$fs_tmp/admin-pw" ;;
+  esac
+}
+# fs_with_admin_pw <command...>: the admin password is in a file only while a comparison
+# as the admin runs: not while the node copies, waits or pauses. Without the file the
+# command does not run, which counts as not compared. A SIGKILL leaves it in ENTRY_TMP,
+# which the next start empties first.
+fs_with_admin_pw() {
+  # only if a peer concerned is in fact asked as the admin (fs_compare_as): the command's
+  # peer, or for fs_warn_passwords any peer
+  case "$1" in
+    fs_look | fs_unreadable) wp_urls=$2 ;;
+    *) wp_urls=$(for wp_pos in $(fs_positions); do fs_peer_url "$wp_pos"; done) ;;
+  esac
+  wp_need=0
+  for wp_url in $wp_urls; do
+    fs_compare_as "$wp_url"
+    [ "$fc_pw" != "$fs_tmp/admin-pw" ] || wp_need=1
+  done
+  if [ "$wp_need" = 1 ]; then
+    (umask 077; printf '%s' "$LDAP_ADMIN_PASSWORD" > "$fs_tmp/admin-pw") || {
+      rm -f "$fs_tmp/admin-pw"
+      return 1
+    }
+  fi
+  wp_rc=0
+  "$@" || wp_rc=$?
+  rm -f "$fs_tmp/admin-pw"
+  return "$wp_rc"
+}
+# fs_dns <url> <bind-dn> <password-file> <filter> <out>: the sorted "dn" lines of one listing.
+fs_dns() {
+  ps_to="$5.raw"
+  peer_search "$1" 1 "$2" "$3" "$fs_tmp/err.dns" 600 -M -l 600 -E pr=1000/noprompt \
+    -b "$LDAP_ROOT_DN" "$4" 1.1
+  ps_to=""
+  [ -z "$ps_state" ] && [ "$ps_rc" -eq 0 ] || return 1
+  fd_rc=0
+  grep '^dn:' "$5.raw" > "$5.dn" || fd_rc=$?
+  [ "$fd_rc" -le 1 ] && LC_ALL=C sort -S 8M -T "$fs_tmp" -o "$5" "$5.dn"
+}
+# fs_unreadable <url>: how many entries the admin sees there and the replication account
+# not. Prints nothing when that cannot be found out: never read as none.
+fs_unreadable() {
+  fs_dns "$1" "$LDAP_ADMIN_DN" "$fs_tmp/admin-pw" '(objectClass=*)' "$fs_tmp/dn.admin" &&
+    fs_dns "$1" "$LDAP_REPLICATION_BIND_DN" "$fs_tmp/pw" '(objectClass=*)' "$fs_tmp/dn.repl" || return 0
+  LC_ALL=C comm -23 "$fs_tmp/dn.admin" "$fs_tmp/dn.repl" > "$fs_tmp/dn.only" || return 0
+  grep -c . "$fs_tmp/dn.only" || true
+}
+# fs_warn_passwords: an account that may not read userPassword copies entries without it.
+# That does not keep the node closed, but it is said.
+fs_warn_passwords() {
+  [ "$fs_as_admin" = 1 ] || return 0
+  for fw_pos in $(fs_positions); do
+    [ "$(fs_state_of "$fw_pos")" = full ] || continue
+    fw_url=$(fs_peer_url "$fw_pos")
+    fs_compare_as "$fw_url"
+    [ "$fc_dn" = "$LDAP_ADMIN_DN" ] || continue
+    fs_dns "$fw_url" "$fc_dn" "$fc_pw" '(userPassword=*)' "$fs_tmp/dn.peerpw" || continue
+    slapcat -n 1 -F "$CONFIG_DIR" -o ldif-wrap=no 2>/dev/null |
+      awk '/^dn:/ { dn = $0 } /^userPassword:/ { print dn }' | LC_ALL=C sort -u -S 8M -T "$fs_tmp" > "$fs_tmp/dn.herepw"
+    fw_n=$(LC_ALL=C comm -23 "$fs_tmp/dn.peerpw" "$fs_tmp/dn.herepw" | grep -c . || true)
+    [ "$fw_n" -eq 0 ] ||
+      log "WARNING: ${fw_n} entries have a userPassword on ${fw_url} and none here: ${LDAP_REPLICATION_BIND_DN} cannot read it, so those accounts cannot authenticate on this node. Give that account read access to userPassword on every peer and rebuild this node."
+    return 0
+  done
+}
+# fs_look <url> <local contextCSN lines> <out>: one completed comparison. <out> gets the DN
+# lines of entries the peer holds that are missing or older here although this node already
+# claims them: its contextCSN covers the peer's entryCSN, or NEITHER node's contextCSN
+# names that serverID. Newer ones are still on their way. Fails unless both sides were
+# listed in full.
+fs_look() {
+  : > "$3" || return 1
+  [ -n "$2" ] || return 1
+  rm -f "$fs_tmp/failed" "$fs_tmp/stream" "$fs_tmp/list.local" "$fs_tmp/list.peer"
+  fl_base=$(slapcat -n 1 -F "$CONFIG_DIR" -o ldif-wrap=no -H "ldap:///${LDAP_ROOT_DN}??base" 2>/dev/null |
+    grep '^dn:' || true)
+  [ -n "$fl_base" ] || return 1
+  export fl_base
+  { slapcat -n 1 -F "$CONFIG_DIR" -o ldif-wrap=no 2>/dev/null || : > "$fs_tmp/failed"; } |
+    { fs_entries || : > "$fs_tmp/failed"; } | fs_sort "$fs_tmp/list.local" || return 1
+  [ ! -e "$fs_tmp/failed" ] || return 1
+  fs_compare_as "$1"
+  # The peer's listing streams through a fifo, so no variable holds it.
+  mkfifo "$fs_tmp/stream" || return 1
+  { fs_entries < "$fs_tmp/stream" || : > "$fs_tmp/failed"; } | fs_sort "$fs_tmp/list.peer" &
+  fl_reader=$!
+  ps_to="$fs_tmp/stream"
+  # -M (ManageDSAit): the listing shows glue and referral entries as they are stored
+  peer_search "$1" 1 "$fc_dn" "$fc_pw" "$fs_tmp/err.list" 600 \
+    -M -l 600 -E pr=1000/noprompt -b "$LDAP_ROOT_DN" '(objectClass=*)' entryCSN objectClass
+  ps_to=""
+  [ -z "$ps_state" ] || : > "$fs_tmp/stream" # not asked: release the reader
+  fl_rc=0
+  wait "$fl_reader" || fl_rc=$?
+  if [ -z "$ps_state" ] && [ "$ps_rc" -eq 49 ] && [ "$fc_pw" = "$fs_tmp/admin-pw" ]; then
+    # The admin password differs there: at THAT peer nothing wider than the replication
+    # account can see. The other peers are still asked as the admin.
+    log "WARNING: first synchronisation: ${1} rejects the admin password of this node, so the copy is checked against it only for what ${LDAP_REPLICATION_BIND_DN} can read there"
+    fs_rejected="${fs_rejected} $1"
+    fs_look "$1" "$2" "$3"
+    return
+  fi
+  [ -z "$ps_state" ] && [ "$ps_rc" -eq 0 ] && [ "$fl_rc" -eq 0 ] && [ ! -e "$fs_tmp/failed" ] || return 1
+  # Read after the listing, so it names every serverID the peer keeps track of.
+  peer_search "$1" 1 "$fc_dn" "$fc_pw" "$fs_tmp/err.list" 8 \
+    -b "$LDAP_ROOT_DN" -s base '(objectClass=*)' contextCSN
+  [ -z "$ps_state" ] && [ "$ps_rc" -eq 0 ] || return 1
+  fl_peer=$(printf '%s\n' "$ps_out" | sed -n 's/^contextCSN: //p')
+  [ -n "$fl_peer" ] || return 1
+  # per DN: the peer's entryCSN and kind, then the copy's ("-" where one has no entry)
+  { LC_ALL=C join -t "$(printf '\t')" -a 1 -a 2 -e - -o 0,1.2,1.3,2.2,2.3 "$fs_tmp/list.peer" "$fs_tmp/list.local" ||
+    echo failed; } |
+    fl_mine=$2 fl_peer=$fl_peer awk -F '\t' '
+      BEGIN {
+        n = split(ENVIRON["fl_mine"], c, "\n")
+        for (i = 1; i <= n; i++) { split(c[i], f, "#"); m[f[3]] = c[i]; if (c[i] > top) top = c[i] }
+        if (!("000" in m)) m["000"] = top
+        n = split(ENVIRON["fl_peer"], c, "\n")
+        for (i = 1; i <= n; i++) { split(c[i], f, "#"); p[f[3]] = 1 }
+      }
+      NF != 5 { bad = 1; next }
+      # a placeholder here equals only a placeholder there
+      $5 == "g" { if ($3 != "g") print $1; next }
+      $3 != "r" { next }
+      $4 == "-" || $4 < $2 {
+        split($2, f, "#")
+        if ((f[3] in m) ? $2 <= m[f[3]] : !(f[3] in p)) print $1
+      }
+      END { if (bad) exit 1 }' > "$3" || return 1
+  LC_ALL=C sort -S 8M -T "$fs_tmp" -o "$3" "$3"
+}
+# fs_positions: the list positions of the other peers. Everything about a round is read by
+# position, so a peer whose state file is missing is still named.
+fs_positions() {
+  fo_pos=0
+  while [ "$fo_pos" -lt "$ldap_peer_total" ]; do
+    fo_pos=$((fo_pos + 1))
+    [ "$fo_pos" -eq "$LDAP_SERVER_ID" ] || echo "$fo_pos"
+  done
+}
+fs_peer_url() {
+  printf '%s\n' "$LDAP_REPLICATION_PEERS" | tr ',' '\n' |
+    sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' | sed -n "${1}p"
+}
+# fs_state_of <position>: what the last fs_round found that peer to be, or "unread".
+fs_state_of() {
+  fv_state=""
+  [ ! -f "$fs_tmp/peer.$1" ] || read -r fv_state _ < "$fs_tmp/peer.$1" || fv_state=""
+  echo "${fv_state:-unread}"
+}
+# fs_peerset: what the last fs_round found each peer to be.
+fs_peerset() {
+  for fq_pos in $(fs_positions); do
+    printf '%s %s\n' "$fq_pos" "$(fs_state_of "$fq_pos")"
+  done
+}
+# fs_verdict <text> <key>: the ONE place that builds what is logged while the copy is not
+# proven, and what a confirmation is for (#534). Sets fs_reason and fs_key. Whatever the
+# caller found, every abnormal peer is added, by list position: changed during the look
+# (fs_moved), silent, holding newer changes of this server than fs_mine, staying ahead
+# (only while fs_stuck=1, after fs_current gave up: writes in flight are not a finding),
+# or rejecting the admin password. So a confirmation cannot cover what was never shown.
+fs_verdict() {
+  fv_silent=""
+  fv_changed=""
+  fv_newer=""
+  fv_behind=""
+  fv_rejected=""
+  fv_key=""
+  fv_have=$(fs_copy_csn)
+  for fv_pos in $(fs_positions); do
+    fv_url=$(fs_peer_url "$fv_pos")
+    case " ${fs_rejected} " in *" ${fv_url} "*)
+      fv_rejected="${fv_rejected} ${fv_url}"
+      fv_key="${fv_key} rejected:${fv_pos}" ;;
+    esac
+    case " ${fs_moved} " in *" ${fv_url} "*)
+      fv_key="${fv_key} changed:${fv_pos}"
+      if [ "$fs_flaps" -ge 3 ]; then
+        fv_changed="${fv_changed}. ${fv_url} keeps changing state while the copies are compared, so this copy cannot be proven against it"
+      else
+        fv_changed="${fv_changed}. ${fv_url} changed state during this comparison"
+      fi
+      continue ;;
+    esac
+    case "$(fs_state_of "$fv_pos")" in
+      full | busy) ;;
+      none) continue ;;
+      *)
+        fv_silent="${fv_silent} ${fv_url}"
+        fv_key="${fv_key} silent:${fv_pos}"
+        continue ;;
+    esac
+    # (not known while the own contextCSN cannot be read)
+    if [ -n "$fs_csn" ] && ! csn_ge "$fs_mine" "$(fs_own < "$fs_tmp/csn.$fv_pos")"; then
+      fv_newer="${fv_newer} ${fv_url}"
+      fv_key="${fv_key} newer:${fv_pos}"
+    fi
+    if [ "$fs_stuck" = 1 ] && ! fs_covers "$fv_pos" "$fv_have"; then
+      fv_behind="${fv_behind} ${fv_url}"
+      fv_key="${fv_key} behind:${fv_pos}"
+    fi
+  done
+  fs_reason=$1
+  [ -z "$fv_silent" ] ||
+    fs_reason="${fs_reason}${fs_reason:+. Also }these peers did not answer:${fv_silent}${fp_down:+ (${fp_down})}. One of them may hold changes made on this server that no other peer has"
+  [ -z "$fv_newer" ] || fs_reason="${fs_reason}. Peers holding newer changes of this server:${fv_newer}"
+  [ -z "$fv_behind" ] || fs_reason="${fs_reason}. Peers this copy stays behind:${fv_behind}"
+  [ -z "$fv_rejected" ] || fs_reason="${fs_reason}. These peers reject the admin password, so the copy is checked against them only for what ${LDAP_REPLICATION_BIND_DN} reads:${fv_rejected}"
+  fs_reason="${fs_reason}${fv_changed}"
+  fs_reason=${fs_reason#. }
+  fs_key="${fv_key}${2:+ $2}"
+}
+# fs_missing_from <position>: the copy's own values of the serverIDs in which that peer is
+# ahead of it. Unchanged between two reconnections: no progress.
+fs_missing_from() {
+  fm_have=$(fs_copy_csn)
+  fm_have=$fm_have awk '
+    BEGIN { n = split(ENVIRON["fm_have"], c, "\n"); for (i = 1; i <= n; i++) { split(c[i], f, "#"); m[f[3]] = c[i] } }
+    { split($0, f, "#"); if (!(f[3] in m) || $0 > m[f[3]]) printf "%s=%s;", f[3], m[f[3]] }
+    END { print "" }' "$fs_tmp/csn.$1"
+}
+# fs_discard <why>: D534-14. The complete copy is damaged or cannot follow: the caller's
+# next round takes a new one from empty. Nothing is lost, the node was never open.
+fs_discard() {
+  fs_fresh=$((fs_fresh + 1))
+  log "first synchronisation: $1; discarding the copy and copying again from empty (fresh copy ${fs_fresh})"
+  # Two at once, then after 5 minutes, doubled each time up to an hour: what damaged the
+  # copy (renames that go on) may have ended by then, and meanwhile the reason is logged.
+  fs_pause=0
+  if [ "$fs_fresh" -ge 2 ]; then
+    fs_pause=$((300 << (fs_fresh < 6 ? fs_fresh - 2 : 4)))
+    [ "$fs_pause" -le 3600 ] || fs_pause=3600
+  fi
+  fs_stop
+  fs_mode=""
+  fs_lag=0
+  fs_recon=0
+  fs_still=0
+  fs_differs=0
+  fs_seen=""
+  fs_window=2
+  sleep 5 &
+  wait $!
+  fs_next=0
+}
+# fs_covers <position> <local contextCSN lines>: nothing the last round saw there is ahead.
+fs_covers() {
+  fy_have=$2 awk '
+    BEGIN { n = split(ENVIRON["fy_have"], c, "\n"); for (i = 1; i <= n; i++) { split(c[i], f, "#"); m[f[3]] = c[i] } }
+    { split($0, f, "#"); if (!(f[3] in m) || $0 > m[f[3]]) behind = 1 }
+    END { exit behind }' "$fs_tmp/csn.$1"
+}
+# fs_gap_add <key> <text>: one more reason this copy is not proven complete.
+fs_gap_add() {
+  fs_gap="${fs_gap}${fs_gap:+. Also }$2"
+  fs_gap_key="${fs_gap_key}${fs_gap_key:+ }$1"
+}
+# fs_current: true once every contextCSN value the last round saw on a peer that holds a
+# copy is covered here. Waits up to 10 s, since writes go on. Sets fs_ahead/fs_ahead_pos to
+# a peer that stays ahead.
+fs_current() {
+  fy_try=0
+  while :; do
+    fy_have=$(fs_copy_csn)
+    fs_ahead=""
+    fs_ahead_pos=""
+    for fy_pos in $(fs_positions); do
+      case "$(fs_state_of "$fy_pos")" in full | busy) ;; *) continue ;; esac
+      fs_covers "$fy_pos" "$fy_have" || {
+        fs_ahead=$(fs_peer_url "$fy_pos")
+        fs_ahead_pos=$fy_pos
+        break
+      }
+    done
+    [ -n "$fs_ahead" ] || return 0
+    fy_try=$((fy_try + 1))
+    [ "$fy_try" -lt 10 ] || return 1
+    sleep 1 &
+    wait $!
+  done
+}
+# fs_accounted: how many of the other peers the last fs_round classified.
+fs_accounted() {
+  fa_count=0
+  for fa_pos in $(fs_positions); do
+    case "$(fs_state_of "$fa_pos")" in full | busy | none) fa_count=$((fa_count + 1)) ;; esac
+  done
+  echo "$fa_count"
+}
+# fs_short_check <local contextCSN lines>: compares with every peer that holds a copy
+# (fs_copies of them; fs_compared completed with nothing missing) and collects the reasons. A second look 5 s later decides about a
+# first one that found something (an entry deleted while it was taken) or did not complete.
+# fs_gap_key names the kinds and peers concerned, without anything that changes by itself.
+# fs_changed=1: a peer changed meanwhile (their URLs in fs_moved).
+fs_short_check() {
+  fs_gap=""
+  fs_gap_key=""
+  fs_changed=0
+  fs_moved=""
+  fs_copies=0
+  fs_compared=0
+  # Room for both listings and the sort runs (about 100 bytes per entry and copy).
+  fc_need=$(($(du -k "${MDB_DIR}/data.mdb" | cut -f1) / 4 + 1024))
+  fc_free=$(df -Pk "$fs_tmp" | awk 'NR == 2 { print $4 }')
+  if ! [ "$fc_free" -ge "$fc_need" ]; then
+    fs_gap_add space "the entries cannot be compared: /tmp has ${fc_free} KiB free and ${fc_need} KiB are needed; give the container more temporary space"
+    return 0
+  fi
+  fc_set=$(fs_peerset)
+  fc_count=0
+  for fc_file in "$fs_tmp"/peer.*; do
+    read -r fc_state _ fc_url _ < "$fc_file" || fc_state=unread
+    case "$fc_state" in full | busy) ;; *) continue ;; esac
+    fc_count=$((fc_count + 1))
+    fs_copies=$fc_count
+    fc_first=0
+    if fs_with_admin_pw fs_look "$fc_url" "$1" "$fs_tmp/short.1"; then
+      if [ ! -s "$fs_tmp/short.1" ]; then
+        fs_compared=$((fs_compared + 1))
+        continue
+      fi
+      fc_first=1
+    fi
+    sleep 5 &
+    wait $!
+    if ! fs_with_admin_pw fs_look "$fc_url" "$(fs_local_csn)" "$fs_tmp/short.2"; then
+      fs_gap_add "unlisted:${fc_url}" "the entries of ${fc_url} could not be listed and compared"
+      continue
+    fi
+    # D534-15: only ONE completed look that found nothing proves this peer. Two looks
+    # together only decide that something is wrong, never that all is well.
+    if [ ! -s "$fs_tmp/short.2" ]; then
+      fs_compared=$((fs_compared + 1))
+      continue
+    fi
+    if [ "$fc_first" = 1 ]; then
+      LC_ALL=C comm -12 "$fs_tmp/short.1" "$fs_tmp/short.2" > "$fs_tmp/short" || {
+        fs_gap_add "unlisted:${fc_url}" "the entries of ${fc_url} could not be compared"
+        continue
+      }
+      if [ ! -s "$fs_tmp/short" ]; then
+        fs_gap_add "moving:${fc_url}" "the peers change faster than the copy can be compared: two looks at ${fc_url} found different entries missing (confirming can open a copy that lacks entries)"
+        continue
+      fi
+    else
+      cp "$fs_tmp/short.2" "$fs_tmp/short" || {
+        fs_gap_add "unlisted:${fc_url}" "the entries of ${fc_url} could not be compared"
+        continue
+      }
+    fi
+    if [ -s "$fs_tmp/short" ]; then
+      fc_hidden=""
+      fc_first=", first: $(head -n 1 "$fs_tmp/short")"
+      fs_compare_as "$fc_url"
+      if [ "$fc_dn" != "$LDAP_REPLICATION_BIND_DN" ]; then
+        fc_n=$(fs_with_admin_pw fs_unreadable "$fc_url") || fc_n=""
+        # No DN unless it is known that the account reads all of them: the log may be read
+        # by who may not know those entries exist.
+        case "$fc_n" in
+          0)
+            # and only a DN that the account's own complete listing holds
+            grep -qxF -- "$(head -n 1 "$fs_tmp/short")" "$fs_tmp/dn.repl" || fc_first="" ;;
+          '' | *[!0-9]*)
+            fc_first=""
+            fc_hidden=". Could not check what the replication account ${LDAP_REPLICATION_BIND_DN} can read there" ;;
+          *)
+            fc_first=""
+            fc_hidden=". The replication account ${LDAP_REPLICATION_BIND_DN} cannot read ${fc_n} entries there that ${LDAP_ADMIN_DN} can: give it read access to every entry and attribute on every peer" ;;
+        esac
+      fi
+      fs_gap_add "differs:${fc_url}" "the copy does not match its peers: ${fc_url} has $(grep -c . "$fs_tmp/short") entries that are missing, older or only a placeholder here${fc_first}${fc_hidden}"
+    else
+      # no branch above leaves this empty; if one ever does, it is not a proof
+      fs_gap_add "unlisted:${fc_url}" "the entries of ${fc_url} could not be compared"
+    fi
+  done
+  [ "$fc_count" -gt 0 ] || fs_gap_add nopeer "no peer holds a copy to compare this one with"
+  fs_round
+  [ "$(fs_peerset)" != "$fc_set" ] || return 0
+  fs_changed=1
+  for fc_pos in $(fs_positions); do
+    printf '%s\n' "$fc_set" | grep -qxF -- "$fc_pos $(fs_state_of "$fc_pos")" ||
+      fs_moved="${fs_moved} $(fs_peer_url "$fc_pos")"
+  done
+}
+# fs_unstable: peers changed during three comparisons in a row. What the comparisons said
+# about them alternates from one look to the next, so it leaves the confirmation key;
+# fs_verdict names them as changing, which can be confirmed.
+fs_unstable() {
+  fu_key=""
+  for fu_item in $fs_gap_key; do
+    case " ${fs_moved} " in *" ${fu_item#*:} "*) ;; *) fu_key="${fu_key}${fu_key:+ }${fu_item}" ;; esac
+  done
+  fs_gap_key=$fu_key
+}
+# fs_silent: the peers without a usable answer, by URL.
+fs_silent() {
+  for fq_pos in $(fs_positions); do
+    case "$(fs_state_of "$fq_pos")" in full | busy | none) ;; *) printf ' %s' "$(fs_peer_url "$fq_pos")" ;; esac
+  done
+}
+
+# D534-6: a volume of an older image with entries and no contextCSN. It is replaced only if
+# the provider covers every local entryCSN (slapadd's serverID 000: up to its newest CSN),
+# and the old database is kept aside.
+fs_adopt() {
+  fs_newer=$({ slapcat -n 1 -F "$CONFIG_DIR" -o ldif-wrap=no 2>/dev/null || echo unreadable; } |
+    sed -n -e 's/^entryCSN: //p' -e '/^unreadable$/p' |
+    awk -v ctx="$fs_tmp/csn.$fp_pos" '
+      BEGIN {
+        while ((getline c < ctx) > 0) { split(c, f, "#"); m[f[3]] = c; if (c > top) top = c }
+        if (!("000" in m)) m["000"] = top
+      }
+      $0 == "unreadable" { bad = 1; next }
+      { n++; split($0, f, "#"); if (!(f[3] in m) || $0 > m[f[3]]) k++ }
+      END { if (bad || top == "" || !n) print "unreadable"; else print k + 0 }')
+  [ "$fs_newer" != unreadable ] ||
+    die "first synchronisation: cannot compare the database on this volume with ${fp_url} (#534); nothing was changed"
+  [ "$fs_newer" = 0 ] ||
+    die "this node holds entries but no contextCSN (an unfinished first synchronisation of an older image, #534), and ${fs_newer} of them are newer than anything ${fp_url} has: refusing to guess which copy is right; nothing was changed. See docs/troubleshooting.md, \"An unfinished first synchronisation\""
+  # Only a database there counts: a kill between creating the directory and the move leaves
+  # it empty.
+  [ ! -e "${DATA_DIR}/mdb.unfinished/data.mdb" ] ||
+    die "first synchronisation: ${DATA_DIR}/mdb.unfinished already holds a database; move it away first. Nothing was changed"
+  fs_need=$(du -k "${MDB_DIR}/data.mdb" | cut -f1)
+  fs_free=$(df -Pk "$DATA_DIR" | awk 'NR == 2 { print $4 }')
+  [ "$fs_free" -gt "$fs_need" ] ||
+    die "first synchronisation: the data volume has ${fs_free} KiB free and keeping the old database needs ${fs_need} KiB for the new copy; enlarge the volume. Nothing was changed"
+  log "unfinished first synchronisation of an older image; ${fp_url} covers every entry here. The old database is kept in ${DATA_DIR}/mdb.unfinished"
+  { mkdir -p "${DATA_DIR}/mdb.unfinished" && chmod 700 "${DATA_DIR}/mdb.unfinished" && mv "${MDB_DIR}/data.mdb" "${DATA_DIR}/mdb.unfinished/" &&
+    sync "${DATA_DIR}/mdb.unfinished" "$MDB_DIR"; } || die "first synchronisation: cannot set the old database aside"
+  fs_mark pending
+}
+
+# first_sync: returns only with a complete copy recorded as done; until then the node stays
+# closed. Uses $fs_consumers (the olcSyncrepl lines of section 4) and $fs_sessionlog.
+first_sync() {
+  fs_tmp=$(mktemp -d /tmp/ldapium-tmp/first-sync.XXXXXX)
+  (umask 077; printf '%s' "$LDAP_REPLICATION_PASSWORD" > "$fs_tmp/pw")
+  # D534-11: is the replication account something else than the admin rootDN?
+  fs_as_admin=0
+  fs_rejected="" # peers that rejected the admin password
+  if [ "$LDAP_REPLICATION_BIND_DN" != "$LDAP_ADMIN_DN" ] || [ "$LDAP_REPLICATION_PASSWORD" != "$LDAP_ADMIN_PASSWORD" ]; then
+    fs_as_admin=1
+    case ",$(printf '%s' "$LDAP_REPLICATION_PEERS" | tr -d ' ')" in
+      *,ldap://*)
+        log "WARNING: first synchronisation: the admin password is not sent to ldap:// peers here, so this copy is checked only for what ${LDAP_REPLICATION_BIND_DN} can read: entries it cannot read are missing here and can later be removed from the peers. That account must read every entry and attribute under ${LDAP_ROOT_DN} on every peer; use ldaps:// to have the copy checked in full." ;;
+    esac
+  fi
+  # An empty database from the start, so offline tools work on a waiting node as they did.
+  [ -e "${MDB_DIR}/data.mdb" ] || slapadd -n 1 -F "$CONFIG_DIR" -l /dev/null ||
+    die "first synchronisation: cannot create the empty database"
+  if flag_on "$LDAP_ACCESSLOG_ENABLED" && [ ! -e "${ACCESSLOG_DIR}/data.mdb" ]; then
+    slapadd -b cn=accesslog -F "$CONFIG_DIR" -l /dev/null || die "first synchronisation: cannot create the accesslog database"
+  fi
+  trap 'fs_stop; waiting_stop; rm -f "$FS_COPYING" "$fs_tmp/admin-pw"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  log "first synchronisation: this node stays closed to clients and peers until it holds a complete copy (#534)"
+  fs_mode=""
+  fs_t0=$(date +%s)
+  fs_next=0
+  fs_logged=0
+  fs_wlog=0
+  fs_miss=0
+  fs_src=""
+  # A copy that neither grows nor completes for this long is lost (a consumer does not
+  # reconnect, see fs_start). Doubled after each such restart, so a slow source cannot
+  # keep it from ever finishing.
+  fs_stall=60
+  fs_size=""
+  fs_grown=0
+  fs_shown="" # D534-4: the reason last logged as WAITING, which a confirmation is for
+  fs_flaps=0  # comparisons in a row that a changing peer made inconclusive
+  fs_complete=0 # the whole copy has arrived; from then on it follows its provider
+  fs_poll=0
+  fs_lag=0
+  fs_rid=""
+  fs_recon=0  # reconnections of a copy that stays behind a peer
+  fs_still=0  # of those, in a row without any progress towards that peer
+  fs_window=2 # looks before the next reconnection; doubled each time
+  fs_seen=""  # what the copy held, of what it lacks there, at the last reconnection
+  fs_fresh=0  # copies thrown away because they did not advance or stayed short
+  fs_differs=0 # looks in a row that found entries missing although the copy is current
+  fs_after=0   # no fresh copy before this time
+  fs_pause=0   # seconds it is pushed back, counted from the completion of the last one
+  fs_moved=""
+  fs_stuck=0
+  fs_recopy=0 # recopies because a peer knows newer changes of this server
+  fs_noread=0 # polls in a row that could not read the contextCSN of the complete copy
+  # RULE OF THIS LOOP (#534): while the copy is complete and not proven, every path ends at
+  # the one tail below, which logs a reason and takes a confirmation for it. A "continue"
+  # that skips the tail must be bounded: it may repeat only a few times before the same
+  # situation is a reason of its own. Before the copy is complete there is nothing to
+  # confirm: those paths log why they wait or start again.
+  while :; do
+    fs_now=$(date +%s)
+    # A clock that stepped back must not postpone anything by the length of the step.
+    [ "$fs_next" -le $((fs_now + 5)) ] || fs_next=0
+    [ "$fs_poll" -le $((fs_now + 3)) ] || fs_poll=0
+    [ "$fs_grown" -le "$fs_now" ] || fs_grown=$fs_now
+    [ "$fs_wlog" -le "$fs_now" ] || fs_wlog=0
+    [ "$fs_after" -le $((fs_now + 3600)) ] || fs_after=0
+    [ "$fs_logged" -le "$fs_now" ] || fs_logged=0
+    if [ "$fs_now" -ge "$fs_next" ]; then
+      fs_round
+      fs_next=$(($(date +%s) + 5))
+      if [ "$fs_mode" = sync ]; then
+        if [ -f "$fs_tmp/peer.$fs_src_pos" ] && grep -q '^full ' "$fs_tmp/peer.$fs_src_pos"; then
+          fs_miss=0
+        else
+          fs_miss=$((fs_miss + 1))
+        fi
+      elif [ -n "$fp_rid" ]; then
+        [ "$(fs_state)" != unknown ] || fs_adopt
+        waiting_stop
+        fs_stop
+        rm -rf "${MDB_DIR:?}"/*
+        log "first synchronisation: copying from ${fp_url}; no usable answer from: ${fp_down:-none}"
+        fs_start "$fp_rid"
+        fs_mode=sync
+        fs_rid=$fp_rid
+        fs_complete=0
+        fs_lag=0
+        fs_poll=0
+        fs_src=$fp_url
+        fs_src_pos=$fp_pos
+        fs_miss=0
+        fs_size=""
+        fs_grown=$(date +%s)
+        fs_shown=""
+      fi
+    fi
+    if [ -z "$fs_mode" ]; then
+      waiting_stop
+      fs_start ""
+      fs_mode='wait'
+    fi
+    kill -0 "$FS_PID" 2>/dev/null || die "first synchronisation: slapd exited; the next start tries again"
+    fs_csn=""
+    fs_now=$(date +%s)
+    if [ "$fs_mode" = sync ] && [ "$fs_now" -ge "$fs_poll" ]; then
+      fs_poll=$((fs_now + 3))
+      fs_csn=$(fs_copy_csn)
+      if [ -n "$fs_csn" ]; then
+        fs_noread=0
+      elif [ "$fs_complete" = 1 ]; then
+        fs_noread=$((fs_noread + 1))
+      fi
+      if [ -n "$fs_csn" ] && [ "$fs_complete" = 0 ]; then
+        # Only a finished refresh stores a contextCSN. From here the consumer may resume.
+        fs_complete=1
+        fs_after=$(($(date +%s) + fs_pause))
+        log "first synchronisation: the copy has arrived; following ${fs_src} until it is verified"
+        fs_stop
+        fs_start "$fs_rid" resume
+        fs_poll=0
+        sleep 1 &
+        wait $!
+        continue
+      fi
+    fi
+    fs_lost=""
+    if [ "$fs_mode" = sync ] && [ "$fs_complete" = 0 ]; then
+      # Local state that only the consumer changes: no client operation writes here. The
+      # size alone stands still while freed pages are reused; the time of the last write
+      # does not.
+      fs_now=$(date +%s)
+      fs_new=$(stat -c '%Y %s' "${MDB_DIR}/data.mdb" 2>/dev/null || echo 0)
+      if [ "$fs_new" != "$fs_size" ]; then
+        fs_size=$fs_new
+        fs_grown=$fs_now
+      fi
+      fs_full=""
+      [ $((fs_now - fs_grown)) -lt 10 ] || fs_full=$(fs_limit)
+      if [ -n "$fs_full" ]; then
+        # Starting again would only fill it again: stay closed until the operator acts.
+        if [ $((fs_now - fs_wlog)) -ge 60 ]; then
+          fs_wlog=$fs_now
+          # also names a provider or peer that is gone at the same time
+          fs_verdict "the copy cannot continue: ${fs_full}" full
+          log "WAITING: ${fs_reason}. This node stays closed."
+        fi
+        sleep 5 &
+        wait $!
+        continue
+      fi
+      if [ "$fs_miss" -ge 3 ]; then
+        fs_lost="${fs_src} stopped answering"
+      elif [ $((fs_now - fs_grown)) -ge "$fs_stall" ]; then
+        fs_lost="nothing was written from ${fs_src} for ${fs_stall}s"
+        fs_stall=$((fs_stall * 2))
+      fi
+    fi
+    if [ -n "$fs_lost" ]; then
+      fs_stop
+      # Before anything is discarded, ask the stopped database: completion may only have
+      # been unreadable through the running slapd.
+      if [ -n "$(fs_local_csn)" ]; then
+        log "first synchronisation: ${fs_lost}, but the copy is complete: keeping it"
+        fs_complete=1
+        fs_after=$(($(date +%s) + fs_pause))
+        fs_start "$fs_rid" resume
+        fs_poll=0
+        sleep 1 &
+        wait $!
+        continue
+      fi
+      log "first synchronisation: ${fs_lost} before the copy was complete; starting again from empty"
+      fs_mode=""
+      sleep 2 &
+      wait $!
+      fs_next=0
+      continue
+    fi
+    if [ -n "$fs_csn" ] || [ "$fs_noread" -ge 3 ]; then
+      # D534-4: a peer that has not answered may alone hold changes made on THIS node;
+      # once this node serves, they are not sent to it any more and get deleted.
+      fs_round
+      fs_mine=$(printf '%s\n' "$fs_csn" | fs_own)
+      fs_wait=2
+      fs_proven=0 # every look starts unproven (D534-10)
+      fs_reason=""
+      fs_key=""
+      fs_moved=""
+      fs_stuck=0
+      if [ -z "$fs_csn" ]; then
+        fs_verdict "the contextCSN of this complete copy cannot be read, so it cannot be compared" nocsn
+      elif ! csn_ge "$fs_mine" "$fp_max"; then
+        if [ -n "$fp_rid" ] && ! csn_ge "$fs_mine" "$fp_own" && [ "$fs_recopy" -lt 3 ]; then
+          fs_recopy=$((fs_recopy + 1))
+          log "first synchronisation: ${fp_url} knows newer changes made on this server than the copy; starting again from it"
+          fs_stop
+          fs_mode=""
+          fs_next=0
+          continue
+        fi
+        fs_verdict "a peer holds newer changes made on this server than this copy (an unfinished peer, or copying again did not bring them). Waiting for it; confirming loses those changes" newer
+      elif ! fs_current; then
+        # A copy is compared only while it is current: a lost connection or a renamed
+        # parent otherwise shows up as a difference that no look can resolve.
+        fs_lag=$((fs_lag + 1))
+        [ -n "$fs_seen" ] || fs_seen=$(fs_missing_from "$fs_ahead_pos")
+        if [ "$fs_lag" -ge "$fs_window" ]; then
+          # Progress is what the copy holds of the serverIDs it lacks there: a consumer
+          # that fails on one change stands still, a busy peer does not (D534-14).
+          fs_have=$(fs_missing_from "$fs_ahead_pos")
+          if [ "$fs_have" = "$fs_seen" ]; then fs_still=$((fs_still + 1)); else fs_still=0; fi
+          fs_seen=$fs_have
+          # Only while every peer answers: with one away, a discarded copy may have no
+          # provider, and the reason below can be confirmed instead.
+          if [ "$fs_still" -ge 3 ] && [ "$(date +%s)" -ge "$fs_after" ] && [ -z "$fp_down" ] && [ -n "$fp_rid" ]; then
+            fs_discard "the copy does not advance towards ${fs_ahead}"
+            continue
+          fi
+          if [ "$(fs_state_of "$fs_ahead_pos")" = full ]; then
+            fs_rid=$(printf '%03d' "$fs_ahead_pos")
+            fs_src=$fs_ahead
+            fs_src_pos=$fs_ahead_pos
+          fi
+          log "first synchronisation: the copy stays behind ${fs_ahead}; reconnecting to ${fs_src}"
+          fs_stop
+          fs_start "$fs_rid" resume
+          fs_lag=0
+          fs_recon=$((fs_recon + 1))
+          # longer each time: a long catch-up stores no contextCSN before it ends
+          [ "$fs_window" -ge 8 ] || fs_window=$((fs_window * 2))
+        fi
+        # A copy that advances is never discarded, but under steady writes it may also
+        # never catch up: after eight reconnections that can be confirmed as well.
+        if [ "$fs_still" -lt 3 ] && [ "$fs_recon" -lt 8 ]; then
+          fs_now=$(date +%s)
+          if [ $((fs_now - fs_wlog)) -ge 60 ]; then
+            fs_wlog=$fs_now
+            log "WAITING: the copy is being brought up to date, it is behind ${fs_ahead}. This node stays closed."
+          fi
+          sleep 2 &
+          wait $!
+          continue
+        fi
+        fs_stuck=1
+        fs_verdict "the copy stays behind ${fs_ahead} although it reconnected and was copied again ${fs_fresh} times (more will follow, with growing pauses), so it cannot be compared. Restart this node to copy again from empty, or check replication of that peer; confirming opens a copy that may lack its newest changes" behind
+      else
+        fs_lag=0
+        fs_recon=0
+        fs_still=0
+        fs_seen=""
+        fs_window=2
+        fs_csn=$(fs_copy_csn) # the value after catching up, not the one from before
+        fs_who=$(fs_silent) # by list position, as the confirmation key below
+        fs_short_check "$fs_csn"
+        # D534-10: the ONE place that proves the copy. In this look: it covers every peer's
+        # newest change of this server (the condition above), every configured peer answered
+        # before and after the comparisons, none changed, at least one holds a copy, each of
+        # those was compared, and nothing was found.
+        if [ -z "$fs_who" ] && [ "$fs_changed" = 0 ] && [ -z "$fs_gap" ] &&
+          [ "$fs_compared" -gt 0 ] && [ "$fs_compared" -eq "$fs_copies" ] &&
+          [ "$(fs_accounted)" -eq "$emitted_count" ]; then
+          fs_proven=1
+        fi
+        # A completed comparison that found a gap counts even if a peer changed meanwhile;
+        # that peer is then part of the reason, so an earlier confirmation does not cover it.
+        case " ${fs_gap_key}" in
+          *" differs:"*)
+            fs_changed=0 ;;
+        esac
+        if [ "$fs_changed" = 1 ]; then
+          fs_flaps=$((fs_flaps + 1))
+          if [ "$fs_flaps" -lt 3 ]; then
+            sleep 2 &
+            wait $!
+            continue
+          fi
+          fs_unstable
+        else
+          fs_flaps=0
+        fi
+        # Entries that stay missing although the copy claims them do not arrive any more.
+        case " ${fs_gap_key}" in
+          *" differs:"*) fs_differs=$((fs_differs + 1)) ;;
+          *) fs_differs=0 ;;
+        esac
+        if [ "$fs_differs" -ge 3 ] && [ "$(date +%s)" -ge "$fs_after" ] && [ -z "$fp_down" ] && [ -n "$fp_rid" ]; then
+          fs_discard "entries stay missing or older here than on a peer"
+          continue
+        fi
+        if [ "$fs_proven" = 0 ]; then
+          fs_tail=""
+          if [ -n "$fs_gap" ]; then
+            fs_tail=". Either side may be the wrong one. Restart this node first: it copies again from empty. If the difference stays, a peer is short or stale although contextCSN looks equal: compare the nodes and repair that one. The named peer may also still hold entries that were deleted elsewhere (issue #536): compare the DN lists and delete the returned entry on the node that holds it; this node then opens by itself (docs/troubleshooting.md, \"An unfinished first synchronisation\")"
+            fs_wait=30
+          fi
+          if [ -z "$fs_gap" ] && [ -z "$fs_who" ] && [ "$fs_changed" = 0 ]; then
+            # nothing found and yet not proven: said even if a peer also has a note
+            fs_verdict "internal: the look did not finish" "internal $(fs_peerset | tr '\n' ' ')"
+            fs_wait=30
+          else
+            fs_verdict "${fs_gap}${fs_tail}" "$fs_gap_key"
+          fi
+        fi
+      fi
+      # The one tail: proven, or a logged reason that can be confirmed.
+      if [ "$fs_proven" = 1 ]; then
+        fs_with_admin_pw fs_warn_passwords || true
+        break
+      fi
+      if [ "$fs_key" != "$fs_shown" ]; then
+        # A confirmation made before this reason was shown cannot be meant for it.
+        if [ -e "$FS_CONFIRM" ] || [ -L "$FS_CONFIRM" ]; then
+          if [ -n "$fs_shown" ]; then
+            log "discarding ${FS_CONFIRM}: the reason changed since it was logged, so the confirmation does not cover the reason below. The peers are changing"
+          else
+            log "discarding ${FS_CONFIRM}: it was made before the reason below was logged"
+          fi
+        fi
+        rm -rf "$FS_CONFIRM"
+        fs_shown=$fs_key
+        fs_wlog=0
+      elif [ -n "$fs_shown" ] && [ -n "$fs_key" ] && take_confirmation "$FS_CONFIRM"; then
+        # an empty key names no reason: nothing can be confirmed against it
+        log "WARNING: ${FS_CONFIRM} was created: finishing although ${fs_reason}. What only other nodes hold may be lost."
+        fs_with_admin_pw fs_warn_passwords || true
+        break
+      fi
+      fs_reason="${fs_reason}. To open anyway, ONLY if that is safe, confirm once with: touch ${FS_CONFIRM}"
+      fs_now=$(date +%s)
+      if [ $((fs_now - fs_wlog)) -ge 60 ]; then
+        fs_wlog=$fs_now
+        log "WAITING: the first copy has arrived, but ${fs_reason}. This node stays closed."
+      fi
+      sleep "$fs_wait" &
+      wait $!
+      continue
+    fi
+    fs_now=$(date +%s)
+    if [ $((fs_now - fs_logged)) -ge 60 ]; then
+      fs_logged=$fs_now
+      if [ "$fs_mode" = sync ] && [ "$fs_complete" = 0 ]; then
+        log "first synchronisation: copying, $((fs_now - fs_t0))s so far"
+      elif [ "$fs_mode" = sync ]; then
+        : # the verdict above logs what it waits for
+      else
+        log "WAITING: no peer has a complete copy to take; this node stays closed (#534). No usable answer from: ${fp_down:-none}"
+      fi
+    fi
+    sleep 1 &
+    wait $!
+  done
+  fs_stop
+  [ "$FS_RC" -eq 0 ] || die "first synchronisation: slapd did not stop cleanly (rc ${FS_RC}); the next start begins again"
+  [ -n "$(fs_local_csn)" ] || die "first synchronisation: contextCSN not stored; the next start begins again"
+  # The flush can take long on a slow disk: keep answering the health probes meanwhile,
+  # from an empty directory, so that a liveness probe does not restart the container.
+  fs_start ""
+  # The copy ran without fsync: flush it, and fail on an I/O error, BEFORE it counts.
+  sync "${MDB_DIR}/data.mdb" "$MDB_DIR" "$DATA_DIR" ||
+    die "first synchronisation: cannot write the copy to disk; the next start begins again"
+  fs_mark 'done'
+  fs_stop
+  rm -f "$FS_COPYING"
+  rm -rf "$fs_tmp"
+  trap - EXIT HUP INT TERM
+  log "first synchronisation complete after $(($(date +%s) - fs_t0))s"
 }
 
 # ---------------------------------------------------------------------------
@@ -1995,6 +3225,17 @@ d}" "$base_structure"
     log "seed files present in ${LDAP_SEED_DIR} but this replica receives the base DIT via replication — skipping seeding"
   else
     log "seed dir ${LDAP_SEED_DIR} is empty or absent — nothing to seed"
+  fi
+
+  # D534-1: recorded before the marker, so a finished bootstrap of a node that did not
+  # create the directory is never taken for complete. A database that was already there
+  # without a state is not "pending": it is checked, never just discarded.
+  if [ "$LOAD_BASE_DIT" -eq 1 ]; then
+    fs_mark 'done'
+  elif [ "$(fs_content)" = empty ]; then
+    fs_mark pending
+  elif [ -z "$(fs_state)" ]; then
+    fs_mark unknown
   fi
 
   date -u +%FT%TZ > "$MARKER"
@@ -2771,7 +4012,13 @@ rm -f "$cfg_dump" "$attrs_tmp" "$modules_ldif" "$overlays_ldif"
 # -S/-w: slapmodify stamps them with sid 000 and does not update contextCSN,
 # so they are NOT replicated and each node applies its own. A replica that has
 # not yet received the entry skips this; run it again after the entry arrives.
-if flag_on "$LDAP_PASSWORD_POLICY_ENABLED"; then
+# Never into a copy that is not proven complete (#534): an offline write gets a new
+# entryCSN, and the database is replaced anyway.
+ppm_writable() {
+  flag_on "${LDAP_REPLICATION_ENABLED:-false}" || return 0
+  [ "$(fs_state)" = 'done' ] || [ -n "$(fs_local_csn)" ]
+}
+if flag_on "$LDAP_PASSWORD_POLICY_ENABLED" && ppm_writable; then
   policy_dn="cn=default,ou=policies,${LDAP_ROOT_DN}"
   policy_dump=$(mktemp)
   slapcat -n 1 -F "$CONFIG_DIR" -s "$policy_dn" -a '(objectClass=pwdPolicy)' -l "$policy_dump" 2>/dev/null || true
@@ -2829,7 +4076,20 @@ sessionlog_probe() {
   fi
   sl_size=$(printf '%s\n' "$sl_out" | sed -n 's/^olcSpSessionlog: //p' | head -n 1)
   if ! printf '%s\n' "$sl_out" | grep -q '^dn:'; then
-    sl_state=none
+    # A node in its first synchronisation runs without the overlay and publishes its
+    # stored value instead (D534-2).
+    peer_search "$1" "$sl_cleartext_ok" 'cn=admin,cn=config' "$2" "$3" "$4" \
+      -b '' -s base '(objectClass=*)' description
+    if [ -n "$ps_state" ] || [ "$ps_rc" -ne 0 ]; then
+      sl_state=down
+      return 0
+    fi
+    sl_size=$(printf '%s\n' "$ps_out" | sed -n 's/^description: ldapium-sessionlog=\([0-9]\{1,7\}\)$/\1/p')
+    case "$sl_size" in
+      '') sl_state=none ;;
+      0) sl_state=off ;;
+      *) sl_state=on ;;
+    esac
   elif [ -n "$sl_size" ] && [ "$sl_size" -ne 0 ]; then
     sl_state=on
   else
@@ -3019,6 +4279,25 @@ if [ "$LDAP_REPLICATION_ENABLED" = "true" ] || [ "$LDAP_REPLICATION_ENABLED" = "
   syncprov_dn="olcOverlay=syncprov,olcDatabase={1}mdb,cn=config"
   syncprov_found=$(slapcat -n 0 -F "$CONFIG_DIR" -a '(objectClass=olcSyncProvConfig)' 2>/dev/null \
     | grep -c '^dn:' || true)
+  # D534-1: is this node's database known to be complete? Decided before the overlay is
+  # added, so that standalone data is recorded as complete while it still has none.
+  if [ "$ldap_peer_total" -gt 1 ]; then
+    fs_is=$(fs_state)
+    fs_has=$(fs_content)
+    if [ "$fs_has" = empty ]; then
+      [ "$fs_is" = pending ] || fs_mark pending # nothing to lose
+    elif [ -z "$fs_is" ] || [ "$fs_is" = unknown ]; then
+      [ "$fs_has" != unreadable ] || die "cannot read the database in ${MDB_DIR}; nothing was changed"
+      fs_overlay=$(slapcat -n 0 -F "$CONFIG_DIR" -o ldif-wrap=no -a '(objectClass=olcSyncProvConfig)') ||
+        die "cannot read cn=config; nothing was changed"
+      if { [ -z "$fs_is" ] && [ -z "$fs_overlay" ]; } || [ -n "$(fs_local_csn)" ]; then
+        fs_mark 'done'
+      elif [ -z "$fs_is" ]; then
+        fs_mark unknown # D534-6
+      fi
+    fi
+  fi
+
   if [ "${syncprov_found:-0}" -gt 0 ]; then
     log "syncprov overlay already present — leaving as-is"
     # #524: never change a stored session log at start-up (changing one node only is
@@ -3157,10 +4436,32 @@ if [ "$LDAP_REPLICATION_ENABLED" = "true" ] || [ "$LDAP_REPLICATION_ENABLED" = "
       die "replication identity dedicated: a stored olcSyncrepl value does not have exactly one ldaps:// provider; refusing to start"
   fi
 
+  fs_consumers=$(grep '^olcSyncrepl: ' "$repl_ldif" || true)
+  fs_sessionlog=$(slapcat -n 0 -F "$CONFIG_DIR" -a '(objectClass=olcSyncProvConfig)' 2>/dev/null \
+    | sed -n 's/^olcSpSessionlog: //p' | head -n 1)
+  fs_sessionlog=${fs_sessionlog:-0}
+
   rm -rf "$rc_work"
   trap - EXIT HUP INT TERM
   umask "$rc_old_umask"
   log "replication reconciliation complete"
+fi
+
+# ---------------------------------------------------------------------------
+# 4b. A node without a proven complete copy gets one before it serves (section 2c).
+# ---------------------------------------------------------------------------
+fs_is=$(fs_state)
+if flag_on "${LDAP_REPLICATION_ENABLED:-false}" && [ "${emitted_count:-0}" -gt 0 ]; then
+  # Only "done" serves. An empty state cannot happen here (section 4 records one).
+  case "$fs_is" in
+    'done') ;;
+    pending | unknown) first_sync ;;
+    *) die "no first synchronisation state in ${FIRST_SYNC}; nothing was changed" ;;
+  esac
+elif [ "$fs_is" = pending ]; then
+  [ "$(fs_content)" = empty ] ||
+    die "the first synchronisation of this node never finished and no replication peer is configured: refusing to serve a partial directory (#534). Configure replication again, or see docs/troubleshooting.md, \"An unfinished first synchronisation\""
+  rm -f "$FIRST_SYNC"
 fi
 
 # ---------------------------------------------------------------------------

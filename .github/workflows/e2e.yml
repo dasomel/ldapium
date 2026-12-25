@@ -117,6 +117,20 @@ jobs:
           RECHECK: "30"
         run: ./scripts/test/test-bootstrap-peers.sh ldapium:e2e
 
+      - name: A node's first copy of the data runs closed and survives interruptions — #534
+        timeout-minutes: 30
+        env:
+          RECHECK: "30"
+          SHARD: short
+        run: ./scripts/test/test-first-sync.sh ldapium:e2e
+
+      - name: The first copy, cells that run for minutes — #534
+        timeout-minutes: 30
+        env:
+          RECHECK: "30"
+          SHARD: long
+        run: ./scripts/test/test-first-sync.sh ldapium:e2e
+
       - name: Returning provider loses no change (2 and 3 providers) — #524
         run: ./scripts/test/test-replication-sessionlog-loss.sh ldapium:e2e
 
@@ -257,6 +271,15 @@ jobs:
             --set ui.image.pullPolicy=Never \
             --set replicaCount=${{ matrix.replicas }} \
             --wait --timeout 5m
+      # Ready is not enough: a new replica runs closed until its first copy is complete (#534).
+      - name: Wait until every node serves
+        env:
+          REPLICAS: ${{ matrix.replicas }}
+        run: |
+          set -euo pipefail
+          for ((ordinal = 0; ordinal < REPLICAS; ordinal++)); do
+            ./scripts/test/wait-serving.sh 240 kubectl -n directory exec "directory-ldapium-${ordinal}" -c openldap --
+          done
       # --logs is the whole point: without it a failure reports only that the
       # test pod exited non-zero. Requiring the report to actually appear keeps
       # a silent regression in log retrieval from reading as a passing test.
@@ -473,6 +496,15 @@ jobs:
             --set tls.caFile=/etc/openldap/tls/ca.crt \
             --set metrics.enabled=true \
             --wait --timeout 5m
+      # Ready is not enough: a new replica runs closed until its first copy is complete (#534).
+      - name: Wait until every node serves
+        env:
+          REPLICAS: ${{ matrix.replicas }}
+        run: |
+          set -euo pipefail
+          for ((ordinal = 0; ordinal < REPLICAS; ordinal++)); do
+            ./scripts/test/wait-serving.sh 240 kubectl -n directory exec "directory-ldapium-${ordinal}" -c openldap --
+          done
       - name: Verify LDAPS and strict certificate validation
         env:
           REPLICAS: ${{ matrix.replicas }}

@@ -40,9 +40,12 @@ English | **한국어**
 - peer를 기다리던 노드는 부트스트랩·seed 중에도 liveness가 유지되고(`LDAP_BOOTSTRAP_HEALTH_SECONDS`,
   기본 3600), 디렉터리에 대한 익명 작업과 `cn=config` 쓰기를 거부하며, 동일한 연결 제한을 적용합니다. 비ASCII root DN도
   replication에서 동작합니다.
-- **알려진 미해결 문제(#534):** 빈 노드는 한 번에 하나만 합류시키고, 재구축하거나 추가한 노드는 항목 수가
-  peer와 같아지기 전에는 중지, 재시작, 업그레이드하지 마십시오. 노드에 항목이 덜 채워질 수 있고, 이후 모든
-  노드에서 항목이 삭제될 수 있습니다([노드 추가 방법](docs/troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data)).
+- **새 노드나 재구축한 노드는 첫 복사가 끝날 때까지 닫혀 있습니다(#534).** 이전에는 데이터를 받는 중에도
+  클라이언트와 peer에 응답해, 중지나 강제 종료 뒤를 포함하여 peer가 정상 항목을 삭제할 수 있었습니다. 이제 복사가
+  완전함이 확인될 때까지 클라이언트 작업을 받지 않고 복제 공급도 하지 않으며, 열리려면 목록의 모든 peer가
+  응답해야 합니다. multi-provider 클러스터를 업그레이드하기 전에 모든 노드의 DN 목록을 비교하십시오
+  ([안내](docs/upgrading.md#a-nodes-first-copy-of-the-data-runs-closed-534)). 오프라인으로 적재한 데이터는
+  `echo done > .first-sync`로 표시해야 합니다.
 
 ### Security
 

@@ -322,6 +322,12 @@ slapadd -b "${data_suffixes[0]}" -F "$target_config" -l "$work_dir/data.ldif"
 # attempt a fresh bootstrap over it. The marker is local operational metadata,
 # not directory state, so it is safe to recreate after both slapadd operations.
 printf '%s\n' "$(date -u +%FT%TZ)" > "$target_config/.bootstrapped"
+# The restored database is complete (#534). Recorded explicitly, so the entrypoint never
+# treats it as an unfinished first synchronisation and never discards it.
+printf 'done\n' > "$target_data/.first-sync.new"
+sync "$target_data/.first-sync.new"
+mv "$target_data/.first-sync.new" "$target_data/.first-sync"
+sync "$target_data"
 
 # The runtime image uses uid/gid 999; restore tooling may run as root solely to
 # repair ownership after slapadd created files as the current user.

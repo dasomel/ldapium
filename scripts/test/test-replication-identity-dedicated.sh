@@ -120,6 +120,10 @@ poll() { # command... : retry once a second until it succeeds or the deadline pa
 # shellcheck disable=SC2317,SC2329 # invoked through poll
 ready() { docker exec "$1" ldapwhoami -x -H ldap://localhost >/dev/null 2>&1; }
 wait_ready() { poll ready "$1"; }
+# A node in its first copy (#534) is healthy and already shows entries to the rootDN; it
+# serves once the entrypoint has started the final slapd.
+# shellcheck disable=SC2317,SC2329 # invoked through poll
+serves() { [[ "$(docker logs "$1" 2>&1)" == *"starting slapd (pid 1)"* ]] && ready "$1"; }
 # serverID 1 creates the directory only once every listed peer is up (#528).
 # shellcheck disable=SC2317,SC2329 # invoked through poll
 has_dir() { docker exec "$1" ldapsearch -x -H ldap://localhost -D "$admin" -w "$pw" -b "$base" -s base dn; }
@@ -144,11 +148,11 @@ asearch() {
   printf '%s\n' "$out"
 }
 # shellcheck disable=SC2317,SC2329 # invoked through poll
-has_uid() { local o; o="$(asearch "$1" -b "$base" "(uid=$2)" uid 2>/dev/null)" || return 1; [ -n "$(sed -n 's/^uid: //p' <<<"$o")" ]; }
+has_uid() { local o; serves "$1" || return 1; o="$(asearch "$1" -b "$base" "(uid=$2)" uid 2>/dev/null)" || return 1; [ -n "$(sed -n 's/^uid: //p' <<<"$o")" ]; }
 # shellcheck disable=SC2317,SC2329 # invoked through poll
 lacks_uid() { local o; o="$(asearch "$1" -b "$base" "(uid=$2)" uid 2>/dev/null)" || return 1; [ -z "$(sed -n 's/^uid: //p' <<<"$o")" ]; }
 # shellcheck disable=SC2317,SC2329 # invoked through poll
-has_identity() { local o; o="$(asearch "$1" -b "$iddn" -s base cn 2>/dev/null)" || return 1; [ -n "$(sed -n 's/^cn: //p' <<<"$o")" ]; }
+has_identity() { local o; serves "$1" || return 1; o="$(asearch "$1" -b "$iddn" -s base cn 2>/dev/null)" || return 1; [ -n "$(sed -n 's/^cn: //p' <<<"$o")" ]; }
 # Read helpers: on failure they record the reason (helper_fail) and return 1; they never print a
 # value that a second failed read could equal. *_q variants are quiet and are only used inside poll.
 uids() {
@@ -336,6 +340,8 @@ EOF
     [ "$n" = "$n2" ] && mode=dedicated-file
     restart_node "$n" "$mode"
     wait_ready "$n" || { bad "$(short "$n") (${mode}) never ready"; docker logs "$n" 2>&1 | tail -n 20 >&2; exit 1; }
+    # the checks below are about the opened node: until then PID 1 is the entrypoint (#534)
+    poll serves "$n" || bad "$(short "$n") (${mode}) never served"
     sl="$(syncrepl_list "$n")"
     check "${mode} $(short "$n"): two olcSyncrepl values, all bound as the identity" "2:2" \
       "$(nlines "$sl"):$(grep -c "binddn=\"${iddn}\"" <<<"$sl" || true)"
@@ -598,6 +604,7 @@ EOF
   # (b) right password: everything comes back, same base entryUUID
   restart_node "$n1" dedicated
   wait_ready "$n1" || bad "n1 never ready after the password was fixed"
+  poll serves "$n1" || bad "n1 never served after the password was fixed"
   for u in alice carol dave erin late; do poll has_uid "$n1" "$u" || bad "wiped sid 1 recovery: ${u} never came back"; done
   check "wiped sid 1 recovered: user list" "$all_users" "$(uids "$n1")"
   check "wiped sid 1 recovered: hashes equal the peer's" "$(hashof "$n2" alice)" "$(hashof "$n1" alice)"
@@ -608,6 +615,7 @@ EOF
   wipe_node "$n2"
   start_node "$n2" 2 dedicated
   wait_ready "$n2" || bad "wiped n2 never ready"
+  poll serves "$n2" || bad "wiped n2 never served"
   for u in alice carol dave erin late; do poll has_uid "$n2" "$u" || bad "wiped sid 2 recovery: ${u} never came back"; done
   check "wiped sid 2 recovered: user list" "$all_users" "$(uids "$n2")"
   check "wiped sid 2 recovered: base entryUUID unchanged" "$uuid" "$(base_uuid "$n2")"

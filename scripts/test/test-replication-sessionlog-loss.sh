@@ -38,7 +38,11 @@ node() { printf '%s-n%s-%s' "$prefix" "$1" "$$"; }
 ready() {
   local w=0
   while [ "$w" -lt 120 ]; do
-    docker exec "$(node "$1")" ldapsearch -x -H ldap://localhost -D "$admin" -w "$pw" -b "$base" -s base 1.1 >/dev/null 2>&1 && return 0
+    # serving, not only holding the suffix: a node in its first copy refuses writes (#534)
+    case "$(docker logs "$(node "$1")" 2>&1)" in
+      *"starting slapd (pid 1)"*)
+        docker exec "$(node "$1")" ldapsearch -x -H ldap://localhost -D "$admin" -w "$pw" -b "$base" -s base 1.1 >/dev/null 2>&1 && return 0 ;;
+    esac
     sleep 1
     w=$((w + 1))
   done

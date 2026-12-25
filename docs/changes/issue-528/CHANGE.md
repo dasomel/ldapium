@@ -78,12 +78,15 @@ newer CSNs, so when the peers come back syncrepl removes good entries on every n
 - All peers must be listed. A node that holds data but is missing from
   `LDAP_REPLICATION_PEERS` is not asked. A wrong own position is seen only when the node
   listed there answers with data.
-- A node interrupted during its first synchronisation is not covered
-  ([#534](https://github.com/dasomel/ldapium/issues/534)).
+- The first synchronisation of a node is covered by
+  [#534](../issue-534/CHANGE.md), not by this change.
 - A node restored or written to between the last look and the start of the new directory
   is not covered (seconds).
 
 ## Adding empty nodes (#534, documentation only)
+
+Since [issue-534](../issue-534/CHANGE.md) a new-image node checks its own first copy; the
+one-at-a-time order below is needed only while a node runs an older image.
 
 Recovery, restore and scale-up procedures now start the node with data alone and add empty
 nodes one at a time, comparing entry counts. Local Docker, 3 nodes, 10 entries:

@@ -180,7 +180,7 @@ acl_list "$n1" >"${work}/n1.admin.acl"
 check "n1 admin mode: no identity rule stored" "0" "$(grep -c "$iddn" "${work}/n1.admin.acl" || true)"
 
 start_node "$n2" 2 "${tls[@]}" -e LDAP_REPLICATION_IDENTITY=prepare
-wait_ready "$n2" || { bad "n2 (prepare, fresh) never ready"; docker logs "$n2" 2>&1 | tail -n 15 >&2; exit 1; }
+poll created "$n2" || { bad "n2 (prepare, fresh) never ready"; docker logs "$n2" 2>&1 | tail -n 15 >&2; exit 1; }
 poll has_uid "$n2" alice || bad "n2: alice never replicated"
 poll has_uid "$n2" bob || bad "n2: bob never replicated"
 n2log="$(docker logs "$n2" 2>&1)"

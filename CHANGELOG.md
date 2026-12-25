@@ -46,10 +46,13 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   (`LDAP_BOOTSTRAP_HEALTH_SECONDS`, default 3600), refuses anonymous directory operations and
   `cn=config` writes, and has the usual connection limits. A non-ASCII root DN works with
   replication.
-- **Known open issue (#534):** do not let more than one empty node join at a time, and do
-  not stop, restart or upgrade a rebuilt or added node before its entry count matches its
-  peers: a node can be left short and entries can then be deleted on every node
-  ([how to add nodes](docs/troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data)).
+- **A new or rebuilt node is closed until its first copy is complete (#534).** While it was
+  still receiving the data it served clients and peers, and peers could then delete good
+  entries, also after a stop or a kill. It now accepts no client operation and replicates to
+  nobody until a complete copy is proven, and needs every listed peer to answer before it
+  opens. Before upgrading a multi-provider cluster, compare the DN list of every node
+  ([guide](docs/upgrading.md#a-nodes-first-copy-of-the-data-runs-closed-534)). Data loaded
+  offline must be marked with `echo done > .first-sync`.
 
 ### Security
 

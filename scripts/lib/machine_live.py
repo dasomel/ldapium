@@ -39,6 +39,8 @@ import urllib.parse
 import urllib.request
 import uuid
 
+from serving import serves
+
 REPO = pathlib.Path(__file__).resolve().parents[2]
 FIXTURES = REPO / 'scripts/test/fixtures/machine-acl'
 
@@ -299,7 +301,8 @@ class Slapd:
     def ready():
       put = live.run(['docker', 'exec', '-i', self.name, 'sh', '-c', 'umask 077; cat > /tmp/.pw-admin'],
                      input=self.admin_password)
-      return put.returncode == 0 and self.admin_tool('ldapsearch', ['-b', BASE_DN, '-s', 'base']).returncode == 0
+      return (put.returncode == 0 and serves(self.name)
+              and self.admin_tool('ldapsearch', ['-b', BASE_DN, '-s', 'base']).returncode == 0)
     live.wait_until(ready, 'slapd readiness', 90)
     for path, pw in (('/tmp/.pw-machine', self.machine_password), ('/tmp/.pw-over', self.over_password)):
       self.put_password(path, pw)

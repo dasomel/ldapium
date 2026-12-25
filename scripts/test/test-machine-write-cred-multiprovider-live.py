@@ -42,6 +42,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
 from machine_live import ADMIN_DN, BASE_DN, FIXTURES, Live, Slapd, ensure  # noqa: E402
+from serving import serves  # noqa: E402
 
 live = Live('ldapium-v2cmp-', deadline_seconds=1500)
 ROUNDS = int(os.environ.get('MP_ROUNDS', '5'))
@@ -80,7 +81,8 @@ class Node(Slapd):
       if self.sid == 1:  # its peer starts later, so the new cluster has to be confirmed (#528)
         l.run(['docker', 'exec', self.name, 'touch', '/var/lib/openldap/run/confirm-new-cluster'])
       put = l.run(['docker', 'exec', '-i', self.name, 'sh', '-c', 'umask 077; cat > /tmp/.pw-admin'], input=self.admin_password)
-      return put.returncode == 0 and self.admin_tool('ldapsearch', ['-b', BASE_DN, '-s', 'base']).returncode == 0
+      return (put.returncode == 0 and serves(self.name)
+              and self.admin_tool('ldapsearch', ['-b', BASE_DN, '-s', 'base']).returncode == 0)
     l.wait_until(ready, self.name + ' readiness (the base DIT arrives by syncrepl on serverID 2)', 120)
 
 

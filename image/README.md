@@ -375,7 +375,8 @@ it lives inside the `slapd.d` volume:
    state so the next start retries the whole bootstrap and reports the error
    again.
 2. **Marker present** → bootstrap and seeding are both skipped entirely; the
-   container just execs `slapd` against the existing config/data.
+   container just execs `slapd` against the existing config/data. A replicated node
+   without a complete copy first gets one ([The first copy of the data](#the-first-copy-of-the-data)).
 
 `slapd` always ends up as PID 1 via `exec` — including on first launch, where
 a short-lived background `slapd` is used only internally to apply seed files
@@ -478,8 +479,9 @@ by hand beside one is deleted at the next start.
 
 - A **new cluster** therefore has a directory only after the last node has started,
   and the other nodes receive it a few seconds (up to the syncrepl retry interval) later.
-  Compare the entry counts of all nodes before using it; when you add empty nodes yourself,
-  [add one at a time](../docs/troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data).
+  Each of them copies while closed ([The first copy of the data](#the-first-copy-of-the-data));
+  with an older image in the cluster, see
+  [Adding empty nodes](../docs/troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data).
   A healthy or Ready node 1 is not proof that the directory exists: wait for a search of
   the base DN.
 - A waiting node receives client traffic: there is no way to hold clients back that
@@ -512,6 +514,99 @@ A new node with `LDAP_SERVER_ID` 2 or higher cannot learn the cluster's
 [session log](#session-log) setting while every lower node is down, so it exits after
 `LDAP_REPLICATION_SESSIONLOG_WAIT` seconds and retries on each restart. A waiting node 1
 counts as an answer.
+
+### The first copy of the data
+
+A replicated node that does not create the directory (a new or rebuilt node, serverID 1
+joining peers) stays **closed** until it holds a complete copy (#534). It records
+`pending` in `/var/lib/openldap/data/.first-sync` and copies from one peer with a
+temporary `slapd` on the normal ports:
+
+- clients can read and write nothing (the answers are below), and peers cannot replicate from it;
+- `cn=config` is read-only, and the normal connection limits apply;
+- the health check passes, so liveness does not restart it.
+
+The provider is the peer with a complete copy that knows the newest changes made on this
+node. If it is lost before the copy is complete, the copy starts again from empty; a
+restart or a kill does the same. A provider that only restarts quickly is noticed after 60
+seconds without new data (doubled after each such restart).
+
+The node opens (`done`) only when **every** peer in `LDAP_REPLICATION_PEERS` has answered,
+none knows newer changes made on this node, and no complete peer holds an entry that this
+copy should have and lacks or holds in an older version. Otherwise it logs `WAITING` with
+the reason. The comparison needs free space in `/tmp` of up to a quarter of the database
+size. If a peer is lost for
+good, or you have checked that a reported difference is harmless, confirm once, **knowing
+that what only other nodes hold may be lost**:
+
+```bash
+docker exec <container> touch /var/lib/openldap/run/confirm-first-sync
+# kubectl exec <pod> -c openldap -- touch /var/lib/openldap/run/confirm-first-sync
+```
+
+It must be an empty regular file owned by the `slapd` user; it is removed when used and at
+every start. It counts only for the reason already in the log: create it after reading the
+`WAITING` line. If the reason changes, the file is discarded and the new one is logged.
+
+**The replication account** (`LDAP_REPLICATION_BIND_DN`) must read **every entry and
+attribute** under the base DN on every peer: a copy holds only what that account can read,
+and a node with such a copy can cost peers entries: entries it cannot read are missing here
+and can later be removed from the peers. When the account is not
+the admin, the finished copy is compared as the admin rootDN, but only over `ldaps://`
+peers (the admin password is not sent anywhere syncrepl does not already send it, except
+over verified TLS). A missing entry keeps the node closed and names the account. Entries
+that arrive without a `userPassword` although a peer has one are warned about, not
+refused. Over `ldap://`, or when a peer rejects this node's admin password, the node logs a
+`WARNING` and can only prove what the replication account reads: give that account full read
+access, or use `ldaps://`. Every reason that can be confirmed also names each peer that is
+silent, changed during the comparison, holds newer changes of this server, stays ahead or
+rejects the admin password.
+
+What a closed node answers. Do not take these as statements about the directory:
+
+| Client | Operation | Answer |
+|---|---|---|
+| anonymous | search, compare | `53` |
+| anonymous | write | refused (`8`) |
+| anonymous | anonymous bind, whoami | success |
+| a user | simple bind, also with the correct password | `49` (slapd cannot be told to answer `53` without also refusing the peers' bind) |
+| admin rootDN | bind | success; `49` while the node has no peer to copy from and keeps a partial copy, and while the finished copy is flushed (that `slapd` holds no root password) |
+| admin rootDN | search, compare | what has been copied so far: `32` for an entry that is not here yet |
+| admin rootDN | write | `53` |
+
+Peers' logs and its own show the refusals until it opens. On Kubernetes the pod is not Ready
+while it is closed and every peer answers, so the client Service leaves it out. It is Ready
+(and receives clients) while a peer does not answer, because an ordered StatefulSet may need
+that to create or update the peer: in a new cluster of three or more until the last pod
+exists, when a standalone release is scaled up until pod 0 has restarted with replication,
+and while a peer is down. A pod that was already Ready loses it only after the readiness
+failure threshold (30 s by default). Ready and a successful `helm --wait` are therefore not
+proof that every node is open: wait for a search of the base DN on the node.
+
+A copy that stops advancing towards a peer, or keeps lacking entries of one (for example
+after entries were renamed while it was taken), is discarded and taken again from empty, twice at once and then after growing pauses (5
+minutes up to an hour); meanwhile the reason is logged and can be confirmed. Very frequent renames of parents with
+children can keep a new node closed until they stop (measured with 100,000 entries: one
+rename every 5 s on both peers kept it closed for more than 150 s in 2 of 3 runs, one a
+minute 40 and 87 s, none 33 to 54 s), so avoid renaming large subtrees while a node makes
+its first copy.
+
+A copy that cannot grow keeps the node closed and says why: the database reached
+`olcDbMaxSize` (from `LDAP_DB_MAX_SIZE` when the node was created: delete both volumes and
+create it with a larger value) or the data volume is full.
+
+Your duties:
+
+- **A new cluster** starts with `LDAP_REPLICATION_IDENTITY=admin`. A cluster in which no
+  node holds data and none may create it (for example all `dedicated` and empty) stays
+  closed.
+- **Data you load yourself** (`slapadd` into a volume) must be marked complete:
+  `echo done > <data>/.first-sync`. `scripts/restore.sh` does this. A node left at
+  `pending` discards its database before it copies.
+- A second look at a large directory costs one full listing per peer at the end of a copy.
+
+Volumes that an older image left half filled are covered in
+[troubleshooting](../docs/troubleshooting.md#an-unfinished-first-synchronisation).
 
 ### Session log
 
@@ -949,6 +1044,22 @@ itself, so it can only be customized with an offline `slapmodify`, not
 `slapadd` — see `image/ldifs/02-cn-config-admin.ldif`.)
 
 ## Runtime hygiene
+
+**Passwords in the environment of PID 1.** The final `slapd` starts with a cleaned
+environment. Until then PID 1 is the entrypoint shell, and its start environment
+(`/proc/1/environ`) still holds `LDAP_ADMIN_PASSWORD` and `LDAP_REPLICATION_PASSWORD` when
+they are passed as variables. That covers the start-up steps, a serverID 1 waiting for its
+peers, and, for as long as it lasts, a node's [first copy](#the-first-copy-of-the-data),
+including a `WAITING` node. It is readable by processes of the same user in the container
+(and by anything with `CAP_SYS_PTRACE` over it); the temporary `slapd` does not have the
+passwords. Helper processes the entrypoint starts (`ldapsearch`, `sed` and so on) inherit
+the variables while they run. With `LDAP_ADMIN_PASSWORD_FILE` and
+`LDAP_REPLICATION_PASSWORD_FILE` only the file paths are in the environment, but the peer
+queries still take the passwords from 0600 files in a private directory under `/tmp`, which
+every start empties first. The replication password's file lasts as long as the step that
+queries peers, so for a first copy as long as that copy takes or waits; with the shared
+identity it holds the admin password. A separate admin password is written for a first copy
+only while a comparison as the admin runs and removed right after it.
 
 - Runs as a non-root `ldap` user for the entire container lifetime (no `USER root` step, no privilege drop needed).
 - Data directory (`/var/lib/openldap/data`) is mode `700`.

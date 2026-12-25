@@ -144,10 +144,10 @@ and [OpenLDAP 2.6 Load Balancing with lloadd](https://www.openldap.org/doc/admin
      `config-<fullname>-0`, `data-<fullname>-0` and the backup files, with `verify-backup.sh`
      next to it (the `3-node backup → bad delete → restore → resync` job in
      `.github/workflows/backup-restore.yml` shows the Job).
-  5. **Scale back up**: scale to 1, check the data on pod `-0`, then add **one replica at a
-     time**, comparing the entry count with `-0` before the next
-     ([how](troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data)). The other ordinals
-     start empty and copy from `-0`.
+  5. **Scale back up**: scale to 1, check the data on pod `-0`, then raise the replica
+     count. The other ordinals start empty and copy from `-0` while closed. With an older
+     image add **one replica at a time** and compare entry counts
+     ([how](troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data)).
 
   Do **not** use `replicaCount: 1` to start over on an empty ordinal 0 while claims of other
   ordinals still exist. `replicaCount: 1` turns replication off, so an empty pod `-0` creates a
@@ -156,10 +156,11 @@ and [OpenLDAP 2.6 Load Balancing with lloadd](https://www.openldap.org/doc/admin
   scaling up over the old claims then deletes entries. To recover a cluster whose other claims
   still hold data, keep the replicated `replicaCount`: ordinal `-0` then joins them or waits.
 
-  **Do not let more than one empty node join at a time, and do not stop, restart or upgrade a
-  rebuilt or added node before its entry count matches its peers.** A first synchronisation can
-  leave a node short, and entries can then be deleted on every node
-  ([#534](https://github.com/dasomel/ldapium/issues/534), open).
+  A rebuilt or added node stays closed until it holds a complete copy, and opens only when
+  every peer has answered
+  ([#534](https://github.com/dasomel/ldapium/issues/534),
+  [details](../image/README.md#the-first-copy-of-the-data)). It does not count as a
+  surviving provider until then.
 
 ---
 

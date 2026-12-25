@@ -145,7 +145,7 @@ cases need a step on the **new** image first:
 
 **Restoring.** Offline with `slapadd` into empty volumes: the single-node procedure is
 [Restoring](../charts/ldapium/README.md#restoring). On a replicated deployment restore one
-node and let the others refill from it [one at a time](troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data),
+node and let the others refill from it ([how](troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data)),
 never all of them from the same backup
 ([Restoring a replicated deployment](../charts/ldapium/README.md#restoring-a-replicated-deployment)).
 With `replication.identity=dedicated`, reconcile the replication credential after the
@@ -159,10 +159,29 @@ image/chart version bump.
 
 ### Unreleased
 
-**Do not let more than one empty node join at a time, and do not stop, restart or upgrade a
-rebuilt or added node before its entry count matches its peers.** A first synchronisation can
-leave a node short, and entries can then be deleted on every node
-([#534](https://github.com/dasomel/ldapium/issues/534), open; [how](troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data)).
+#### A node's first copy of the data runs closed (#534)
+
+**Before this upgrade, on a multi-provider cluster: compare the entries of every node** (the
+DN list, not only the count or `contextCSN`), and rebuild any node that is short while the
+others are untouched. The new image recognises a volume that an older image left half
+filled only while it stores no `contextCSN`; a half filled volume that was written to or
+stopped cleanly looks complete. Until every node runs the new image, keep clients away
+from a rebuilt or added node and do not stop it before its DN list matches.
+
+What changes:
+
+- A new or rebuilt node is closed until its copy is complete, and opens only when **every**
+  listed peer has answered. One unreachable peer keeps it closed
+  ([override](../image/README.md#the-first-copy-of-the-data)).
+- A replicated node records its state in `.first-sync` on the data volume. Loading data
+  offline needs `echo done > .first-sync` (`restore.sh` does it).
+- The chart's readiness probe (replication only) reports a closed pod as not Ready while
+  every peer answers. While a peer does not answer it is Ready and in the client Service,
+  and refuses clients ([answers](../image/README.md#the-first-copy-of-the-data)). A stuck,
+  not Ready pod holds a rolling update:
+  [the way out](troubleshooting.md#an-unfinished-first-synchronisation).
+- Do not roll a node back to an older image while `.first-sync` is not `done`: delete both
+  its volumes first.
 
 #### serverID 1 waits for its peers before creating a directory (#528)
 
@@ -173,8 +192,9 @@ that has data, and otherwise waits. Upgrading changes nothing on nodes that have
 standalone, `dedicated` and `prepare` behave as before. What changes:
 
 - **A new multi-provider cluster is usable only after the last node has started.** Pod 0
-  is Ready before that. Scripts must wait for a search of the base DN, not for Ready. Then
-  compare the entry counts of all nodes ([why](troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data)).
+  is Ready before that. Scripts must wait for a search of the base DN, not for Ready. While
+  any node runs an older image, compare the entry counts of all nodes
+  ([why](troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data)).
 - A peer that never starts blocks a new cluster until you confirm it
   (`touch /var/lib/openldap/run/confirm-new-cluster` inside node 1, only when no node holds
   data).
@@ -386,6 +406,13 @@ This is the release with breaking changes. Read the whole
   `LDAP_REPLICATION_PASSWORD` differs from the admin password: peers reject that bind
   (rc 49) and replication stalls. If you see it, unset the variable or set
   `LDAP_REPLICATION_BIND_DN` to a dedicated account.
+  Such an account must read every entry and attribute under the base DN on every peer,
+  `userPassword` included. With the default ACL it cannot read `userPassword`, and a node
+  that copies with it cannot authenticate anyone (the same on earlier releases; since #534 it
+  is logged as a `WARNING` when the peers use `ldaps://`). Entries it cannot read are missing on
+  such a node and can later be removed from the peers: give it full read access, or use
+  `ldaps://` peers so the copy is checked as the admin; see
+  [The first copy of the data](../image/README.md#the-first-copy-of-the-data).
 
 **Web UI and HTTP API**
 

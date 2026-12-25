@@ -60,7 +60,15 @@ trap 'exit 143' TERM
 
 poll() { local w=0; until "$@" >/dev/null 2>&1; do sleep 1; w=$((w + 1)); [ "$w" -lt "$timeout_s" ] || return 1; done; }
 # shellcheck disable=SC2317,SC2329 # invoked through poll
-ready() { docker exec "$1" ldapwhoami -x -H ldap://localhost >/dev/null 2>&1; }
+# A node answers the health probe already during its closed first copy (#534), when it
+# refuses writes: a node that is copying is ready only once the normal slapd runs. One that
+# waits for its peers is not copying, and is ready for them to be started.
+ready() {
+  local l
+  l="$(docker logs "$1" 2>&1)"
+  case "$l" in *"starting slapd (pid 1)"*) ;; *"first synchronisation: copying from"*) return 1 ;; esac
+  docker exec "$1" ldapwhoami -x -H ldap://localhost >/dev/null 2>&1
+}
 asearch() { local n="$1"; shift; docker exec "$n" ldapsearch -x -LLL -H ldap://localhost -D "$admin" -w "$pw" "$@"; }
 # shellcheck disable=SC2317,SC2329 # invoked through poll
 has_uid() { local o; o="$(asearch "$1" -b "$base" "(uid=$2)" uid)" || return 1; has "uid: $2" "$o"; }
