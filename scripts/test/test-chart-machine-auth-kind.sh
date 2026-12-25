@@ -276,6 +276,8 @@ ldap_pods() { kubectl get pods -n "$NS" -o name | sed 's#pod/##' | grep -E -- "-
 ui_pods() { kubectl get pods -n "$NS" -l app.kubernetes.io/component=ui --field-selector=status.phase=Running -o name | sed 's#pod/##' | sort; }
 IFS=$'\n' read -r -d '' -a LDAP < <(ldap_pods) || true
 check "two LDAP pods exist" eq "${#LDAP[@]}" 2
+# Ready and helm --wait are not proof that a new replica is open (#534).
+for p in "${LDAP[@]}"; do scripts/test/wait-serving.sh 240 kubectl -n "$NS" exec "$p" -c openldap --; done
 lx() { local pod=$1; shift; kubectl exec -i -n "$NS" "$pod" -- "$@"; }
 put_pw() { lx "$1" sh -c "umask 077; cat > $2" <"$3"; }
 

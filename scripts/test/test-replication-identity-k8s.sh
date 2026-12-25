@@ -102,6 +102,7 @@ helm install "$rel" "$chart" --namespace "$ns" --wait --timeout "${timeout_s}s" 
   --set tls.enabled=true --set tls.existingSecret=server-tls --set tls.caFile=/etc/openldap/tls/ca.crt >/dev/null
 # A new cluster has its directory shortly after every pod is up, not when pod-0 is Ready (#528).
 for i in 0 1 2; do
+  "${here}/test/wait-serving.sh" "$timeout_s" kubectl -n "$ns" exec "$(pod "$i")" -c openldap -- || bad "setup: pod-$i never served"
   poll asearch "$(pod "$i")" -b "$base" -s base dn >/dev/null || bad "setup: pod-$i never got the directory"
 done
 check "OrderedReady is the StatefulSet policy" "OrderedReady" "$(kubectl -n "$ns" get sts "$full" -o jsonpath='{.spec.podManagementPolicy}')"

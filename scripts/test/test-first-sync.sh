@@ -32,7 +32,7 @@ tpl="${prefix}-tpl-$$"
 ldapi="ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi"
 override=/var/lib/openldap/run/confirm-first-sync
 tmp="$(mktemp -d)"
-all_cells="kill1 stop1 kill2 stop2 clientops noise bounce shortpeer unlisted unseen unnamed older nocsn flapping flapgap restricted twodedicated gate badstate maplimit renamed hidden renamecopy peerglue endlessrename busy pwfile rejectedadmin behindpeer behinddown crowded skew shrink empty2 empty4 lost frozen lag override two atdone restarts legacy legacykill legacyrefuse legacywait standalone dedicated tls grow"
+all_cells="kill1 stop1 kill2 stop2 clientops noise bounce shortpeer unlisted unseen unnamed older nocsn flapping flapgap restricted twodedicated gate badstate maplimit renamed hidden renamecopy peerglue endlessrename busy pwfile rejectedadmin behindpeer behinddown crowded skew shrink empty2 empty4 lost frozen lag override two atdone restarts legacy legacykill legacyrefuse legacywait standalone dedicated tls grow marker notready"
 fail=0
 scheme=ldap
 port=389
@@ -1858,6 +1858,58 @@ cell_grow() {
   converged "3 -> 5 with a kill on node 4" "$(cat "$tmp/template.dns")"
 }
 
+# D534-16, the rounds themselves (fixtures/first-sync-marker.sh).
+cell_marker() {
+  local out line
+  out="$(docker run --rm -i --entrypoint sh "$image" -s < "$(dirname "$0")/fixtures/first-sync-marker.sh" 2>&1 || true)"
+  [ "$(printf '%s\n' "$out" | grep -c '^MARKER ')" = 10 ] || bad "marker: not every sequence ran: $(printf '%s' "$out" | tail -3)"
+  while IFS= read -r line; do
+    case "$line" in
+      "MARKER "*": ok") ok "$line" ;;
+      *) bad "$line" ;;
+    esac
+  done <<<"$out"
+}
+# The chart's readiness command (templates/statefulset.yaml, replication).
+chart_ready() { # n
+  docker exec "$(node "$1")" sh -c "test ! -e /var/lib/openldap/run/first-sync-copying && exec ldapwhoami -Y EXTERNAL -H $ldapi" >/dev/null 2>&1
+}
+code() { local n="$1" rc=0; shift; docker exec "$(node "$n")" "$@" >/dev/null 2>&1 || rc=$?; echo "$rc"; }
+ready_becomes() { # n yes|no seconds
+  local w=0 have
+  while :; do
+    if chart_ready "$1"; then have=yes; else have=no; fi
+    [ "$have" != "$2" ] || return 0
+    [ "$w" -lt "$3" ] || return 1
+    sleep 1
+    w=$((w + 1))
+  done
+}
+# A node that stays closed while every peer answers (its database limit is too small): not
+# Ready, and no client gets a false "no such entry"; with a peer away it becomes Ready.
+cell_notready() {
+  local got
+  cluster_without 2
+  start 2 -e LDAP_DB_MAX_SIZE=1048576
+  logged 2 "reached its size limit" 180 || return 0
+  if health 2 && ! chart_ready 2; then ok "closed, every peer answers: live and not ready"; else bad "closed, every peer answers: reported ready or not live"; fi
+  got="search=$(code 2 ldapsearch -x -H "$ldapi" -b "$base" -s base)"
+  got="$got compare=$(code 2 ldapcompare -x -H "$ldapi" "uid=alice,$base" uid:alice)"
+  got="$got whoami=$(code 2 ldapwhoami -x -H "$ldapi")"
+  got="$got userbind=$(code 2 ldapwhoami -x -H "$ldapi" -D "uid=alice,$base" -w alicePassword534)"
+  got="$got adminbind=$(code 2 ldapwhoami -x -H "$ldapi" -D "$admin" -w "$pw")"
+  if [ "$got" = "search=53 compare=53 whoami=0 userbind=49 adminbind=0" ]; then
+    ok "closed node answers: $got"
+  else
+    bad "closed node answers: $got"
+  fi
+  docker stop -t 60 "$(node 3)" >/dev/null
+  if ready_becomes 2 yes 45; then ok "a peer stays away: ready within 45 s"; else bad "a peer stays away: still not ready after 45 s"; fi
+  docker start "$(node 3)" >/dev/null
+  serving 3
+  if ready_becomes 2 no 30; then ok "every peer answers again: not ready"; else bad "every peer answers again: still ready"; fi
+}
+
 docker network create "$net" >/dev/null
 # CI runs the suite in two steps of at most 30 minutes each: SHARD=long takes the cells that
 # run for minutes, SHARD=short every other one (so a new cell is never left out).
@@ -1873,10 +1925,10 @@ case "${SHARD:-}" in
   *) echo "SHARD must be long or short" >&2; exit 2 ;;
 esac
 case " $cells " in
-  *" empty2 "* | *" empty4 "* | *" standalone "* | *" gate "* | *" maplimit "*)
+  *" empty2 "* | *" empty4 "* | *" standalone "* | *" gate "* | *" maplimit "* | *" marker "*)
     # word splitting of the cell list is intended
     # shellcheck disable=SC2086
-    [ "$(printf '%s\n' $cells | grep -cvxE 'empty2|empty4|standalone|gate|maplimit')" = 0 ] || make_template ;;
+    [ "$(printf '%s\n' $cells | grep -cvxE 'empty2|empty4|standalone|gate|maplimit|marker')" = 0 ] || make_template ;;
   *) make_template ;;
 esac
 

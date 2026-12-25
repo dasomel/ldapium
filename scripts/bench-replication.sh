@@ -105,6 +105,10 @@ helm upgrade --install "$release" "$(dirname "$0")/../charts/ldapium" \
   --wait --timeout 5m >/dev/null
 
 fullname="${release}-ldapium"
+# Ready is not enough: a new node runs closed until its first copy is complete (#534).
+for i in 0 1 2; do
+  "$(dirname "$0")/test/wait-serving.sh" 300 kubectl -n "$ns" exec "${fullname}-${i}" -c openldap --
+done
 
 echo "generating and writing ${count} entries against ${fullname}-0..." >&2
 ldif_file=$(mktemp "${TMPDIR:-/tmp}/ldapium-bench-repl-XXXXXX.ldif")

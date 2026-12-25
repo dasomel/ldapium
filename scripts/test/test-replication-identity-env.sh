@@ -253,8 +253,9 @@ base_norm() { grep -v -E '^olcAccess: ' "$1" || true; grep -i -E '^olcAccess: .*
 wait_ready() {
   local w=0
   while [ "$w" -lt "$timeout_s" ]; do
-    docker exec "$1" ldapsearch -x -H ldap://localhost -D "cn=admin,${base}" -w "$pw" \
-      -b "$base" -s base 1.1 >/dev/null 2>&1 && return 0
+    "${0%/*}/wait-serving.sh" 0 docker exec "$1" 2>/dev/null &&
+      docker exec "$1" ldapsearch -x -H ldap://localhost -D "cn=admin,${base}" -w "$pw" \
+        -b "$base" -s base 1.1 >/dev/null 2>&1 && return 0
     sleep 1
     w=$((w + 1))
   done

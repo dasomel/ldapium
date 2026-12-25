@@ -22,6 +22,7 @@ Run with:
 import http.cookiejar
 import json
 import os
+import pathlib
 import random
 import secrets
 import signal
@@ -35,6 +36,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'lib'))
+from serving import serves  # noqa: E402
 
 ldap_image = os.environ.get('LDAPIUM_IMAGE', 'ldapium:e2e')
 ui_image = os.environ.get('LDAPIUM_UI_IMAGE', 'ldapium-ui:e2e')
@@ -544,7 +548,8 @@ def main():
     start_node(node_a, 1)
     start_node(node_b, 2)
     for n in (node_a, node_b):
-      wait_until(lambda n=n: ldap_tool(n, 'ldapsearch', ['-b', base_dn, '-s', 'base']).returncode == 0, f'{n} ready', 90)
+      wait_until(lambda n=n: serves(n) and ldap_tool(n, 'ldapsearch', ['-b', base_dn, '-s', 'base']).returncode == 0,
+                 f'{n} ready', 90)
     res = ldap_tool(node_a, 'ldapadd', [], f'dn: {people}\nobjectClass: organizationalUnit\nou: people\n')
     check(res.returncode == 0, 'bootstrapped ou=people on node A')
     wait_until(lambda: read_attrs(node_b, people, ['ou']) is not None, 'ou=people replicated to B')
