@@ -25,8 +25,9 @@ good entries. An interruption during the copy has the same effect.
   `to * by * none`, read-only `cn=config`, no accesslog, the normal connection limits. The
   operator's `olcDisallows` and `olcRequires` are left out of it, so that nodes copying at
   the same time can ask each other for their state; a global ACL then gives an anonymous
-  client that tag and nothing else. Client writes get
-  53, sync requests of peers are refused, the health probe passes.
+  client that tag and nothing else. Anonymous search and
+  compare get 53 (`olcRequires: authc` on the main database), writes are refused, sync
+  requests of peers are refused, the health probe passes.
 - **D534-3 provider.** The peer that stores a contextCSN, is not itself unfinished and has
   the highest CSN of this node's serverID. The provider is probed; a lost provider means
   starting again from empty.
@@ -64,6 +65,20 @@ good entries. An interruption during the copy has the same effect.
   nothing missing. Anything else keeps the node closed; a look that collected no reason is
   logged as `internal: the look did not finish`. The reasons and the confirmation key name
   peers by list position, so a peer whose state is missing is named like any other.
+- **D534-16 closed means not Ready, where that cannot deadlock.** The entrypoint keeps
+  `first-sync-copying` while the node is closed and every peer answers, set in one place
+  (the end of each round of peer queries, which precedes every closed slapd); the chart's
+  readiness probe reads it. Before this, a pod was Ready while closed (kind: `helm --wait`
+  returned and a `cn=config` write got 53). With a peer unanswered the pod stays Ready:
+  with OrderedReady the missing pod may be created, or a peer changed by a rolling update,
+  only after this one is Ready. Cost: a new cluster of three or more (pod 1) and a scale-up
+  from standalone (pods 1 and 2, about 20 s on kind) have Ready pods that refuse clients; a
+  pod stuck with every peer answering holds a rolling update until it is deleted. A rule by
+  ordinal (Ready only while a higher peer is silent) was rejected: a rolling update stops at
+  any pod that is not Ready, also when it is what would repair the lower peer.
+  Not possible in a small way: 53 instead of 49 for a user's bind (`olcRestrict` and
+  `olcSecurity` also refuse the admin bind that peers use).
+
 - **D534-5 finish.** Stop, fsync, write `done`, exec the normal slapd.
 - **D534-6 volumes half filled by an older image** (no state file, overlay present, no
   contextCSN): refilled only if a complete peer covers every local entryCSN; the old

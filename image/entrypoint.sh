@@ -973,8 +973,9 @@ mkdir -p "$RUN_DIR"
 # this process runs, so one left in a kept run directory can never stay on.
 CONFIRM_NEW_CLUSTER="${RUN_DIR}/confirm-new-cluster"
 rm -rf "$CONFIRM_NEW_CLUSTER"
-# D534-4: the same kind of override for a finished first copy. FS_COPYING exists while a copy
-# runs and every peer answers; the chart's readiness probe reads it.
+# D534-4: the same kind of override for a finished first copy. FS_COPYING exists while this
+# node is closed and every peer answers (set in fs_round only); the chart's readiness probe
+# reads it.
 FS_CONFIRM="${RUN_DIR}/confirm-first-sync"
 FS_COPYING="${RUN_DIR}/first-sync-copying"
 rm -rf "$FS_CONFIRM" "$FS_COPYING"
@@ -1599,6 +1600,8 @@ fs_start() {
       main && /^dn: / {
         rec = rec "olcAccess: to dn.base=\"" ENVIRON["fss_root"] "\" attrs=entry,objectClass,contextCSN by dn.exact=\"" me "\" read by * none\n"
         rec = rec "olcAccess: to * by * none\n"
+        # anonymous search and compare: 53, not "no such object"
+        rec = rec "olcRequires: authc\n"
         if (consumer == "") rec = rec "olcReadOnly: TRUE\n"
         else rec = rec "olcDbEnvFlags: nosync\n" consumer "\n"
       }
@@ -1733,6 +1736,10 @@ fs_round() {
       *) fp_down="${fp_down}${fp_down:+; }${fr_url} (${fr_why})" ;;
     esac
   done
+  # D534-16: a closed node is not Ready while every peer answers. Every closed slapd starts
+  # after a round, so no probe sees one without this. With a peer away it stays Ready: an
+  # ordered rollout may need that to create the missing pod.
+  if [ -z "$fp_down" ]; then : > "$FS_COPYING"; else rm -f "$FS_COPYING"; fi
 }
 
 # D534-8: a stored contextCSN alone does not prove a complete copy: a provider can itself be
@@ -2014,7 +2021,6 @@ fs_discard() {
     fs_pause=$((300 << (fs_fresh < 6 ? fs_fresh - 2 : 4)))
     [ "$fs_pause" -le 3600 ] || fs_pause=3600
   fi
-  rm -f "$FS_COPYING"
   fs_stop
   fs_mode=""
   fs_lag=0
@@ -2296,7 +2302,6 @@ first_sync() {
         else
           fs_miss=$((fs_miss + 1))
         fi
-        if [ "$fs_complete" = 0 ] && [ -z "$fp_down" ]; then : > "$FS_COPYING"; else rm -f "$FS_COPYING"; fi
       elif [ -n "$fp_rid" ]; then
         [ "$(fs_state)" != unknown ] || fs_adopt
         waiting_stop
@@ -2337,7 +2342,6 @@ first_sync() {
         # Only a finished refresh stores a contextCSN. From here the consumer may resume.
         fs_complete=1
         fs_after=$(($(date +%s) + fs_pause))
-        rm -f "$FS_COPYING"
         log "first synchronisation: the copy has arrived; following ${fs_src} until it is verified"
         fs_stop
         fs_start "$fs_rid" resume
@@ -2362,7 +2366,6 @@ first_sync() {
       [ $((fs_now - fs_grown)) -lt 10 ] || fs_full=$(fs_limit)
       if [ -n "$fs_full" ]; then
         # Starting again would only fill it again: stay closed until the operator acts.
-        rm -f "$FS_COPYING"
         if [ $((fs_now - fs_wlog)) -ge 60 ]; then
           fs_wlog=$fs_now
           # also names a provider or peer that is gone at the same time
@@ -2395,7 +2398,6 @@ first_sync() {
         continue
       fi
       log "first synchronisation: ${fs_lost} before the copy was complete; starting again from empty"
-      rm -f "$FS_COPYING"
       fs_mode=""
       sleep 2 &
       wait $!
@@ -2419,7 +2421,6 @@ first_sync() {
         if [ -n "$fp_rid" ] && ! csn_ge "$fs_mine" "$fp_own" && [ "$fs_recopy" -lt 3 ]; then
           fs_recopy=$((fs_recopy + 1))
           log "first synchronisation: ${fp_url} knows newer changes made on this server than the copy; starting again from it"
-          rm -f "$FS_COPYING"
           fs_stop
           fs_mode=""
           fs_next=0
@@ -2553,7 +2554,6 @@ first_sync() {
         break
       fi
       fs_reason="${fs_reason}. To open anyway, ONLY if that is safe, confirm once with: touch ${FS_CONFIRM}"
-      rm -f "$FS_COPYING"
       fs_now=$(date +%s)
       if [ $((fs_now - fs_wlog)) -ge 60 ]; then
         fs_wlog=$fs_now

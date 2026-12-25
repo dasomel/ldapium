@@ -175,8 +175,11 @@ What changes:
   ([override](../image/README.md#the-first-copy-of-the-data)).
 - A replicated node records its state in `.first-sync` on the data volume. Loading data
   offline needs `echo done > .first-sync` (`restore.sh` does it).
-- The chart's readiness probe (replication only) reports a copying pod as not Ready while
-  every peer answers.
+- The chart's readiness probe (replication only) reports a closed pod as not Ready while
+  every peer answers. While a peer does not answer it is Ready and in the client Service,
+  and refuses clients ([answers](../image/README.md#the-first-copy-of-the-data)). A stuck,
+  not Ready pod holds a rolling update:
+  [the way out](troubleshooting.md#an-unfinished-first-synchronisation).
 - Do not roll a node back to an older image while `.first-sync` is not `done`: delete both
   its volumes first.
 

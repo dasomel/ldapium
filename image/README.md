@@ -522,7 +522,7 @@ joining peers) stays **closed** until it holds a complete copy (#534). It record
 `pending` in `/var/lib/openldap/data/.first-sync` and copies from one peer with a
 temporary `slapd` on the normal ports:
 
-- clients can read nothing and write nothing (`53`), and peers cannot replicate from it;
+- clients can read and write nothing (the answers are below), and peers cannot replicate from it;
 - `cn=config` is read-only, and the normal connection limits apply;
 - the health check passes, so liveness does not restart it.
 
@@ -562,8 +562,26 @@ access, or use `ldaps://`. Every reason that can be confirmed also names each pe
 silent, changed during the comparison, holds newer changes of this server, stays ahead or
 rejects the admin password.
 
-While a node makes its first copy it refuses binds it cannot check yet with 49, and writes
-with 53; peers' logs and its own show this until it opens.
+What a closed node answers. Do not take these as statements about the directory:
+
+| Client | Operation | Answer |
+|---|---|---|
+| anonymous | search, compare | `53` |
+| anonymous | write | refused (`8`) |
+| anonymous | anonymous bind, whoami | success |
+| a user | simple bind, also with the correct password | `49` (slapd cannot be told to answer `53` without also refusing the peers' bind) |
+| admin rootDN | bind | success |
+| admin rootDN | search, compare | what has been copied so far: `32` for an entry that is not here yet |
+| admin rootDN | write | `53` |
+
+Peers' logs and its own show the refusals until it opens. On Kubernetes the pod is not Ready
+while it is closed and every peer answers, so the client Service leaves it out. It is Ready
+(and receives clients) while a peer does not answer, because an ordered StatefulSet may need
+that to create or update the peer: in a new cluster of three or more until the last pod
+exists, when a standalone release is scaled up until pod 0 has restarted with replication,
+and while a peer is down. A pod that was already Ready loses it only after the readiness
+failure threshold (30 s by default). Ready and a successful `helm --wait` are therefore not
+proof that every node is open: wait for a search of the base DN on the node.
 
 A copy that stops advancing towards a peer, or keeps lacking entries of one (for example
 after entries were renamed while it was taken), is discarded and taken again from empty, twice at once and then after growing pauses (5

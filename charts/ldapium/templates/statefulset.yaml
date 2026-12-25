@@ -248,9 +248,9 @@ spec:
             exec:
               command:
                 {{- if eq (include "ldapium.replicationEnabled" .) "true" }}
-                # Not Ready while a first copy runs and every peer answers (#534). A peer
-                # that stops answering makes the pod Ready again, so an ordered rollout is
-                # never blocked on it.
+                # Not Ready while the node is closed for its first copy and every peer
+                # answers (#534). While a peer does not answer it is Ready, so that an
+                # ordered rollout can create or update that peer.
                 - /bin/sh
                 - -c
                 - >-

@@ -260,8 +260,9 @@ empty ordinal 0 waits until a peer with data answers (next item).
 **A node serves nothing and logs `first synchronisation` or `WAITING: ... closed`.** It is
 taking its first copy of the data ([#534](https://github.com/dasomel/ldapium/issues/534)); see
 [An unfinished first synchronisation](#an-unfinished-first-synchronisation).
-Meanwhile it refuses binds it cannot check yet with 49 and writes with 53: the other nodes'
-logs show this until it opens, and it needs no action.
+Meanwhile it refuses user binds with 49 and writes with 53
+([all answers](../image/README.md#the-first-copy-of-the-data)): the other nodes' logs show
+this until it opens, and it needs no action.
 
 **Pod 0 is Ready but every bind fails with `49`; the log says `WAITING: not creating a new
 directory`.** serverID 1 is on an empty volume and not every peer is proven empty
@@ -327,7 +328,15 @@ image, compare the counts of all nodes before you use it, especially with seed f
 #### An unfinished first synchronisation
 
 A replicated node stays closed until its copy is complete
-([how it works](../image/README.md#the-first-copy-of-the-data)). By log line:
+([how it works](../image/README.md#the-first-copy-of-the-data)).
+
+On Kubernetes such a pod is not Ready while every peer answers, and an ordered rollout does
+not go on past it. If the fix is a change of the chart values (for example a larger
+`ldap.dbMaxSize`), run `helm upgrade` with the new values and then delete the stuck pod
+(`kubectl -n <ns> delete pod <pod>`): the StatefulSet does not replace a pod that is not
+Ready by itself. `kubectl exec` works on it, also for the confirmation below.
+
+By log line:
 
 - *no peer has a complete copy to take*: no peer is running with a complete copy, or each
   rejects the replication password. Start one or fix the reason shown.
