@@ -255,7 +255,9 @@ replication:
   clusterDomain: cluster.local
   # -- olcSyncrepl retry= value.
   retry: "5 10 30 +"
-  # -- olcSyncrepl interval= value.
+  # -- Deprecated and ignored (the chart no longer passes it on): olcSyncrepl has no
+  # interval=, which refreshAndPersist does not use and which made slapd spin during a
+  # catch-up refresh. Still accepted so existing values files keep working.
   interval: "00:00:00:10"
   # -- Syncprov session log size (image default 0 = none). Leave commented out: with a
   #    session log a provider that was down can lose changes (issue #524). Only used when
