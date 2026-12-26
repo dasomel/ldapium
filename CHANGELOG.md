@@ -12,11 +12,11 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ### Known issues
 
-- Multi-provider clusters, including 0.3.3: restarting a node while others are written to can
+- Multi-provider clusters: restarting a node while others are written to can
   silently lose acknowledged entries
   ([#545](https://github.com/dasomel/ldapium/issues/545)) or bring deleted ones back
   ([#536](https://github.com/dasomel/ldapium/issues/536)), with equal `contextCSN` and no
-  alert. Not fixed yet: see
+  alert. Not fixed yet (#545 tested on 0.3.3, #536 on 0.3.3 inferred): see
   [Before you restart a replicated node](docs/troubleshooting.md#before-you-restart-a-replicated-node).
 
 ### Upgrade action required

@@ -33,25 +33,31 @@ lose acknowledged entries** on one node or on all of them
 that node). There is no fix yet.
 
 - **Affected:** every cluster with replication (`replicaCount` above 1,
-  `LDAP_REPLICATION_ENABLED`). Single-node installs are not. Release 0.3.3 is affected: with
-  the link between two nodes broken, acknowledged entries were missing in 4 of 5 test runs.
-  Older releases use the same replication code (inferred, not tested).
-- **When:** a restart, crash, upgrade, `kubectl rollout restart`, drain or pod eviction of a
+  `LDAP_REPLICATION_ENABLED`); not single-node installs. #545 was tested on release 0.3.3:
+  with the link between two nodes broken, acknowledged entries were missing in 4 of 5 runs.
+  That 0.3.3 also has #536, and that older releases have both, is inferred from the
+  replication code.
+- **When:** a restart, crash, upgrade, `kubectl rollout restart`, drain or eviction of a
   node while others take writes. A broken network link makes it much more likely but is not
-  needed: it was seen in ordinary rolling restarts, and after killing one node with one user
-  added on each of the other two.
+  needed.
 - **Nothing tells you:** `contextCSN` ends up equal on all nodes and the replication alerts
-  stay silent. Neither proves that the nodes hold the same entries.
+  stay silent.
 
 ### Restarting safely
 
-This lowers the risk; it is not a fix.
-
-1. Take a backup and verify it. It is the only copy of an entry that all nodes lose.
-2. Stop writes, or keep them to a minimum: applications, sync jobs, UI and API users.
+1. Take a backup, verify it, and copy it somewhere the backup retention cannot delete it.
+   It is the only copy of an entry that all nodes lose. The chart writes
+   `data-<timestamp>.ldif.gz` to the PVC `<fullname>-backup` (`backup.retentionDays`,
+   default 7); `scripts/backup.sh` writes to its `-o` directory. **The files contain
+   password hashes.**
+2. **Stop writes**: applications, sync jobs, UI and API users, and logins that write
+   password-policy state (failed binds with lockout, `lastBind`). **This is the only real
+   protection.**
 3. Do not restart while the network between any two nodes is disturbed.
-4. Restart **one node at a time**. When it is back, [compare the nodes](#compare-the-nodes)
-   before you touch the next one.
+4. When you restart nodes by hand, take one at a time and [compare](#compare-the-nodes)
+   before the next. A `helm upgrade` or `rollout restart` replaces pod after pod by itself
+   without comparing, and the chart has no setting to pause it: keep writes stopped for the
+   whole rollout, then compare.
 
 A replication connection can also stall after a restart
 ([#526](https://github.com/dasomel/ldapium/issues/526)). That one shows: `contextCSN` differs
@@ -59,23 +65,16 @@ and stays different. Stop writes, restart the node that is behind, then compare.
 
 ### Compare the nodes
 
-Stop writes first, or recent changes show up as differences.
-
-From a checkout of the `main` branch (needs `python3`; the script is in no release yet),
-this compares every entry and attribute of all nodes. It reads the admin password inside
-each container and prints attribute names, never values:
+Stop writes first. From a checkout of the `main` branch (needs `python3`; the script is in no
+release yet) this compares every entry and attribute, and prints no values. Use the first
+line on Kubernetes, the second on Docker (name **every** node). All nodes must be up.
 
 ```bash
 scripts/replication-sessionlog.sh check -n <ns> -r <release>
 scripts/replication-sessionlog.sh check --container ldap1 --container ldap2 --container ldap3
 ```
 
-The first line is for Kubernetes, the second for Docker (name **every** node). It exits 0
-with `OK: N entries ... identical` or lists each `DIFFERS` entry. It needs every node to be
-up and answering.
-
-Without a checkout, compare DN and `entryCSN` of every entry (bash or zsh; no password
-needed). Set your node names and base DN:
+Without it, compare DN and `entryCSN` in bash or zsh. Set **every** node and the base DN:
 
 ```bash
 set -- ldap1 ldap2 ldap3
@@ -83,8 +82,8 @@ BASE=dc=example,dc=org
 in_node() { n=$1; shift; docker exec -i "$n" "$@"; }
 ```
 
-On Kubernetes use the pod names (`<fullname>-0 <fullname>-1 <fullname>-2`) and this instead
-of the `in_node` line above:
+On Kubernetes, use the pod names in `set --` (`<fullname>-0 <fullname>-1 ...`) and this
+`in_node`:
 
 ```bash
 NS=my-namespace
@@ -94,88 +93,156 @@ in_node() { n=$1; shift; kubectl -n "$NS" exec -i "$n" -c openldap -- "$@"; }
 Then:
 
 ```bash
-dn_csn() { awk '/^dn:/{dn=$0} /^entryCSN:/{csn=$2} /^$/{if(dn!="")print dn " | " csn; dn=""; csn=""}' | LC_ALL=C sort; }
-d=$(mktemp -d); first=$1
-for n in "$@"; do
-  { in_node "$n" slapcat -b "$BASE" -o ldif-wrap=no </dev/null || echo "ERROR: cannot read $n, the result is invalid" >&2; } | dn_csn > "$d/$n"
-done
-for n in "$@"; do diff "$d/$first" "$d/$n" | sed -n "s/^< /only on $first, not on $n: /p; s/^> /only on $n, not on $first: /p"; done
+dn_csn() { awk '/^dn:/{dn=$0} /^entryCSN:/{csn=$2} /^$/{if(dn!="")print dn "\t" csn; dn=""; csn=""}'; }
+compare() {
+  d=$(mktemp -d); mkdir "$d/nodes"
+  [ $# -ge 2 ] || { echo "ERROR: set the node list first (set -- ...)"; return 1; }
+  for n in "$@"; do
+    { in_node "$n" slapcat -b "$BASE" -o ldif-wrap=no </dev/null || { echo "ERROR: cannot read $n" >&2; touch "$d/failed"; }; } | dn_csn > "$d/nodes/$n"
+    echo "$n: $(grep -c . "$d/nodes/$n") entries"
+    [ -s "$d/nodes/$n" ] || touch "$d/failed"
+  done
+  [ ! -e "$d/failed" ] || { echo "RESULT: INVALID, see above"; return 1; }
+  awk -F'\t' -v list="$*" '
+    { f=FILENAME; sub(".*/","",f); csn[$1,f]=$2; all[$1]=1 }
+    END {
+      n=split(list,node," ")
+      for (dn in all) {
+        on=""; off=""; vals=""; first=""; differs=0
+        for (i=1;i<=n;i++) { k=node[i]
+          if (!((dn,k) in csn)) { off=off " " k; continue }
+          on=on " " k; vals=vals " " k "=" csn[dn,k]
+          if (first=="") first=csn[dn,k]; else if (csn[dn,k]!=first) differs=1 }
+        if (off!="") { print "MISSING " dn " | on:" on " | not on:" off; found++ }
+        if (differs) { print "DIFFERS " dn " |" vals; found++ }
+      }
+      print "RESULT: compared " list ", " found+0 " differences"
+    }' "$d"/nodes/*
+}
+compare "$@"
 ```
 
-No output and no `ERROR` line means the same DNs and `entryCSN`s on all nodes. A DN with
-non-ASCII characters is printed as `dn:: <base64>`; decode it with `base64 -d`.
-
-**Comparing nodes cannot show an entry that all nodes lost.** Compare with a backup from
-before the restart, or with your own list of expected entries. With `$d` and `dn_csn` from
-above, this lists DNs that are in the backup and not on the first node (entries you deleted
-on purpose since the backup show up too):
-
-```bash
-gzip -dc data-<timestamp>.ldif.gz | dn_csn | sed 's/ | .*//' | LC_ALL=C sort > "$d/backup"
-sed 's/ | .*//' "$d/$first" | LC_ALL=C sort > "$d/now"
-LC_ALL=C comm -23 "$d/backup" "$d/now"
-```
-
-`$d` holds DNs only; remove it when you are done (`rm -r "$d"`).
+The nodes agree only if **every** node is listed with its entry count, there is no `ERROR`
+line, and the last line says `0 differences`. `dn::` means the DN is base64 (non-ASCII
+characters); `echo '<base64>' | base64 -d` shows it.
 
 ### Repair
 
-A restart does not repair these differences. Keep writes stopped, decide for each entry
-whether it **should exist** (your application, audit log or backup knows; the comparison
-cannot), then compare again. Set up `in_node` as above, then:
+A restart does not repair these differences. Keep writes stopped. **First save the present
+state of every node** (the files contain password hashes):
+
+```bash
+mkdir -m 700 before-repair
+for n in "$@"; do
+  (umask 077; in_node "$n" slapcat -b "$BASE" -o ldif-wrap=no </dev/null | gzip > "before-repair/$n.ldif.gz")
+  echo "$n: $(gzip -dc "before-repair/$n.ldif.gz" | grep -c '^dn:') entries saved"
+done
+```
+
+Decide for each entry from your application, audit log or backup; the comparison cannot.
+
+| Case | What to do |
+|---|---|
+| `MISSING`, the entry should exist | Change it on a node listed after `on:` |
+| `MISSING`, the entry was deleted and came back | Delete it on each node listed after `on:` that still has it; children before parents |
+| `DIFFERS` | Find the correct copy (normally the newer, higher `entryCSN`) and change the entry **on that node only**. The whole entry is sent to the others and overwrites them |
+| Lost on **all** nodes (the comparison cannot show this) | [Restore it from a backup](#restore-an-entry-that-all-nodes-lost) |
+
+Set these. `NODE` is the node to write on; `DN` is the text after `dn: ` as printed, commas
+such as `\2C` included (for `dn:: <base64>` use `DN=$(echo '<base64>' | base64 -d)`).
+`read` takes the admin password without showing it:
 
 ```bash
 URL=ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi
+ADMIN_DN="cn=admin,$BASE"
 NODE=ldap1
 DN='uid=alice,ou=people,dc=example,dc=org'
 read -rs ADMIN_PW
 ```
 
-`NODE` is a node that **holds** the entry. `read` takes the admin password without showing
-it or putting it on a command line.
+`show "$@"` prints the entry as every node has it (exit 32 means "not there"):
 
-**The entry should exist and some nodes lack it:** change it once on a node that has it.
-The whole entry is then sent to the others. This adds a `description` value and removes it
-again (use another attribute if the entry cannot have a `description`):
+```bash
+show() {
+  for n in "$@"; do
+    echo "== $n"
+    printf %s "$ADMIN_PW" | in_node "$n" ldapsearch -x -LLL -o ldif-wrap=no -H "$URL" -D "$ADMIN_DN" -y /dev/stdin -b "$DN" -s base '*' entryCSN
+    echo "exit $?"
+  done
+}
+show "$@" | grep -v '^userPassword'
+```
+
+**Change** (adds a `description` value and removes it again; use another attribute if the
+entry cannot have one):
 
 ```bash
 change() {
-  printf 'dn: %s\nchangetype: modify\n%s: description\ndescription: resync\n' "$DN" "$1" |
-    in_node "$NODE" sh -c 'cat > /tmp/fix.ldif'
-  printf %s "$ADMIN_PW" |
-    in_node "$NODE" ldapmodify -x -H "$URL" -D "cn=admin,$BASE" -y /dev/stdin -f /tmp/fix.ldif
+  v="resync-$(date +%s)"
+  for op in add delete; do
+    printf 'dn: %s\nchangetype: modify\n%s: description\ndescription: %s\n' "$DN" "$op" "$v" |
+      in_node "$NODE" sh -c 'umask 077; cat > /tmp/fix.ldif'
+    printf %s "$ADMIN_PW" | in_node "$NODE" ldapmodify -x -H "$URL" -D "$ADMIN_DN" -y /dev/stdin -f /tmp/fix.ldif
+  done
+  in_node "$NODE" rm -f /tmp/fix.ldif </dev/null
 }
-change add
-change delete
+change
 ```
 
-Repair a missing parent before its children.
-
-**The entry was deleted and came back:** delete it again on a node that holds it.
+**Delete** an entry that came back:
 
 ```bash
-printf %s "$ADMIN_PW" |
-  in_node "$NODE" ldapdelete -x -H "$URL" -D "cn=admin,$BASE" -y /dev/stdin "$DN"
+printf %s "$ADMIN_PW" | in_node "$NODE" ldapdelete -x -H "$URL" -D "$ADMIN_DN" -y /dev/stdin "$DN"
 ```
 
-**The entry is gone from all nodes:** only a backup has it. Add it again from the data dump,
-without the attributes the server sets itself. `NODE` can be any node here:
+Afterwards run `compare "$@"` again.
+
+#### Restore an entry that all nodes lost
+
+This lists DNs that are in the backup from before the restart and on **no** node. It does
+not run if a node cannot be read. The backup count must not be 0. Entries deleted on purpose
+since the backup show up too.
 
 ```bash
-gzip -dc data-<timestamp>.ldif.gz |
-  awk -v dn="dn: $DN" 'BEGIN{RS="";FS="\n"} {for(i=1;i<=NF;i++) if($i==dn) print}' |
-  grep -Ev '^(structuralObjectClass|entryUUID|entryCSN|creatorsName|createTimestamp|modifiersName|modifyTimestamp|entryDN|subschemaSubentry|hasSubordinates|contextCSN|memberOf|pwd[A-Za-z]*):' |
-  in_node "$NODE" sh -c 'umask 077; cat > /tmp/one.ldif'
-in_node "$NODE" grep '^dn:' /tmp/one.ldif </dev/null
-printf %s "$ADMIN_PW" |
-  in_node "$NODE" ldapadd -x -H "$URL" -D "cn=admin,$BASE" -y /dev/stdin -f /tmp/one.ldif
-in_node "$NODE" rm /tmp/one.ldif </dev/null
+BACKUP=data-<timestamp>.ldif.gz
+compare "$@" && {
+  gzip -dc "$BACKUP" | dn_csn | cut -f1 | LC_ALL=C sort -u > "$d/backup"
+  cat "$d"/nodes/* | cut -f1 | LC_ALL=C sort -u > "$d/now"
+  echo "backup: $(grep -c . "$d/backup") entries"
+  LC_ALL=C comm -23 "$d/backup" "$d/now"
+}
 ```
 
-The `grep` line must print the DN; if it prints nothing, the backup has no such entry. The
-password hash is restored, password-policy history and lockout state are not. Check the
-group memberships of what you restored. Do not restore a whole backup for a few entries:
-that rolls back everything written since.
+Restore one entry at a time, parents before children. Set `DN`, then run `show "$@"`:
+**every node must answer `No such object` (exit 32)**. If one node has the entry, do not
+restore it; use the table above. Set `LINE` to the whole line as listed (`dn: ...` or
+`dn:: ...`). This copies that entry from the backup without the attributes the server
+maintains itself:
+
+```bash
+LINE='dn: uid=alice,ou=people,dc=example,dc=org'
+(umask 077; gzip -dc "$BACKUP" |
+  LINE="$LINE" LC_ALL=C awk 'BEGIN{RS="";FS="\n"} {for(i=1;i<=NF;i++) if($i==ENVIRON["LINE"]) print}' |
+  grep -Ev '^(structuralObjectClass|entryUUID|entryCSN|creatorsName|createTimestamp|modifiersName|modifyTimestamp|entryDN|subschemaSubentry|hasSubordinates|contextCSN|memberOf|pwdChangedTime|pwdFailureTime|pwdHistory|pwdGraceUseTime|pwdLastSuccess|pwdAccountTmpLockoutEnd):' > one.ldif)
+cat one.ldif
+```
+
+Read `one.ldif` (it holds the password hash). It must be that one entry; if it is empty, the
+backup has no such line. Then add it:
+
+```bash
+in_node "$NODE" sh -c 'umask 077; cat > /tmp/one.ldif' < one.ldif
+printf %s "$ADMIN_PW" | in_node "$NODE" ldapadd -x -H "$URL" -D "$ADMIN_DN" -y /dev/stdin -f /tmp/one.ldif
+in_node "$NODE" rm -f /tmp/one.ldif </dev/null
+rm one.ldif
+```
+
+The password, password-policy assignment (`pwdPolicySubentry`) and an account lock are
+restored; password history is not. Check group memberships. Do not restore a whole backup
+for a few entries: that rolls back everything written since.
+
+When you are done: `unset ADMIN_PW; rm -rf "$d"`, and delete `before-repair` once you no
+longer need it.
 
 ### What the scheduled check sees
 

@@ -101,12 +101,20 @@ See [docs/ha-profile.md](../../docs/ha-profile.md) for the binding HA topology
 profile (D11–D13), failure modes and recovery matrix, reference RPO/RTO SLAs, and
 observability boundaries.
 
-> **Before any restart or upgrade of a replicated release:** restarting a pod while others
-> are written to can silently lose entries or bring deleted ones back, with equal
-> `contextCSN` and no alert
-> ([#545](https://github.com/dasomel/ldapium/issues/545),
-> [#536](https://github.com/dasomel/ldapium/issues/536); no fix yet). See
-> [how to restart, compare and repair](../../docs/troubleshooting.md#before-you-restart-a-replicated-node).
+> **Read before any restart or upgrade of a replicated release.** A pod that restarts (also
+> by crash, upgrade or eviction) while others are written to can silently lose acknowledged
+> entries on some or all pods ([#545](https://github.com/dasomel/ldapium/issues/545)) or
+> bring deleted entries back ([#536](https://github.com/dasomel/ldapium/issues/536)).
+> `contextCSN` ends up equal and no alert fires. There is no fix yet. #545 was tested on
+> 0.3.3; #536 on 0.3.3 is inferred.
+>
+> Prevention: take a backup and keep it safe, stop writes (including logins that write
+> password-policy state), and restart only while the network between pods is healthy.
+> `helm upgrade` replaces pod after pod without comparing them and the chart cannot pause it,
+> so keep writes stopped for the whole rollout. Afterwards compare all pods
+> (`scripts/replication-sessionlog.sh check -n <ns> -r <release>` from a `main` checkout).
+> An entry lost on all pods shows only against a backup. Commands and repair:
+> [troubleshooting](../../docs/troubleshooting.md#before-you-restart-a-replicated-node).
 
 ### New clusters and empty volumes
 
