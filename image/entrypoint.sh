@@ -1560,8 +1560,7 @@ fs_start() {
     fss_retry='86400 +'
     [ "${2:-}" != resume ] || fss_retry='5 +'
     printf '%s\n' "$fs_consumers" | grep "^olcSyncrepl: rid=$1 " |
-      sed -e "s/ retry=\"[^\"]*\" interval=[^ ]*/ retry=\"${fss_retry}\" interval=00:00:00:10/" \
-        -e 's/$/ keepalive=10:3:5/' > "$FS_DIR/consumer"
+      sed -e "s/ retry=\"[^\"]*\" interval=[^ ]*/ retry=\"${fss_retry}\" interval=00:00:00:10/" > "$FS_DIR/consumer"
     [ -s "$FS_DIR/consumer" ] || die "first synchronisation: no consumer for rid $1"
   else
     mkdir -m 700 "$FS_DIR/data" "$FS_DIR/accesslog"
@@ -4330,6 +4329,15 @@ if [ "$LDAP_REPLICATION_ENABLED" = "true" ] || [ "$LDAP_REPLICATION_ENABLED" = "
     slapadd -n 0 -F "$CONFIG_DIR" -l "$syncprov_ldif"
   fi
 
+  # D526-1: keepalive=10:3:5 (idle:probes:interval) on every consumer, fixed, no setting.
+  # A consumer only reads: when a provider goes away and the end of the connection never
+  # arrives (its network went first), the socket stays open for the kernel default of about
+  # two hours and nothing replicates. With this a dead peer is noticed after about 25 s.
+  # Not detected: a frozen provider whose kernel still answers.
+  # Cost: a probe every 10 s on an idle connection, and a link that loses every probe for
+  # about 15 s is dropped and reconnected (a refresh that reads the whole directory, and can
+  # meet #545). Escape hatch: none but another image, since olcSyncrepl is rewritten at
+  # every start.
   # olcSyncrepl is replaced wholesale (not incrementally) so the set also
   # converges when the peer list shrinks, not just when it grows.
   #
@@ -4374,10 +4382,10 @@ if [ "$LDAP_REPLICATION_ENABLED" = "true" ] || [ "$LDAP_REPLICATION_ENABLED" = "
       emitted_count=$((emitted_count + 1))
       if [ "$LDAP_REPLICATION_IDENTITY" = "dedicated" ]; then
         # REQ-008: verified TLS only (ldaps:// peers were enforced above).
-        printf 'olcSyncrepl: rid=%s provider=%s bindmethod=simple binddn="%s" credentials="%s" searchbase="%s" type=refreshAndPersist retry="%s" interval=%s tls_reqcert=demand tls_cacert=%s\n' \
+        printf 'olcSyncrepl: rid=%s provider=%s bindmethod=simple binddn="%s" credentials="%s" searchbase="%s" type=refreshAndPersist retry="%s" interval=%s tls_reqcert=demand tls_cacert=%s keepalive=10:3:5\n' \
           "$rid" "$peer" "$LDAP_REPLICATION_BIND_DN" "$LDAP_REPLICATION_PASSWORD" "$LDAP_ROOT_DN" "$LDAP_REPLICATION_RETRY" "$LDAP_REPLICATION_INTERVAL" "$LDAP_TLS_CA_FILE"
       else
-        printf 'olcSyncrepl: rid=%s provider=%s bindmethod=simple binddn="%s" credentials="%s" searchbase="%s" type=refreshAndPersist retry="%s" interval=%s\n' \
+        printf 'olcSyncrepl: rid=%s provider=%s bindmethod=simple binddn="%s" credentials="%s" searchbase="%s" type=refreshAndPersist retry="%s" interval=%s keepalive=10:3:5\n' \
           "$rid" "$peer" "$LDAP_REPLICATION_BIND_DN" "$LDAP_REPLICATION_PASSWORD" "$LDAP_ROOT_DN" "$LDAP_REPLICATION_RETRY" "$LDAP_REPLICATION_INTERVAL"
       fi
     done

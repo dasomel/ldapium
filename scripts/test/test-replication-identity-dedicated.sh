@@ -245,6 +245,20 @@ start_node() {
     -e LDAP_REPLICATION_ENABLED=true -e LDAP_SERVER_ID="$sid" \
     -e LDAP_REPLICATION_PEERS="$peers" ${args[@]+"${args[@]}"} "$@" "$image" >/dev/null
 }
+# Stop the node and take keepalive= out of its stored values, as an older image wrote them.
+strip_keepalive() { # node
+  local n
+  docker stop -t 30 "$1" >/dev/null
+  docker run --rm --entrypoint sh -v "$1-cfg:/etc/openldap/slapd.d" -v "$1-data:/var/lib/openldap/data" -v "${certs}:/certs:ro" "$image" -c '
+    set -e
+    { printf "dn: olcDatabase={1}mdb,cn=config\nchangetype: modify\nreplace: olcSyncrepl\n"
+      slapcat -n 0 -F /etc/openldap/slapd.d -o ldif-wrap=no | sed -n "/^olcSyncrepl: /{s/ keepalive=10:3:5//;p;}"
+    } | slapmodify -n 0 -F /etc/openldap/slapd.d' >/dev/null
+  n="$(docker run --rm --entrypoint slapcat -v "$1-cfg:/etc/openldap/slapd.d" -v "$1-data:/var/lib/openldap/data" -v "${certs}:/certs:ro" "$image" -n 0 -F /etc/openldap/slapd.d -o ldif-wrap=no | grep '^olcSyncrepl: ' || true)"
+  check "precondition: $(short "$1") stores values without keepalive=" "yes:0" "$([ -n "$n" ] && echo yes):$(grep -c 'keepalive=' <<<"$n" || true)"
+}
+# D526-1: <values>:<values with keepalive=10:3:5>:<keepalive= occurrences>
+keepalives() { printf '%s:%s:%s' "$(grep -c . <<<"$1" || true)" "$(grep -c ' keepalive=10:3:5' <<<"$1" || true)" "$(grep -o 'keepalive=' <<<"$1" | grep -c . || true)"; }
 sid_of() { case "$1" in "$n1") echo 1 ;; "$n2") echo 2 ;; *) echo 3 ;; esac; }
 restart_node() { # name mode
   docker rm -f "$1" >/dev/null
@@ -305,11 +319,17 @@ if want cluster; then
     "$(nlines "$sl"):$(grep -c "binddn=\"${admin}\"" <<<"$sl" || true):$(grep -c 'tls_reqcert' <<<"$sl" || true)"
 
   for n in "$n1" "$n2" "$n3"; do
+    check "admin mode, fresh volume $(short "$n"): keepalive=10:3:5 once on both values" "2:2:2" "$(keepalives "$(syncrepl_list "$n")")"
+  done
+
+  for n in "$n1" "$n2" "$n3"; do
+    strip_keepalive "$n"
     restart_node "$n" prepare
     wait_ready "$n" || { bad "$(short "$n") (prepare) never ready"; docker logs "$n" 2>&1 | tail -n 15 >&2; exit 1; }
   done
   for n in "$n1" "$n2" "$n3"; do
     check "prepare: identity rule is the first rule on $(short "$n")" "olcAccess: ${want_acl}" "$(acl_list "$n" | head -n 1)"
+    check "prepare $(short "$n"): keepalive=10:3:5 once on both values" "2:2:2" "$(keepalives "$(syncrepl_list "$n")")"
   done
   poll has_uid "$n1" bob
 
@@ -338,6 +358,7 @@ EOF
   for n in "$n2" "$n3" "$n1"; do
     mode=dedicated
     [ "$n" = "$n2" ] && mode=dedicated-file
+    strip_keepalive "$n"
     restart_node "$n" "$mode"
     wait_ready "$n" || { bad "$(short "$n") (${mode}) never ready"; docker logs "$n" 2>&1 | tail -n 20 >&2; exit 1; }
     # the checks below are about the opened node: until then PID 1 is the entrypoint (#534)
@@ -345,6 +366,7 @@ EOF
     sl="$(syncrepl_list "$n")"
     check "${mode} $(short "$n"): two olcSyncrepl values, all bound as the identity" "2:2" \
       "$(nlines "$sl"):$(grep -c "binddn=\"${iddn}\"" <<<"$sl" || true)"
+    check "${mode} $(short "$n"): keepalive=10:3:5 once on both values" "2:2:2" "$(keepalives "$sl")"
     check "${mode} $(short "$n"): no olcSyncrepl value binds as the admin DN" "0" "$(grep -c "binddn=\"${admin}\"" <<<"$sl" || true)"
     check "${mode} $(short "$n"): tls_reqcert=demand and tls_cacert on every value" "2:2" \
       "$(grep -c 'tls_reqcert=demand' <<<"$sl" || true):$(grep -c 'tls_cacert=/certs/ca.pem' <<<"$sl" || true)"
@@ -1523,6 +1545,8 @@ if want base; then
     dump() { cfg_dump "$1" | norm >"$2.cfg"; grep '^olcSyncrepl' "$2.cfg" >"$2.syncrepl" || true; }
     # D1: olcAccess values that do not mention the replication identity.
     base_norm() { grep -v -E '^olcAccess: ' "$1" || true; grep -i -E '^olcAccess: .*cn=replicator,' "$1" || true; }
+    # D526-1: a base image from before #526 writes no keepalive=; add it on the BASE side only.
+    add_keepalive() { sed -e '/^olcSyncrepl: /{' -e '/ keepalive=/!s/$/ keepalive=10:3:5/' -e '}'; }
     # main-database olcAccess without {n} and without the replication rule
     acl_rest() { grep -E '^olcAccess: ' "$1" | grep -v -i 'cn=replicator,' | sed 's/^olcAccess: {[0-9]*}/olcAccess: /' || true; }
     # LDAP_REPLICATION_SESSIONLOG=100 below: a base image from before #524 always wrote it.
@@ -1562,7 +1586,7 @@ if want base; then
     run_prepare_pair new "$image" || exit 1
     for part in n1 n2; do
       [ -s "${work}/base.${part}.cfg" ] || bad "${part}: empty base dump"
-      if diff -u <(base_norm "${work}/base.${part}.cfg") <(base_norm "${work}/new.${part}.cfg") >"${work}/${part}.diff"; then
+      if diff -u <(base_norm "${work}/base.${part}.cfg" | add_keepalive) <(base_norm "${work}/new.${part}.cfg") >"${work}/${part}.diff"; then
         ok "prepare ${part}: cn=config identical to the base image (olcAccess compared for the replication identity only, D1)"
       else
         bad "prepare ${part}: cn=config differs from the base image"
@@ -1576,7 +1600,7 @@ if want base; then
         head -n 40 "${work}/${part}.acl.diff" >&2
       fi
       [ -s "${work}/base.${part}.syncrepl" ] || bad "${part}: no olcSyncrepl rendered"
-      if diff -u "${work}/base.${part}.syncrepl" "${work}/new.${part}.syncrepl" >/dev/null; then
+      if diff -u <(add_keepalive <"${work}/base.${part}.syncrepl") "${work}/new.${part}.syncrepl" >/dev/null; then
         ok "prepare ${part}: olcSyncrepl identical to the base image"
       else
         bad "prepare ${part}: olcSyncrepl differs from the base image"

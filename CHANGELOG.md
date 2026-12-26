@@ -100,6 +100,10 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   failing to connect or bind for `replicationPeerUnreachableFor` (default 10m). In a network
   partition the exporter keeps the last replication delta, so the lag and divergence alerts stayed
   quiet (#523).
+- Replication: a consumer whose provider vanished without closing the connection (for example
+  its container network went first, as can happen in a rolling restart) received nothing for
+  about two hours. Every `olcSyncrepl` now has `keepalive=10:3:5`, so it reconnects after about
+  25 s. A frozen provider whose kernel still answers is not detected (#526).
 
 ## [0.3.3] — 2026-12-15
 

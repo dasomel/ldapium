@@ -91,6 +91,9 @@ English | **한국어**
 - 모니터링: 새 경보 `LDAPiumReplicationPeerUnreachable`은 provider의 exporter가 접속이나 bind에
   `replicationPeerUnreachableFor`(기본 10m) 동안 계속 실패하면 울립니다. 네트워크 분할 중에는 exporter가
   마지막 복제 delta를 그대로 유지해 지연·불일치 경보가 울리지 않았습니다(#523).
+- 복제: provider가 연결을 닫지 못하고 사라지면(예: 롤링 재시작 때 컨테이너 네트워크가 먼저 내려가는 경우)
+  consumer가 약 2시간 동안 아무것도 받지 못했습니다. 이제 모든 `olcSyncrepl`에 `keepalive=10:3:5`가 있어
+  약 25초 뒤 다시 연결합니다. 커널은 응답하지만 멈춰 있는 provider는 감지하지 못합니다(#526).
 
 ## [0.3.3] — 2026-12-15
 
