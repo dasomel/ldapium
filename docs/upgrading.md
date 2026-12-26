@@ -159,19 +159,11 @@ image/chart version bump.
 
 ### Unreleased
 
-#### `olcSyncrepl` loses `interval=` (#536)
-
-No action required. Each node rewrites its stored `olcSyncrepl` without `interval=` at its
-next start. `LDAP_REPLICATION_INTERVAL` and `replication.interval` are ignored; remove them
-when convenient. A `scripts/detect-config-drift.sh` baseline taken before the upgrade
-reports the changed lines once: take a new one. With several peers, the next peer's refresh
-usually starts as soon as the first one has finished, but can be up to about a minute late
-(measured maximum 24.8 s).
-
 #### `olcSyncrepl` gains `keepalive=10:3:5` (#526)
 
-No action required; stored values are rewritten at each node's next start (a drift baseline
-shows it once, with the change above). A consumer now notices a provider that vanished
+No action required; stored values are rewritten at each node's next start. A
+`scripts/detect-config-drift.sh` baseline taken before the upgrade reports the changed lines
+once: take a new one. A consumer now notices a provider that vanished
 without closing the connection after about 25 s instead of about two hours. A provider that
 is frozen while its kernel still answers is not detected.
 

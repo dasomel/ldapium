@@ -46,7 +46,6 @@ English | **한국어**
   응답해야 합니다. multi-provider 클러스터를 업그레이드하기 전에 모든 노드의 DN 목록을 비교하십시오
   ([안내](docs/upgrading.md#a-nodes-first-copy-of-the-data-runs-closed-534)). 오프라인으로 적재한 데이터는
   `echo done > .first-sync`로 표시해야 합니다.
-- `LDAP_REPLICATION_INTERVAL`과 차트 `replication.interval`은 deprecated이며 무시됩니다. 조치할 것은 없습니다(수정 항목 참고).
 
 ### Security
 
@@ -92,11 +91,6 @@ English | **한국어**
 - 모니터링: 새 경보 `LDAPiumReplicationPeerUnreachable`은 provider의 exporter가 접속이나 bind에
   `replicationPeerUnreachableFor`(기본 10m) 동안 계속 실패하면 울립니다. 네트워크 분할 중에는 exporter가
   마지막 복제 delta를 그대로 유지해 지연·불일치 경보가 울리지 않았습니다(#523).
-- 복제: `olcSyncrepl`에 `interval=`을 더 이상 쓰지 않습니다. `refreshAndPersist`에서 이 값이 있으면 쓰기가
-  있는 동안 따라잡는 노드가 busy loop에 빠져 delete/rename이 지연되고 CPU를 계속 쓰며 따라잡기가 느려졌습니다.
-  저장된 값은 각 노드의 다음 시작 때 다시 작성됩니다. peer가 여럿이면 첫 refresh가 끝난 뒤 다음 peer의
-  refresh는 대개 바로 시작하지만, 길게는 1분가량 늦을 수 있습니다(측정 최대 24.8초)(#536. 되살아나는 항목
-  문제는 고치지 않습니다).
 - 복제: provider가 연결을 닫지 못하고 사라지면(예: 롤링 재시작 때 컨테이너 네트워크가 먼저 내려가는 경우)
   consumer가 약 2시간 동안 아무것도 받지 못했습니다. 이제 모든 `olcSyncrepl`에 `keepalive=10:3:5`가 있어
   약 25초 뒤 다시 연결합니다. 커널은 응답하지만 멈춰 있는 provider는 감지하지 못합니다(#526).
