@@ -42,9 +42,12 @@ restart. Measured with rolling restarts under adds: 3 of 4 runs stalled without 
 - **D526-1 - `keepalive=10:3:5` on every consumer** (idle:probes:interval), fixed, no
   setting: a dead peer is noticed after about 25 s. The first-copy consumer already had it
   and now takes it from the rendered value. Cost: a probe every 10 s on an idle connection;
-  a link losing every probe for about 15 s is dropped and reconnected. Escape hatch: none
+  a link losing every probe for about 15 s is dropped and reconnected. Each reconnect is a
+  refresh, which reads the whole directory on the provider and can meet #545. Escape hatch: none
   but another image, since `olcSyncrepl` is rewritten at every start.
-- **Limit:** a provider that is frozen while its kernel still answers is not detected.
+- **Limits:** a provider that is frozen while its kernel still answers is not detected, nor a
+  consumer that was frozen for longer than the write timeout (#546). If the provider vanishes
+  while a request of the consumer is unacknowledged, TCP retransmission decides (minutes).
 
 ## Acceptance
 

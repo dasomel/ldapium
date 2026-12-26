@@ -4330,8 +4330,9 @@ if [ "$LDAP_REPLICATION_ENABLED" = "true" ] || [ "$LDAP_REPLICATION_ENABLED" = "
   # two hours and nothing replicates. With this a dead peer is noticed after about 25 s.
   # Not detected: a frozen provider whose kernel still answers.
   # Cost: a probe every 10 s on an idle connection, and a link that loses every probe for
-  # about 15 s is dropped and reconnected. Escape hatch: none but another image, since
-  # olcSyncrepl is rewritten at every start.
+  # about 15 s is dropped and reconnected (a refresh that reads the whole directory, and can
+  # meet #545). Escape hatch: none but another image, since olcSyncrepl is rewritten at
+  # every start.
   # olcSyncrepl is replaced wholesale (not incrementally) so the set also
   # converges when the peer list shrinks, not just when it grows.
   #
