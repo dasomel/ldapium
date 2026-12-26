@@ -31,7 +31,8 @@ def main():
         cmd = list(cmd)
         cmd[1:3] = ['create']
         cmd[-1:-1] = ['-e', 'LDAP_REPLICATION_ENABLED=true', '-e', f'LDAP_SERVER_ID={index + 1}',
-                       '-e', 'LDAP_REPLICATION_PEERS=ldap://peer-a:389,ldap://peer-b:389']
+                       '-e', 'LDAP_REPLICATION_PEERS=ldap://peer-a:389,ldap://peer-b:389',
+                       '-e', 'LDAP_REPLICATION_INTERVAL=00:00:00:01']
         result = original(cmd, **kwargs)
         ensure(result.returncode == 0)
         ensure(original(['docker', 'network', 'connect', '--alias', 'peer-' + ('a' if index == 0 else 'b'), peer_network, nodes[index].name]).returncode == 0)

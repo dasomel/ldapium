@@ -248,9 +248,8 @@ norm() { grep -v -E '^(entryCSN|entryUUID|modifyTimestamp|createTimestamp|olcRoo
 # D1: olcAccess values that do not mention the replication identity.
 base_norm() { grep -v -E '^olcAccess: ' "$1" || true; grep -i -E '^olcAccess: .*cn=replicator,' "$1" || true; }
 
-# D536-1, D526-1: an older base image writes interval= and no keepalive=. Turn the BASE side
-# into what is expected now; the new side is compared as stored.
-from_base() { sed -e 's/^\(olcSyncrepl: .*\) interval=00:00:00:10/\1/' -e '/^olcSyncrepl: /{' -e '/ keepalive=/!s/$/ keepalive=10:3:5/' -e '}'; }
+# D526-1: a base image from before #526 writes no keepalive=; add it on the BASE side only.
+add_keepalive() { sed -e '/^olcSyncrepl: /{' -e '/ keepalive=/!s/$/ keepalive=10:3:5/' -e '}'; }
 
 # Ready = the node holds the directory: a serverID 1 that waits for its peers answers on
 # its ports before that (#528).
@@ -313,7 +312,7 @@ if [ -n "$base_image" ]; then
       bad "${part}: cn=config of admin mode differs from unset env"
       head -n 40 "${work}/${part}.diff" >&2
     fi
-    if diff -u <(base_norm "${work}/base.${part}.cfg" | from_base) <(base_norm "${work}/new.${part}.cfg") >"${work}/${part}.base.diff"; then
+    if diff -u <(base_norm "${work}/base.${part}.cfg" | add_keepalive) <(base_norm "${work}/new.${part}.cfg") >"${work}/${part}.base.diff"; then
       ok "${part}: cn=config identical to base image (olcAccess compared for the replication identity only, D1)"
     else
       bad "${part}: cn=config differs from base image"
@@ -322,7 +321,7 @@ if [ -n "$base_image" ]; then
   done
   for part in n1 n2; do
     [ -s "${work}/base.${part}.syncrepl" ] || bad "${part}: no olcSyncrepl line rendered"
-    if diff -u <(from_base <"${work}/base.${part}.syncrepl") "${work}/new.${part}.syncrepl" >/dev/null &&
+    if diff -u <(add_keepalive <"${work}/base.${part}.syncrepl") "${work}/new.${part}.syncrepl" >/dev/null &&
       diff -u "${work}/unset.${part}.syncrepl" "${work}/new.${part}.syncrepl" >/dev/null; then
       ok "${part}: olcSyncrepl identical to base image and to unset env"
     else
