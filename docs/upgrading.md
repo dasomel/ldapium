@@ -165,7 +165,8 @@ No action required; stored values are rewritten at each node's next start. A
 `scripts/detect-config-drift.sh` baseline taken before the upgrade reports the changed lines
 once: take a new one. A consumer now notices a provider that vanished
 without closing the connection after about 25 s instead of about two hours. A provider that
-is frozen while its kernel still answers is not detected.
+is frozen while its kernel still answers is not detected, nor a consumer that was itself
+frozen for longer than `LDAP_WRITE_TIMEOUT` (#546).
 
 #### A node's first copy of the data runs closed (#534)
 

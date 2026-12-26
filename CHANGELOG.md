@@ -103,7 +103,8 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 - Replication: a consumer whose provider vanished without closing the connection (for example
   its container network went first, as can happen in a rolling restart) received nothing for
   about two hours. Every `olcSyncrepl` now has `keepalive=10:3:5`, so it reconnects after about
-  25 s. A frozen provider whose kernel still answers is not detected (#526).
+  25 s. A frozen provider whose kernel still answers is not detected (#526), nor a
+  consumer that was itself frozen for longer than `LDAP_WRITE_TIMEOUT` (#546).
 
 ## [0.3.3] — 2026-12-15
 
