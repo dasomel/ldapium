@@ -166,13 +166,14 @@ build_cluster() {
   shift
   for i in 1 2 3; do start "$i" "$@"; done
   for i in 1 2 3; do serving "$i"; done
+  # one account with a password, for the client operation cell; added first, so that a node
+  # caught in its first copy already holds it
+  printf 'dn: uid=alice,%s\nchangetype: add\nobjectClass: inetOrgPerson\nuid: alice\ncn: alice\nsn: a\nuserPassword: alicePassword534\n' "$base" | modify 2
   for i in 1 2 3; do
     awk -v n="$per_node" -v s="$i" -v b="$base" 'BEGIN {
       for (k = 1; k <= n; k++) printf "dn: cn=s%d-%05d,%s\nchangetype: add\nobjectClass: device\ndescription: authored on node %d\n\n", s, k, b, s
     }' | modify "$i"
   done
-  # one account with a password, for the client operation cell
-  printf 'dn: uid=alice,%s\nchangetype: add\nobjectClass: inetOrgPerson\nuid: alice\ncn: alice\nsn: a\nuserPassword: alicePassword534\n' "$base" | modify 2
   until same_on_all && [ "$(dns "$same_dump" | grep -c 'cn=s')" = $((3 * per_node)) ]; do
     [ "$w" -lt 300 ] || { bad "cluster: seed data never converged"; exit 1; }
     sleep 3
@@ -213,14 +214,24 @@ cluster_without() {
   for i in 1 2 3; do [ "$i" = "$v" ] || serving "$i"; done
 }
 others() { local i; for i in 1 2 3; do [ "$i" = "$1" ] || printf '%s\n' "$i"; done; }
+# send_buffer <n> "<min default max>": the TCP send buffer of node n's network namespace
+# (works on a paused container too).
+send_buffer() {
+  docker run --rm --privileged --user 0 --network "container:$(node "$1")" --entrypoint sh "$image" \
+    -c 'echo "$1" > /proc/sys/net/ipv4/tcp_wmem' _ "$2"
+}
 # midcopy <victim> <docker run args...>: start the empty victim, freeze its peers once it
-# holds part of the data. The count runs inside the slowed container, so a busy machine can
-# miss the moment: then the node starts over, slower.
+# holds part of the data. What a frozen peer has already written stays in socket buffers and
+# still arrives, so those are kept small, and the node counts as mid-copy only when the
+# count has stopped moving below the total. The count runs inside the slowed container, so a
+# busy machine can miss the moment: then the node starts over, slower.
 midcopy() {
-  local v="$1" c w p cpus="$victim_cpus" attempt
+  local v="$1" c w p cpus="$victim_cpus" attempt last same wmem
   shift
+  wmem="$(docker exec "$(node "$(others "$v" | head -n 1)")" cat /proc/sys/net/ipv4/tcp_wmem)"
   for attempt in 1 2 3 4; do
-    start "$v" --cpus "$cpus" "$@"
+    for p in $(others "$v"); do send_buffer "$p" "4096 16384 32768" || bad "cannot set the send buffer of node $p"; done
+    start "$v" --cpus "$cpus" --sysctl "net.ipv4.tcp_rmem=4096 16384 65536" "$@"
     c=0
     w=0
     while [ "$c" -lt 1 ]; do
@@ -230,8 +241,18 @@ midcopy() {
       c="$(count "$v")"
     done
     for p in $(others "$v"); do docker pause "$(node "$p")" >/dev/null; done
-    c="$(count "$v")"
-    if [ "$c" -lt "$total" ]; then
+    last=-1
+    same=0
+    w=0
+    while [ "$same" -lt 5 ] && [ "$w" -lt 300 ]; do
+      sleep 1
+      w=$((w + 1))
+      c="$(count "$v")"
+      if [ "$c" = "$last" ]; then same=$((same + 1)); else same=0; fi
+      last=$c
+    done
+    for p in $(others "$v"); do send_buffer "$p" "$wmem" || bad "cannot restore the send buffer of node $p"; done
+    if [ "$same" -ge 5 ] && [ "$c" -ge 1 ] && [ "$c" -lt "$total" ] && [ "$(times "$v" 'the copy has arrived')" = 0 ]; then
       printf 'node %s is mid-copy with %s of %s entries (attempt %s)\n' "$v" "$c" "$total" "$attempt"
       return 0
     fi
@@ -239,7 +260,7 @@ midcopy() {
     remove_node "$v"
     cpus="$(awk -v c="$cpus" 'BEGIN { printf "%.2f", c / 2 }')"
   done
-  bad "node $v: the copy finished before it could be caught, $attempt times ($c of $total)"
+  bad "node $v: no stable mid-copy state in $attempt attempts (last count $c of $total)"
   return 1
 }
 thaw() { local p; for p in $(others "$1"); do docker unpause "$(node "$p")" >/dev/null; done; }
@@ -273,34 +294,55 @@ EOF
   read -r c d <<EOF
 $(copy_span "$2")
 EOF
-  [ -n "$b" ] && [ -n "$d" ] && [[ "$a" < "$d" ]] && [[ "$c" < "$b" ]]
+  [ -n "$b" ] && [ -n "$d" ] && [[ "$a" < "$d" ]] && [[ "$c" < "$b" ]] && return 0
+  printf 'copies (started, arrived): node %s: %s %s; node %s: %s %s\n' "$1" "$a" "$b" "$2" "$c" "$d" >&2
+  return 1
 }
 
-# start_overlapping <docker run args...>: start the empty nodes 1 and 2 so that their first
-# copies run at the same time, whatever the speed of the machine: node 1 is held mid-copy
-# until node 2 copies too. Node 2 is not slowed, and the hold ends after 25s at the latest
-# (the consumer keepalive).
-start_overlapping() {
-  local w held cpus="$victim_cpus" attempt
-  for attempt in 1 2 3 4; do
-    start 1 --cpus "$cpus" "$@"
-    w=0
-    until has "$(logs 1)" "first synchronisation: copying from"; do
-      [ "$w" -lt 600 ] || { bad "node 1 never started copying"; logs 1 | tail -8 >&2; return 1; }
-      sleep 0.2
-      w=$((w + 1))
-    done
-    docker pause "$(node 1)" >/dev/null
-    has "$(logs 1)" "the copy has arrived" || break
-    docker unpause "$(node 1)" >/dev/null
-    remove_node 1
-    cpus="$(awk -v c="$cpus" 'BEGIN { printf "%.2f", c / 2 }')"
-    [ "$attempt" -lt 4 ] || { bad "node 1: the copy finished before it could be held, $attempt times"; return 1; }
+appears() { # n text seconds: like logged, but quiet and fine-grained
+  local end=$((SECONDS + $3))
+  until has "$(logs "$1")" "$2"; do
+    [ "$SECONDS" -lt "$end" ] && running "$1" || return 1
+    sleep 0.2
   done
-  start 2 "$@"
-  held=$SECONDS
-  until has "$(logs 2)" "first synchronisation: copying from" || [ $((SECONDS - held)) -ge 25 ]; do sleep 0.2; done
-  docker unpause "$(node 1)" >/dev/null
+}
+# start_overlapping <docker run args...>: start the empty nodes 1 and 2 so that node 2
+# starts its first copy while node 1 is in the middle of its own. Node 2 first asks the
+# lower serverID, node 1, about its session log (#524), and does not copy without the
+# answer: until then node 1 only crawls, and it is held (25s at the latest, the consumer
+# keepalive) from then until node 2 copies. An attempt that does not get there is made
+# again with a slower node 1.
+start_overlapping() {
+  local why="" crawl=0.05 attempt
+  for attempt in 1 2 3 4; do
+    remove_node 1
+    remove_node 2
+    start 1 --cpus "$victim_cpus" "$@"
+    appears 1 "first synchronisation: copying from" 120 || { why="node 1 never started copying"; break; }
+    docker update --cpus "$crawl" "$(node 1)" >/dev/null
+    start 2 "$@"
+    if ! appears 2 "session log: " 90; then
+      why="node 2 did not get past its session log question"
+    else
+      docker pause "$(node 1)" >/dev/null
+      if ! appears 2 "first synchronisation: copying from" 25; then
+        why="node 2 did not start copying while node 1 was held"
+      elif has "$(logs 1)" "the copy has arrived"; then
+        why="node 1 had its copy before node 2 started copying"
+      else
+        why=""
+      fi
+      docker unpause "$(node 1)" >/dev/null
+    fi
+    docker update --cpus "$victim_cpus" "$(node 1)" >/dev/null
+    [ -n "$why" ] || return 0
+    printf 'attempt %s to overlap the two copies: %s\n' "$attempt" "$why"
+    crawl="$(awk -v c="$crawl" 'BEGIN { printf "%.2f", c > 0.02 ? c / 2 : 0.01 }')"
+  done
+  bad "the two copies could not be made to overlap: $why"
+  logs 1 | grep -a entrypoint | tail -8 >&2
+  logs 2 | grep -a entrypoint | tail -8 >&2
+  return 1
 }
 
 interrupted() { # victim kill|stop
@@ -334,6 +376,7 @@ cell_clientops() {
   out="$(docker exec "$(node 1)" ldapsearch -x -LLL -H "$ldapi" -b "$base" 1.1 2>/dev/null || true)"
   if has "$out" "dn:"; then bad "anonymous search sees entries of a copying node"; else ok "anonymous search sees nothing of a copying node"; fi
   after="$(search 1 -b "uid=alice,$base" -s base '*' '+' 2>/dev/null || true)"
+  if has "$before" "dn: uid=alice,"; then ok "condition met: the copying node holds the compared entry"; else bad "condition not met: the copying node does not hold uid=alice"; fi
   if [ "$before" = "$after" ]; then ok "entry unchanged on a copying node"; else bad "an entry changed on a copying node"; fi
   check_state 1 pending
   out="$(search 1 -E '!sync=ro' -b "$base" 1.1 2>&1)" && rc=0 || rc=$?
