@@ -189,9 +189,9 @@ Image behaviour: [image/README.md#replication](../image/README.md#replication).
 - Cause: its connection is half open. The provider stopped without the end of the
   connection reaching the consumer, which only reads (#526). Releases without
   `keepalive=10:3:5` in `olcSyncrepl` wait for the kernel keepalive, about two hours.
-- Check: `ldapsearch -LLL -o ldif-wrap=no -b cn=config '(olcSyncrepl=*)' olcSyncrepl |
+- Check, in the container: `slapcat -n 0 -F /etc/openldap/slapd.d -o ldif-wrap=no |
   grep -o 'keepalive=[^ ]*'` should show `keepalive=10:3:5` once per peer (keep the `grep`:
-  the full value contains the replication password); an `ESTABLISHED` socket to the provider's LDAP port on the consumer
+  the full output contains the replication password); an `ESTABLISHED` socket to the provider's LDAP port on the consumer
   (`/proc/net/tcp`) that the provider does not have.
 - Fix: restart the consumer when the network is stable and no other node is catching up,
   compare the DN lists of all nodes afterwards (#545), then upgrade. **Not** detected by the
