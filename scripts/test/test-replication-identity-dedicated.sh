@@ -223,6 +223,8 @@ syncrepl_list() { local d; d="$(cfg_dump "$1")" || return 1; grep '^olcSyncrepl'
 norm() { grep -v -E '^(entryCSN|entryUUID|modifyTimestamp|createTimestamp|olcRootPW|userPassword)'; }
 nlines() { grep -c . <<<"$1" || true; }
 short() { printf '%s' "${1#ldapium-ridded-}" | sed "s/-${suffix}\$//"; }
+# D526-1: <values with keepalive=10:3:5>:<keepalive= occurrences> of an olcSyncrepl list
+keepalives() { printf '%s:%s' "$(grep -c ' keepalive=10:3:5' <<<"$1" || true)" "$(grep -o 'keepalive=' <<<"$1" | grep -c . || true)"; }
 
 # start_node <name> <sid> <mode: admin|prepare|dedicated|dedicated-file> [<docker args...>]
 # dedicated uses ${ded_pw}; dedicated-file reads it from the certs volume.
@@ -253,7 +255,7 @@ store_interval() { # node
     set -e
     { printf "dn: olcDatabase={1}mdb,cn=config\nchangetype: modify\nreplace: olcSyncrepl\n"
       slapcat -n 0 -F /etc/openldap/slapd.d -o ldif-wrap=no |
-        sed -n "/^olcSyncrepl: /s/ retry=\"[^\"]*\"/& interval=00:00:00:10/p"
+        sed -n "/^olcSyncrepl: /{s/ keepalive=10:3:5//;s/ retry=\"[^\"]*\"/& interval=00:00:00:10/p;}"
     } | slapmodify -n 0 -F /etc/openldap/slapd.d' >/dev/null
   n="$(docker run --rm --entrypoint slapcat -v "$1-cfg:/etc/openldap/slapd.d" -v "$1-data:/var/lib/openldap/data" -v "${certs}:/certs:ro" "$image" -n 0 -F /etc/openldap/slapd.d -o ldif-wrap=no | grep -c '^olcSyncrepl: .* interval=' || true)"
   check "precondition: $(short "$1") stores interval= like an older image" "2" "$n"
@@ -319,6 +321,7 @@ if want cluster; then
 
   for n in "$n1" "$n2" "$n3"; do
     check "admin mode, fresh volume $(short "$n"): no interval=" "0" "$(grep -c ' interval=' <<<"$(syncrepl_list "$n")" || true)"
+    check "admin mode, fresh volume $(short "$n"): keepalive=10:3:5 once on both values" "2:2" "$(keepalives "$(syncrepl_list "$n")")"
   done
 
   for n in "$n1" "$n2" "$n3"; do
@@ -329,6 +332,7 @@ if want cluster; then
   for n in "$n1" "$n2" "$n3"; do
     check "prepare: identity rule is the first rule on $(short "$n")" "olcAccess: ${want_acl}" "$(acl_list "$n" | head -n 1)"
     check "prepare, restart over a stored interval= $(short "$n"): none left" "0" "$(grep -c ' interval=' <<<"$(syncrepl_list "$n")" || true)"
+    check "prepare $(short "$n"): keepalive=10:3:5 once on both values" "2:2" "$(keepalives "$(syncrepl_list "$n")")"
   done
   poll has_uid "$n1" bob
 
@@ -366,6 +370,7 @@ EOF
     check "${mode} $(short "$n"): two olcSyncrepl values, all bound as the identity" "2:2" \
       "$(nlines "$sl"):$(grep -c "binddn=\"${iddn}\"" <<<"$sl" || true)"
     check "${mode}, restart over a stored interval= $(short "$n"): none left" "0" "$(grep -c ' interval=' <<<"$sl" || true)"
+    check "${mode} $(short "$n"): keepalive=10:3:5 once on both values" "2:2" "$(keepalives "$sl")"
     check "${mode} $(short "$n"): no olcSyncrepl value binds as the admin DN" "0" "$(grep -c "binddn=\"${admin}\"" <<<"$sl" || true)"
     check "${mode} $(short "$n"): tls_reqcert=demand and tls_cacert on every value" "2:2" \
       "$(grep -c 'tls_reqcert=demand' <<<"$sl" || true):$(grep -c 'tls_cacert=/certs/ca.pem' <<<"$sl" || true)"
@@ -1545,8 +1550,9 @@ if want base; then
     dump() { cfg_dump "$1" | norm >"$2.cfg"; grep '^olcSyncrepl' "$2.cfg" >"$2.syncrepl" || true; }
     # D1: olcAccess values that do not mention the replication identity.
     base_norm() { grep -v -E '^olcAccess: ' "$1" || true; grep -i -E '^olcAccess: .*cn=replicator,' "$1" || true; }
-    # D536-1: a base image from before #536 still writes interval=; drop it from the BASE side only.
-    drop_interval() { sed 's/^\(olcSyncrepl: .*\) interval=00:00:00:10/\1/'; }
+    # D536-1, D526-1: an older base image writes interval= and no keepalive=. Turn the BASE side
+    # into what is expected now; the new side is compared as stored.
+    from_base() { sed -e 's/^\(olcSyncrepl: .*\) interval=00:00:00:10/\1/' -e '/^olcSyncrepl: /{' -e '/ keepalive=/!s/$/ keepalive=10:3:5/' -e '}'; }
     # main-database olcAccess without {n} and without the replication rule
     acl_rest() { grep -E '^olcAccess: ' "$1" | grep -v -i 'cn=replicator,' | sed 's/^olcAccess: {[0-9]*}/olcAccess: /' || true; }
     # LDAP_REPLICATION_SESSIONLOG=100 below: a base image from before #524 always wrote it.
@@ -1586,7 +1592,7 @@ if want base; then
     run_prepare_pair new "$image" || exit 1
     for part in n1 n2; do
       [ -s "${work}/base.${part}.cfg" ] || bad "${part}: empty base dump"
-      if diff -u <(base_norm "${work}/base.${part}.cfg" | drop_interval) <(base_norm "${work}/new.${part}.cfg") >"${work}/${part}.diff"; then
+      if diff -u <(base_norm "${work}/base.${part}.cfg" | from_base) <(base_norm "${work}/new.${part}.cfg") >"${work}/${part}.diff"; then
         ok "prepare ${part}: cn=config identical to the base image (olcAccess compared for the replication identity only, D1)"
       else
         bad "prepare ${part}: cn=config differs from the base image"
@@ -1600,7 +1606,7 @@ if want base; then
         head -n 40 "${work}/${part}.acl.diff" >&2
       fi
       [ -s "${work}/base.${part}.syncrepl" ] || bad "${part}: no olcSyncrepl rendered"
-      if diff -u <(drop_interval <"${work}/base.${part}.syncrepl") "${work}/new.${part}.syncrepl" >/dev/null; then
+      if diff -u <(from_base <"${work}/base.${part}.syncrepl") "${work}/new.${part}.syncrepl" >/dev/null; then
         ok "prepare ${part}: olcSyncrepl identical to the base image"
       else
         bad "prepare ${part}: olcSyncrepl differs from the base image"

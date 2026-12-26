@@ -145,8 +145,8 @@ tls=(-v "${certs}:/certs:ro" -e LDAP_TLS_ENABLED=true -e LDAP_TLS_CERT_FILE=/cer
 no_interval() { # label node
   local sl
   sl="$(cfg_dump "$2" | grep '^olcSyncrepl: ' || true)"
-  check "$1: one olcSyncrepl value, without interval=" "1:0" \
-    "$(grep -c . <<<"$sl" || true):$(grep -c -E ' interval=|x:389' <<<"$sl" || true)"
+  check "$1: one olcSyncrepl value, without interval=, keepalive=10:3:5 once" "1:0:1:1" \
+    "$(grep -c . <<<"$sl" || true):$(grep -c -E ' interval=|x:389' <<<"$sl" || true):$(grep -c ' keepalive=10:3:5' <<<"$sl" || true):$(grep -o 'keepalive=' <<<"$sl" | grep -c . || true)"
 }
 # Stop the node and put back the value an older image stored.
 store_interval() { # node
@@ -156,7 +156,7 @@ store_interval() { # node
     set -e
     { printf "dn: olcDatabase={1}mdb,cn=config\nchangetype: modify\nreplace: olcSyncrepl\n"
       slapcat -n 0 -F /etc/openldap/slapd.d -o ldif-wrap=no |
-        sed -n "/^olcSyncrepl: /s/ retry=\"[^\"]*\"/& interval=00:00:00:10/p"
+        sed -n "/^olcSyncrepl: /{s/ keepalive=10:3:5//;s/ retry=\"[^\"]*\"/& interval=00:00:00:10/p;}"
     } | slapmodify -n 0 -F /etc/openldap/slapd.d' >/dev/null
   n="$(docker run --rm --entrypoint slapcat -v "$1-cfg:/etc/openldap/slapd.d" -v "$1-data:/var/lib/openldap/data" -v "${certs}:/certs:ro" "$image" -n 0 -F /etc/openldap/slapd.d -o ldif-wrap=no | grep -c '^olcSyncrepl: .* interval=' || true)"
   check "precondition: $1 stores interval= like an older image" "1" "$n"

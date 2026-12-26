@@ -369,10 +369,11 @@ cell_clientops() {
   midcopy 1
   # the temporary slapd's only consumer: no reconnection (#534), no interval= (D536-1)
   out="$(docker exec "$(node 1)" sh -c 'slapcat -n 0 -F /tmp/ldapium-tmp/first-sync.*/config -o ldif-wrap=no' | grep '^olcSyncrepl: ' || true)"
-  if has "$out" 'retry="86400 +"' && ! has "$out" ' interval='; then
-    ok "first-copy consumer: retry 86400 + and no interval="
+  if has "$out" 'retry="86400 +"' && ! has "$out" ' interval=' && has "$out" ' keepalive=10:3:5' &&
+    [ "$(grep -o 'keepalive=' <<<"$out" | grep -c .)" = 1 ]; then
+    ok "first-copy consumer: retry 86400 +, no interval=, keepalive=10:3:5 once"
   else
-    bad "first-copy consumer: wrong retry or interval= ($(printf '%s' "$out" | sed 's/credentials="[^"]*"//'))"
+    bad "first-copy consumer: wrong retry, interval= or keepalive= ($(printf '%s' "$out" | sed 's/credentials="[^"]*"//'))"
   fi
   before="$(search 1 -b "uid=alice,$base" -s base '*' '+' 2>/dev/null || true)"
   add_device 1 refused-write 2>/dev/null || rc=$?

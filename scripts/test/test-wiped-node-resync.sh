@@ -3,7 +3,8 @@
 # serverID-1 node of a two-node multi-provider cluster must not make peers
 # delete entries that were written after the initial sync. After the wiped
 # node restarts, every entry that existed before the wipe must be present on
-# BOTH nodes.
+# BOTH nodes. It then makes node 2's connection to node 1 half open and requires node 2
+# to notice and receive a new entry (#526).
 #
 # Usage: scripts/test/test-wiped-node-resync.sh [image]
 #   image defaults to ldapium:e2e. Requires Docker. WIPED_NODE_TIMEOUT
@@ -151,6 +152,28 @@ if wait_ready "$n2" && wait_uids "$n2" "$want"; then
   ok "restart: ${n2} came back with every entry"
 else
   bad "restart: ${n2} did not come back intact"
+fi
+
+# Issue #526: node 2's consumer connection dies without a word. Node 1 loses its network
+# before it stops, so neither FIN nor RST reaches node 2, which only reads.
+n1_ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$n1")"
+IFS=. read -r o1 o2 o3 o4 <<<"$n1_ip"
+n1_hex="$(printf '%02X%02X%02X%02X:0185' "$o4" "$o3" "$o2" "$o1")" # as /proc/net/tcp prints it
+to_n1() { # established connections of node 2 to node 1's LDAP port
+  docker exec "$n2" cat /proc/net/tcp | awk -v a="$n1_hex" '$3 == a && $4 == "01" { c++ } END { print c + 0 }'
+}
+[ "$(to_n1)" = 1 ] || bad "half open: setup: node 2 does not follow node 1 over one connection"
+docker network disconnect "$net" "$n1"
+docker stop -t 30 "$n1" >/dev/null
+if [ "$(to_n1)" = 1 ]; then ok "half open: node 1 is gone and node 2 still holds the connection"; else bad "condition not met: node 2 learnt that node 1 left"; fi
+docker network connect "$net" "$n1"
+docker start "$n1" >/dev/null
+wait_uids_base "$n1" || { bad "half open: node1 never came back"; exit 1; }
+add_user "$n1" frank
+if timeout_s=60 wait_uids "$n2" "alice bob eve frank "; then
+  ok "half open: node 2 noticed the dead connection and received the new entry (#526)"
+else
+  bad "half open: node 2 did not receive the new entry within 60s: '$(uids "$n2")' (#526)"
 fi
 
 if [ "$fail" -eq 0 ]; then
