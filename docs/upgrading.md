@@ -168,6 +168,13 @@ reports the changed lines once: take a new one. With several peers, the next pee
 usually starts as soon as the first one has finished, but can be up to about a minute late
 (measured maximum 24.8 s).
 
+#### `olcSyncrepl` gains `keepalive=10:3:5` (#526)
+
+No action required; stored values are rewritten at each node's next start (a drift baseline
+shows it once, with the change above). A consumer now notices a provider that vanished
+without closing the connection after about 25 s instead of about two hours. A provider that
+is frozen while its kernel still answers is not detected.
+
 #### A node's first copy of the data runs closed (#534)
 
 **Before this upgrade, on a multi-provider cluster: compare the entries of every node** (the

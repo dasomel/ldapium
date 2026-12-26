@@ -108,6 +108,10 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   several peers, the next peer's refresh after the first one usually starts at once, but can
   be up to about a minute late (measured maximum 24.8 s) (#536; this does not fix returned
   entries).
+- Replication: a consumer whose provider vanished without closing the connection (for example
+  its container network went first, as can happen in a rolling restart) received nothing for
+  about two hours. Every `olcSyncrepl` now has `keepalive=10:3:5`, so it reconnects after about
+  25 s. A frozen provider whose kernel still answers is not detected (#526).
 
 ## [0.3.3] — 2026-12-15
 

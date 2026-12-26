@@ -1,8 +1,9 @@
-# Change: no `interval=` in olcSyncrepl
+# Change: no `interval=`, and `keepalive=`, in olcSyncrepl
 
 - Change class: `D` (replication consumer configuration)
 - Related issue: [#536](https://github.com/dasomel/ldapium/issues/536) (the slow catch-up
-  part only; returned entries are **not** fixed by this change)
+  part only; returned entries are **not** fixed by this change) and
+  [#526](https://github.com/dasomel/ldapium/issues/526) (half-open consumer connections)
 - Status: `Implemented on branch fix/replication-interval; review pending`
 
 ## Problem
@@ -29,11 +30,30 @@ stop (one run over 180 s) and 38-196 s of CPU, against 5-6 s and 1.1 s without `
   line, the chart no longer passes it, and its format check is removed because the value
   no longer reaches `cn=config`.
 
+## Half-open consumer connections (#526)
+
+A consumer only reads. When a provider stops and the end of the connection never arrives
+(its container network goes first), the consumer keeps an `ESTABLISHED` socket the provider
+does not have, and receives nothing until the kernel keepalive (about two hours) or its own
+restart. Measured with rolling restarts under adds: 3 of 4 runs stalled without keepalive,
+0 of 10 with it. Dropping `interval=` did not cause it (5 of 11 runs stalled with it, 5 of
+10 without).
+
+- **D526-1 - `keepalive=10:3:5` on every consumer** (idle:probes:interval), fixed, no
+  setting: a dead peer is noticed after about 25 s. The first-copy consumer already had it
+  and now takes it from the rendered value. Cost: a probe every 10 s on an idle connection;
+  a link losing every probe for about 15 s is dropped and reconnected. Escape hatch: none
+  but another image, since `olcSyncrepl` is rewritten at every start.
+- **Limit:** a provider that is frozen while its kernel still answers is not detected.
+
 ## Acceptance
 
 - Given a replicated node (`admin`, `prepare`, `dedicated`), fresh or with a stored
   `interval=`, when it starts, then no `olcSyncrepl` value contains `interval=`.
 - Given any `LDAP_REPLICATION_INTERVAL` value, then none of it is stored.
+- Given a replicated node, then every `olcSyncrepl` value has `keepalive=10:3:5` once.
+- Given a consumer whose provider left without closing the connection, when the provider is
+  back and takes a write, then the consumer has it within 60 s (`test-wiped-node-resync.sh`).
 
 Verified by `test-replication-identity-prepare.sh`, `test-replication-identity-dedicated.sh`
 and `test-first-sync.sh` (cell `clientops`), all already in `e2e.yml`. The catch-up timing is

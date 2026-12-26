@@ -184,6 +184,17 @@ Image behaviour: [image/README.md#replication](../image/README.md#replication).
 - Fix: correct the underlying fault; restarting the lagging pod makes syncrepl reconnect
   and resynchronize. See [Alerts](../charts/ldapium/README.md#alerts-and-what-to-do-when-one-fires).
 
+**A consumer receives nothing from a provider that restarted, and logs no error.**
+
+- Cause: its connection is half open. The provider stopped without the end of the
+  connection reaching the consumer, which only reads (#526). Releases without
+  `keepalive=10:3:5` in `olcSyncrepl` wait for the kernel keepalive, about two hours.
+- Check: `ldapsearch -b cn=config '(olcSyncrepl=*)' olcSyncrepl` should show
+  `keepalive=10:3:5`; an `ESTABLISHED` socket to the provider's LDAP port on the consumer
+  (`/proc/net/tcp`) that the provider does not have.
+- Fix: restart the consumer, then upgrade. A provider that is frozen while its kernel still
+  answers is **not** detected by the keepalive: restart that provider.
+
 **`LDAPiumReplicationPeerMissing` fires.**
 
 - Cause: this provider has writes of its own, but the exporter never read a `contextCSN` for
