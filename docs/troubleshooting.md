@@ -12,6 +12,7 @@ container `ui`.
 
 ## Contents
 
+- [Before you restart a replicated node](#before-you-restart-a-replicated-node) (silent loss or return of entries)
 - [First steps](#first-steps)
 - [Server start-up and configuration validation](#server-start-up-and-configuration-validation)
 - [TLS](#tls)
@@ -22,6 +23,175 @@ container `ui`.
 - [Machine bearer authentication and write gates](#machine-bearer-authentication-and-write-gates)
 - [Helm install and upgrade](#helm-install-and-upgrade)
 - [Air-gapped installs](#air-gapped-installs)
+
+## Before you restart a replicated node
+
+**In a multi-provider cluster, restarting one node while others are written to can silently
+lose acknowledged entries** on one node or on all of them
+([#545](https://github.com/dasomel/ldapium/issues/545)), **or bring deleted entries back**
+([#536](https://github.com/dasomel/ldapium/issues/536); a returned account can log in on
+that node). There is no fix yet.
+
+- **Affected:** every cluster with replication (`replicaCount` above 1,
+  `LDAP_REPLICATION_ENABLED`). Single-node installs are not. Release 0.3.3 is affected: with
+  the link between two nodes broken, acknowledged entries were missing in 4 of 5 test runs.
+  Older releases use the same replication code (inferred, not tested).
+- **When:** a restart, crash, upgrade, `kubectl rollout restart`, drain or pod eviction of a
+  node while others take writes. A broken network link makes it much more likely but is not
+  needed: it was seen in ordinary rolling restarts, and after killing one node with one user
+  added on each of the other two.
+- **Nothing tells you:** `contextCSN` ends up equal on all nodes and the replication alerts
+  stay silent. Neither proves that the nodes hold the same entries.
+
+### Restarting safely
+
+This lowers the risk; it is not a fix.
+
+1. Take a backup and verify it. It is the only copy of an entry that all nodes lose.
+2. Stop writes, or keep them to a minimum: applications, sync jobs, UI and API users.
+3. Do not restart while the network between any two nodes is disturbed.
+4. Restart **one node at a time**. When it is back, [compare the nodes](#compare-the-nodes)
+   before you touch the next one.
+
+A replication connection can also stall after a restart
+([#526](https://github.com/dasomel/ldapium/issues/526)). That one shows: `contextCSN` differs
+and stays different. Stop writes, restart the node that is behind, then compare.
+
+### Compare the nodes
+
+Stop writes first, or recent changes show up as differences.
+
+From a checkout of the `main` branch (needs `python3`; the script is in no release yet),
+this compares every entry and attribute of all nodes. It reads the admin password inside
+each container and prints attribute names, never values:
+
+```bash
+scripts/replication-sessionlog.sh check -n <ns> -r <release>
+scripts/replication-sessionlog.sh check --container ldap1 --container ldap2 --container ldap3
+```
+
+The first line is for Kubernetes, the second for Docker (name **every** node). It exits 0
+with `OK: N entries ... identical` or lists each `DIFFERS` entry. It needs every node to be
+up and answering.
+
+Without a checkout, compare DN and `entryCSN` of every entry (bash or zsh; no password
+needed). Set your node names and base DN:
+
+```bash
+set -- ldap1 ldap2 ldap3
+BASE=dc=example,dc=org
+in_node() { n=$1; shift; docker exec -i "$n" "$@"; }
+```
+
+On Kubernetes use the pod names (`<fullname>-0 <fullname>-1 <fullname>-2`) and this instead
+of the `in_node` line above:
+
+```bash
+NS=my-namespace
+in_node() { n=$1; shift; kubectl -n "$NS" exec -i "$n" -c openldap -- "$@"; }
+```
+
+Then:
+
+```bash
+dn_csn() { awk '/^dn:/{dn=$0} /^entryCSN:/{csn=$2} /^$/{if(dn!="")print dn " | " csn; dn=""; csn=""}' | LC_ALL=C sort; }
+d=$(mktemp -d); first=$1
+for n in "$@"; do
+  { in_node "$n" slapcat -b "$BASE" -o ldif-wrap=no </dev/null || echo "ERROR: cannot read $n, the result is invalid" >&2; } | dn_csn > "$d/$n"
+done
+for n in "$@"; do diff "$d/$first" "$d/$n" | sed -n "s/^< /only on $first, not on $n: /p; s/^> /only on $n, not on $first: /p"; done
+```
+
+No output and no `ERROR` line means the same DNs and `entryCSN`s on all nodes. A DN with
+non-ASCII characters is printed as `dn:: <base64>`; decode it with `base64 -d`.
+
+**Comparing nodes cannot show an entry that all nodes lost.** Compare with a backup from
+before the restart, or with your own list of expected entries. With `$d` and `dn_csn` from
+above, this lists DNs that are in the backup and not on the first node (entries you deleted
+on purpose since the backup show up too):
+
+```bash
+gzip -dc data-<timestamp>.ldif.gz | dn_csn | sed 's/ | .*//' | LC_ALL=C sort > "$d/backup"
+sed 's/ | .*//' "$d/$first" | LC_ALL=C sort > "$d/now"
+LC_ALL=C comm -23 "$d/backup" "$d/now"
+```
+
+`$d` holds DNs only; remove it when you are done (`rm -r "$d"`).
+
+### Repair
+
+A restart does not repair these differences. Keep writes stopped, decide for each entry
+whether it **should exist** (your application, audit log or backup knows; the comparison
+cannot), then compare again. Set up `in_node` as above, then:
+
+```bash
+URL=ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi
+NODE=ldap1
+DN='uid=alice,ou=people,dc=example,dc=org'
+read -rs ADMIN_PW
+```
+
+`NODE` is a node that **holds** the entry. `read` takes the admin password without showing
+it or putting it on a command line.
+
+**The entry should exist and some nodes lack it:** change it once on a node that has it.
+The whole entry is then sent to the others. This adds a `description` value and removes it
+again (use another attribute if the entry cannot have a `description`):
+
+```bash
+change() {
+  printf 'dn: %s\nchangetype: modify\n%s: description\ndescription: resync\n' "$DN" "$1" |
+    in_node "$NODE" sh -c 'cat > /tmp/fix.ldif'
+  printf %s "$ADMIN_PW" |
+    in_node "$NODE" ldapmodify -x -H "$URL" -D "cn=admin,$BASE" -y /dev/stdin -f /tmp/fix.ldif
+}
+change add
+change delete
+```
+
+Repair a missing parent before its children.
+
+**The entry was deleted and came back:** delete it again on a node that holds it.
+
+```bash
+printf %s "$ADMIN_PW" |
+  in_node "$NODE" ldapdelete -x -H "$URL" -D "cn=admin,$BASE" -y /dev/stdin "$DN"
+```
+
+**The entry is gone from all nodes:** only a backup has it. Add it again from the data dump,
+without the attributes the server sets itself. `NODE` can be any node here:
+
+```bash
+gzip -dc data-<timestamp>.ldif.gz |
+  awk -v dn="dn: $DN" 'BEGIN{RS="";FS="\n"} {for(i=1;i<=NF;i++) if($i==dn) print}' |
+  grep -Ev '^(structuralObjectClass|entryUUID|entryCSN|creatorsName|createTimestamp|modifiersName|modifyTimestamp|entryDN|subschemaSubentry|hasSubordinates|contextCSN|memberOf|pwd[A-Za-z]*):' |
+  in_node "$NODE" sh -c 'umask 077; cat > /tmp/one.ldif'
+in_node "$NODE" grep '^dn:' /tmp/one.ldif </dev/null
+printf %s "$ADMIN_PW" |
+  in_node "$NODE" ldapadd -x -H "$URL" -D "cn=admin,$BASE" -y /dev/stdin -f /tmp/one.ldif
+in_node "$NODE" rm /tmp/one.ldif </dev/null
+```
+
+The `grep` line must print the DN; if it prints nothing, the backup has no such entry. The
+password hash is restored, password-policy history and lockout state are not. Check the
+group memberships of what you restored. Do not restore a whole backup for a few entries:
+that rolls back everything written since.
+
+### What the scheduled check sees
+
+[`replication.check`](#replication-check-cronjob-and-ldapiumreplicationcheckfailed) is off
+by default and needs `replication.identity=dedicated`. It helps, but a passing run is not
+proof. Measured with the script the CronJob runs, on a three-node Docker cluster (not with
+the CronJob itself):
+
+| State | Result |
+|---|---|
+| Entry missing on a node other than pod 0 | Fails at any age, with a count only; `divergence.enabled` also names the DN if it was created or changed within `windowMinutes` (45) |
+| Older entry that only pods other than pod 0 hold | Fails as `did not converge`; with `requireConverged=false` it only warns and passes |
+| Entry gone from all nodes | Passes |
+
+`scripts/detect-entry-drift.sh` compares pod 0 alone with a saved baseline, so it can show a
+loss that reached pod 0, but not one on another pod.
 
 ## First steps
 
@@ -182,7 +352,8 @@ Image behaviour: [image/README.md#replication](../image/README.md#replication).
 - Check: `contextCSN` on each provider as above; the lagging pod's syncrepl errors in its
   log; NTP on the nodes.
 - Fix: correct the underlying fault; restarting the lagging pod makes syncrepl reconnect
-  and resynchronize. See [Alerts](../charts/ldapium/README.md#alerts-and-what-to-do-when-one-fires).
+  and resynchronize. Stop writes before that restart and
+  [compare the nodes](#compare-the-nodes) after it. See [Alerts](../charts/ldapium/README.md#alerts-and-what-to-do-when-one-fires).
 
 **`LDAPiumReplicationPeerMissing` fires.**
 
@@ -210,7 +381,9 @@ Image behaviour: [image/README.md#replication](../image/README.md#replication).
   `Invalid credentials (49)` means the peer was reached and rejected the password.
 - Fix: restore the network, peer, certificate or password. Both sides of a partition accept
   writes, so afterwards compare `contextCSN` on every provider until they match; if one stays
-  behind, check its syncrepl errors and restart that pod.
+  behind, check its syncrepl errors and restart that pod
+  ([stop writes first](#before-you-restart-a-replicated-node)). Equal `contextCSN` is not
+  enough: [compare the nodes](#compare-the-nodes).
 
 **A provider that was down or restarted lacks changes, with equal `contextCSN`.**
 

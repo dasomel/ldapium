@@ -101,6 +101,13 @@ See [docs/ha-profile.md](../../docs/ha-profile.md) for the binding HA topology
 profile (D11–D13), failure modes and recovery matrix, reference RPO/RTO SLAs, and
 observability boundaries.
 
+> **Before any restart or upgrade of a replicated release:** restarting a pod while others
+> are written to can silently lose entries or bring deleted ones back, with equal
+> `contextCSN` and no alert
+> ([#545](https://github.com/dasomel/ldapium/issues/545),
+> [#536](https://github.com/dasomel/ldapium/issues/536); no fix yet). See
+> [how to restart, compare and repair](../../docs/troubleshooting.md#before-you-restart-a-replicated-node).
+
 ### New clusters and empty volumes
 
 `ordinal 0` (serverID 1) creates a new directory only when every other pod has answered
@@ -798,6 +805,9 @@ live: the reconcile removes `olcPPolicyCheckModule` from the ppolicy overlay and
 then started healthy on the same volume.
 
 ### What a rolling upgrade costs
+
+On a replicated release, stop writes first: a rolling restart under writes can silently
+lose entries ([details](../../docs/troubleshooting.md#before-you-restart-a-replicated-node)).
 
 `replicaCount > 1` upgrades one pod at a time behind the PodDisruptionBudget,
 so the Service keeps a writable endpoint throughout. The upgrade job measures

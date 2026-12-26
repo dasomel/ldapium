@@ -422,6 +422,13 @@ it's given the full peer list via `LDAP_REPLICATION_PEERS` and reconciles
 growing a StatefulSet's replica count converges on the next restart of each
 pod without a manual `cn=config` edit.
 
+> **Restarting a node while others are written to can silently lose entries or bring
+> deleted ones back**, with equal `contextCSN` and no alert
+> ([#545](https://github.com/dasomel/ldapium/issues/545),
+> [#536](https://github.com/dasomel/ldapium/issues/536); no fix yet). Read
+> [Before you restart a replicated node](../docs/troubleshooting.md#before-you-restart-a-replicated-node)
+> before any restart or upgrade.
+
 What reconciliation does, each time the container starts (while replication
 is enabled):
 
