@@ -294,34 +294,55 @@ EOF
   read -r c d <<EOF
 $(copy_span "$2")
 EOF
-  [ -n "$b" ] && [ -n "$d" ] && [[ "$a" < "$d" ]] && [[ "$c" < "$b" ]]
+  [ -n "$b" ] && [ -n "$d" ] && [[ "$a" < "$d" ]] && [[ "$c" < "$b" ]] && return 0
+  printf 'copies (started, arrived): node %s: %s %s; node %s: %s %s\n' "$1" "$a" "$b" "$2" "$c" "$d" >&2
+  return 1
 }
 
-# start_overlapping <docker run args...>: start the empty nodes 1 and 2 so that their first
-# copies run at the same time, whatever the speed of the machine: node 1 is held mid-copy
-# until node 2 copies too. Node 2 is not slowed, and the hold ends after 25s at the latest
-# (the consumer keepalive).
-start_overlapping() {
-  local w held cpus="$victim_cpus" attempt
-  for attempt in 1 2 3 4; do
-    start 1 --cpus "$cpus" "$@"
-    w=0
-    until has "$(logs 1)" "first synchronisation: copying from"; do
-      [ "$w" -lt 600 ] || { bad "node 1 never started copying"; logs 1 | tail -8 >&2; return 1; }
-      sleep 0.2
-      w=$((w + 1))
-    done
-    docker pause "$(node 1)" >/dev/null
-    has "$(logs 1)" "the copy has arrived" || break
-    docker unpause "$(node 1)" >/dev/null
-    remove_node 1
-    cpus="$(awk -v c="$cpus" 'BEGIN { printf "%.2f", c / 2 }')"
-    [ "$attempt" -lt 4 ] || { bad "node 1: the copy finished before it could be held, $attempt times"; return 1; }
+appears() { # n text seconds: like logged, but quiet and fine-grained
+  local end=$((SECONDS + $3))
+  until has "$(logs "$1")" "$2"; do
+    [ "$SECONDS" -lt "$end" ] && running "$1" || return 1
+    sleep 0.2
   done
-  start 2 "$@"
-  held=$SECONDS
-  until has "$(logs 2)" "first synchronisation: copying from" || [ $((SECONDS - held)) -ge 25 ]; do sleep 0.2; done
-  docker unpause "$(node 1)" >/dev/null
+}
+# start_overlapping <docker run args...>: start the empty nodes 1 and 2 so that node 2
+# starts its first copy while node 1 is in the middle of its own. Node 2 first asks the
+# lower serverID, node 1, about its session log (#524), and does not copy without the
+# answer: until then node 1 only crawls, and it is held (25s at the latest, the consumer
+# keepalive) from then until node 2 copies. An attempt that does not get there is made
+# again with a slower node 1.
+start_overlapping() {
+  local why="" crawl=0.05 attempt
+  for attempt in 1 2 3 4; do
+    remove_node 1
+    remove_node 2
+    start 1 --cpus "$victim_cpus" "$@"
+    appears 1 "first synchronisation: copying from" 120 || { why="node 1 never started copying"; break; }
+    docker update --cpus "$crawl" "$(node 1)" >/dev/null
+    start 2 "$@"
+    if ! appears 2 "session log: " 90; then
+      why="node 2 did not get past its session log question"
+    else
+      docker pause "$(node 1)" >/dev/null
+      if ! appears 2 "first synchronisation: copying from" 25; then
+        why="node 2 did not start copying while node 1 was held"
+      elif has "$(logs 1)" "the copy has arrived"; then
+        why="node 1 had its copy before node 2 started copying"
+      else
+        why=""
+      fi
+      docker unpause "$(node 1)" >/dev/null
+    fi
+    docker update --cpus "$victim_cpus" "$(node 1)" >/dev/null
+    [ -n "$why" ] || return 0
+    printf 'attempt %s to overlap the two copies: %s\n' "$attempt" "$why"
+    crawl="$(awk -v c="$crawl" 'BEGIN { printf "%.2f", c > 0.02 ? c / 2 : 0.01 }')"
+  done
+  bad "the two copies could not be made to overlap: $why"
+  logs 1 | grep -a entrypoint | tail -8 >&2
+  logs 2 | grep -a entrypoint | tail -8 >&2
+  return 1
 }
 
 interrupted() { # victim kill|stop
