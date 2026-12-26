@@ -32,6 +32,11 @@ lose acknowledged entries** on one node or on all of them
 ([#536](https://github.com/dasomel/ldapium/issues/536); a returned account can log in on
 that node). There is no fix yet.
 
+- **Before a restart:** go to [Restarting safely](#restarting-safely).
+- **Nodes already differ, or may differ:** stop writes, copy your backups somewhere the backup
+  retention cannot delete them, then [compare the nodes](#compare-the-nodes) and
+  [repair](#repair).
+
 - **Affected:** every cluster with replication (`replicaCount` above 1,
   `LDAP_REPLICATION_ENABLED`); not single-node installs. #545 was tested on release 0.3.3:
   with the link between two nodes broken, acknowledged entries were missing in 4 of 5 runs.
@@ -128,14 +133,16 @@ characters); `echo '<base64>' | base64 -d` shows it.
 
 ### Repair
 
-A restart does not repair these differences. Keep writes stopped. **First save the present
-state of every node** (the files contain password hashes):
+A restart does not repair these differences. Keep writes stopped, and keep the backup from
+before the restart out of reach of the backup retention. **Then save the present state of
+every node** (the files contain password hashes):
 
 ```bash
-mkdir -m 700 before-repair
+B=before-repair-$(date +%Y%m%dT%H%M%S)
+mkdir -m 700 "$B"
 for n in "$@"; do
-  (umask 077; in_node "$n" slapcat -b "$BASE" -o ldif-wrap=no </dev/null | gzip > "before-repair/$n.ldif.gz")
-  echo "$n: $(gzip -dc "before-repair/$n.ldif.gz" | grep -c '^dn:') entries saved"
+  (umask 077; in_node "$n" slapcat -b "$BASE" -o ldif-wrap=no </dev/null | gzip > "$B/$n.ldif.gz")
+  echo "$n: $(gzip -dc "$B/$n.ldif.gz" | grep -c '^dn:') entries saved"
 done
 ```
 
@@ -224,10 +231,10 @@ LINE='dn: uid=alice,ou=people,dc=example,dc=org'
 (umask 077; gzip -dc "$BACKUP" |
   LINE="$LINE" LC_ALL=C awk 'BEGIN{RS="";FS="\n"} {for(i=1;i<=NF;i++) if($i==ENVIRON["LINE"]) print}' |
   grep -Ev '^(structuralObjectClass|entryUUID|entryCSN|creatorsName|createTimestamp|modifiersName|modifyTimestamp|entryDN|subschemaSubentry|hasSubordinates|contextCSN|memberOf|pwdChangedTime|pwdFailureTime|pwdHistory|pwdGraceUseTime|pwdLastSuccess|pwdAccountTmpLockoutEnd):' > one.ldif)
-cat one.ldif
+grep -v '^userPassword:' one.ldif
 ```
 
-Read `one.ldif` (it holds the password hash). It must be that one entry; if it is empty, the
+Read the output (the file itself also holds the password hash). It must be that one entry; if it is empty, the
 backup has no such line. Then add it:
 
 ```bash
@@ -238,11 +245,12 @@ rm one.ldif
 ```
 
 The password, password-policy assignment (`pwdPolicySubentry`) and an account lock are
-restored; password history is not. Check group memberships. Do not restore a whole backup
+restored as they were **at the time of the backup**: repeat later password changes and locks.
+Password history is not restored, and the password age starts again. Check group memberships. Do not restore a whole backup
 for a few entries: that rolls back everything written since.
 
-When you are done: `unset ADMIN_PW; rm -rf "$d"`, and delete `before-repair` once you no
-longer need it.
+When you are done: `unset ADMIN_PW; rm -rf "$d"`, and delete the `before-repair-*` directories
+once you no longer need them.
 
 ### What the scheduled check sees
 
