@@ -22,6 +22,12 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   deleted entries can still come back (#536), in two cases also where they did not before;
   a consumer with a size limit may now get error 4. All limits:
   [change record](docs/changes/issue-545/CHANGE.md#limits). No change on disk or on the wire.
+- A new or rebuilt node of a multi-provider cluster could stay closed after its first copy was
+  complete, without a log line, until its container was restarted (#552). The signal that stops
+  a temporary slapd was lost when it arrived within milliseconds of that slapd's start. 0.4.0 is
+  affected ([what to do](docs/troubleshooting.md#an-unfinished-first-synchronisation)). In 0.3.3 a
+  container with seed files, stopped at that moment of its very first start, could be killed
+  and then refuse to start again.
 
 ## [0.4.0] — 2026-12-27
 
