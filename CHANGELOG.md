@@ -29,6 +29,14 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   container with seed files, stopped at that moment of its very first start, could be killed
   and then refuse to start again.
 
+### Security
+
+- Debian `trixie-slim` base re-pinned to `faa19aa` in both images and the SSSD e2e client. It
+  brings the fixes for glibc (CVE-2026-136270), zstd (CVE-2026-124851) and shadow
+  (CVE-2026-150246), none known to be reachable from ldapium (#515).
+- Security updates of dependencies and base images no longer wait seven days
+  ([policy](docs/dependency-policy.md#cooling-window)).
+
 ## [0.4.0] — 2026-12-27
 
 Security and data-safety release. **Action is required when upgrading from 0.3.3**, and as

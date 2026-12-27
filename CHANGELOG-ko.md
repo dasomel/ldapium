@@ -23,6 +23,14 @@ English | **한국어**
   신호가 사라지는 것이 원인입니다. 0.4.0이 해당합니다([조치 방법](docs/troubleshooting.md#an-unfinished-first-synchronisation)).
   0.3.3에서는 seed 파일이 있는 컨테이너를 최초 시작 중 그 순간에 멈추면 강제 종료된 뒤 다시 시작되지 않을 수 있었습니다.
 
+### Security
+
+- 두 이미지와 SSSD e2e 클라이언트의 Debian `trixie-slim` 베이스를 `faa19aa`로 다시 고정했습니다.
+  glibc(CVE-2026-136270), zstd(CVE-2026-124851), shadow(CVE-2026-150246)의 수정이 들어 있습니다.
+  ldapium에서 악용할 수 있는 경로는 알려진 것이 없습니다(#515).
+- 의존성과 베이스 이미지의 보안 업데이트는 더 이상 7일을 기다리지 않습니다
+  ([정책](docs/dependency-policy.md#cooling-window)).
+
 ## [0.4.0] — 2026-12-27
 
 보안 및 데이터 안전 릴리스입니다. **0.3.3에서 올릴 때는 조치가 필요하며**, 0.x 단계이므로 아래에
