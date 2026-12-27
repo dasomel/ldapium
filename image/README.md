@@ -726,6 +726,11 @@ The `mdb` database ships with a default-deny-to-anonymous ACL (`olcAccess` on
 4. Everything else: the entry itself may write, any authenticated user may
    read, anonymous gets nothing.
 
+That includes `mail`, `gecos`, `displayName` and the other profile attributes:
+they stay self-writable by design (self service). **An application must not use
+them for authorization** (for example, granting a role by mail domain); use
+group membership, which only the admin changes.
+
 Without this, slapd's built-in default (`to * by * read`) lets anyone who can
 reach port 389 dump the whole tree, `userPassword` included.
 
@@ -994,13 +999,16 @@ To change anything not exposed as an env var, edit the policy entry
 directly once the volume is bootstrapped:
 
 ```bash
-docker exec ldap ldapmodify -x -H "ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi" \
-  -D "$LDAP_ADMIN_DN" -w "$LDAP_ADMIN_PASSWORD" <<'EOF'
+cat > policy.ldif <<'EOF'
 dn: cn=default,ou=policies,dc=example,dc=org
 changetype: modify
 replace: pwdInHistory
 pwdInHistory: 10
 EOF
+docker cp policy.ldif ldap:/tmp/policy.ldif
+# -W prompts for the password, keeping it off the command line.
+docker exec -it ldap ldapmodify -x -H "ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi" \
+  -D "$LDAP_ADMIN_DN" -W -f /tmp/policy.ldif
 ```
 
 (This binds as `LDAP_ADMIN_DN`, not `cn=admin,cn=config` — the policy entry
@@ -1017,12 +1025,14 @@ an administrator usually wants it gone now.
 Delete **only** `pwdAccountLockedTime`:
 
 ```bash
-docker exec -i ldap ldapmodify -x -H "ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi" \
-  -D "$LDAP_ADMIN_DN" -w "$LDAP_ADMIN_PASSWORD" <<'EOF'
+cat > unlock.ldif <<'EOF'
 dn: uid=alice,ou=people,dc=example,dc=org
 changetype: modify
 delete: pwdAccountLockedTime
 EOF
+docker cp unlock.ldif ldap:/tmp/unlock.ldif
+docker exec -it ldap ldapmodify -x -H "ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi" \
+  -D "$LDAP_ADMIN_DN" -W -f /tmp/unlock.ldif
 ```
 
 Do not try to clear `pwdFailureTime` in the same operation, or at all — it is
@@ -1121,8 +1131,8 @@ backend is created at bootstrap instead — **`cn=admin,cn=config`**, using the
 same `LDAP_ADMIN_PASSWORD`:
 
 ```bash
-docker exec ldap ldapmodify -x -H "ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi" \
-  -D "cn=admin,cn=config" -w "$LDAP_ADMIN_PASSWORD" -f my-overlay.ldif
+docker exec -it ldap ldapmodify -x -H "ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi" \
+  -D "cn=admin,cn=config" -W -f my-overlay.ldif
 ```
 
 This is a separate, manual step — `LDAP_SEED_DIR` LDIFs are always applied as

@@ -12,11 +12,11 @@ Admin password Secret: {{ include "ldapium.adminSecretName" . }} (key: {{ .Value
 Check server status:
   kubectl -n {{ .Release.Namespace }} get pods -l {{ include "ldapium.selectorLabels" . | replace "\n" "," }}
 
-Port-forward and test a bind:
+Port-forward and test a bind (bash or zsh; -y keeps the password off the command line):
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "ldapium.fullname" . }} 3389:{{ .Values.service.ldapPort }}
   ldapwhoami -x -H ldap://localhost:3389 \
     -D {{ .Values.ldap.adminDN | default (printf "cn=admin,%s" .Values.ldap.rootDN) | quote }} \
-    -w "$(kubectl -n {{ .Release.Namespace }} get secret {{ include "ldapium.adminSecretName" . }} -o jsonpath='{.data.{{ .Values.auth.existingSecretKey }}}' | base64 -d)"
+    -y <(kubectl -n {{ .Release.Namespace }} get secret {{ include "ldapium.adminSecretName" . }} -o jsonpath='{.data.{{ .Values.auth.existingSecretKey }}}' | base64 -d)
 
 {{- if gt (int .Values.replicaCount) 1 }}
 

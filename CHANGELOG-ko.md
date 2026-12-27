@@ -60,6 +60,8 @@ English | **한국어**
 - 사용자가 자기 `authzTo`, `authzFrom`을 더 이상 쓸 수 없습니다. 이 값은 replication identity가
   `prepare`나 `dedicated`인 노드의 시작도 막았습니다. **업그레이드:** 모든 노드에서 ACL 규칙을 교체하고
   저장된 값을 확인하십시오([안내](image/README.md#stored-authzto--authzfrom-values)).
+- `mail`, `gecos` 등 프로필 속성은 설계상 계속 본인이 쓸 수 있습니다. 애플리케이션은 이 값을 인가 판단에
+  사용하면 안 됩니다.
 - 로그나 accesslog에 UTF-8이 아닌 바이트가 있어도 `export-audit-log.sh`가 레코드를 잃지 않습니다
   (macOS에서는 실행이 중간에 중단됐습니다).
 - `detect-config-drift.sh`, e2e LDAPS probe, `bench-replication.sh`가 관리자 비밀번호를 명령줄에 넘기지
