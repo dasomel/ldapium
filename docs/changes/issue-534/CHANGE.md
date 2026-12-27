@@ -282,7 +282,7 @@ never returned. Measured in the image with slapd stopped 0 to 2 ms after its sta
   process name is no longer the shell's). It is used for every slapd the entrypoint stops.
   The bootstrap-time bound (a subshell, which never execs) is sent `TERM` until it is gone.
 - The stops of the waiting slapd (`waiting_stop`, #528) and of the first copy's slapd
-  (`fs_stop`, #534) are in no release. The older stop of the seeding slapd can lose a `TERM`
+  (`fs_stop`, #534) are released in 0.4.0, without this fix. The older stop of the seeding slapd can lose a `TERM`
   the same way, also in 0.3.3: a container stopped within milliseconds of that slapd's start
   runs the rollback before the first successful health probe. With the window widened to 4 s,
   0.3.3 was killed (137) and its next start refused the unmarked directory; the image with

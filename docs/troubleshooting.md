@@ -526,7 +526,7 @@ taking its first copy of the data ([#534](https://github.com/dasomel/ldapium/iss
 [An unfinished first synchronisation](#an-unfinished-first-synchronisation).
 Meanwhile it refuses user binds with 49 and writes with 53
 ([all answers](../image/README.md#the-first-copy-of-the-data)): the other nodes' logs show
-this until it opens, and it needs no action.
+this until it opens, and it needs no action unless its log stops (0.4.0, see that section).
 
 **Pod 0 is Ready but every bind fails with `49`; the log says `WAITING: not creating a new
 directory`.** serverID 1 is on an empty volume and not every peer is proven empty
@@ -593,6 +593,12 @@ image, compare the counts of all nodes before you use it, especially with seed f
 
 A replicated node stays closed until its copy is complete
 ([how it works](../image/README.md#the-first-copy-of-the-data)).
+
+**0.4.0 only:** a node can hang after a complete copy
+([#552](https://github.com/dasomel/ldapium/issues/552), rare, fixed after 0.4.0). The log then
+says `the copy has arrived` and, for more than ten minutes, neither `WAITING` nor `first
+synchronisation complete`. Restart that container or delete that pod, but not its claims: the
+copy is kept.
 
 On Kubernetes such a pod is not Ready while every peer answers, and the rolling update
 does not go on past it: the StatefulSet does not replace a pod that is not Ready by itself.
