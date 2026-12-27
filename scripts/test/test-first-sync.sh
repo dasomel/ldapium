@@ -32,7 +32,7 @@ tpl="${prefix}-tpl-$$"
 ldapi="ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi"
 override=/var/lib/openldap/run/confirm-first-sync
 tmp="$(mktemp -d)"
-all_cells="kill1 stop1 kill2 stop2 clientops noise bounce shortpeer unlisted unseen unnamed older nocsn flapping flapgap restricted twodedicated gate badstate maplimit renamed hidden renamecopy peerglue endlessrename busy pwfile rejectedadmin behindpeer behinddown crowded skew shrink empty2 empty4 lost frozen lag override two atdone restarts legacy legacykill legacyrefuse legacywait standalone dedicated tls grow marker notready earlystop"
+all_cells="kill1 stop1 kill2 stop2 clientops noise bounce shortpeer unlisted unseen unnamed unnamedcut older nocsn flapping flapgap restricted twodedicated gate badstate maplimit renamed hidden renamecopy peerglue endlessrename busy pwfile rejectedadmin behindpeer behinddown crowded skew shrink empty2 empty4 lost frozen lag override two atdone restarts legacy legacykill legacyrefuse legacywait standalone dedicated tls grow marker notready earlystop"
 fail=0
 scheme=ldap
 port=389
@@ -632,21 +632,53 @@ cell_unseen() {
   docker exec "$(node 1)" touch "$override"
   serving 1 90 && ok "confirmation made after the mismatch was logged: node 1 opens"
 }
-# Entries of a serverID that no contextCSN names are not "still on their way".
-cell_unnamed() {
-  cluster_without 1
+# Nodes 2 and 3 hold entries of serverID 1 that neither contextCSN names; node 2 lacks two
+# of them. Node 2 is checked before node 3 starts: from then on node 3 can send them (#545).
+unnamed_peers() {
+  local ctx
   reload 2 '{ gsub(/\ncontextCSN: [^\n]*#001#[^\n]*/, "") } !/^dn: cn=s1-0000[56],/'
   reload 3 '{ gsub(/\ncontextCSN: [^\n]*#001#[^\n]*/, "") } 1'
-  docker start "$(node 2)" "$(node 3)" >/dev/null
+  docker start "$(node 2)" >/dev/null
+  serving 2
+  ctx="$(search 2 -b "$base" -s base contextCSN)"
+  if has "$ctx" "#001#" || [ "$(count 2)" != $((total - 2)) ]; then
+    bad "setup: node 2 names serverID 1 or is not short by two ($(count 2) of $total)"
+  fi
+  docker start "$(node 3)" >/dev/null
+  serving 3
+  ctx="$(search 3 -b "$base" -s base contextCSN)"
+  if has "$ctx" "#001#" || [ "$(count 3)" != "$total" ]; then
+    bad "setup: node 3 names serverID 1 or is short ($(count 3) of $total)"
+  fi
+}
+# Entries of a serverID that no contextCSN names are sent to a peer that lacks them (#545):
+# node 2 is repaired and node 1 opens.
+cell_unnamed() {
+  cluster_without 1
+  unnamed_peers
+  start 1
+  serving 1 || return 0
+  converged "entries of a serverID no contextCSN names were missing on a peer" "$(cat "$tmp/template.dns")"
+}
+# While nodes 2 and 3 cannot reach each other (each resolves the other to an unreachable
+# address) node 2 stays short, and the entries are not "still on their way" to node 1.
+cell_unnamedcut() {
+  reset
+  load 2
+  start 2 --add-host "$(node 3):192.0.2.1"
+  load 3
+  start 3 --add-host "$(node 2):192.0.2.1"
   serving 2
   serving 3
-  local ctx
-  ctx="$(search 2 -b "$base" -s base contextCSN; search 3 -b "$base" -s base contextCSN)"
-  if has "$ctx" "#001#" || [ "$(count 2)" != $(($(count 3) - 2)) ]; then
-    bad "setup: nodes 2 and 3 name serverID 1 or node 2 is not short ($(count 2), $(count 3))"
-  fi
+  unnamed_peers
   start 1
-  logged 1 "does not match its peers" 120 && stays_closed "entries of a serverID no contextCSN names are missing"
+  logged 1 "does not match its peers" 120 || return 0
+  stays_closed "entries of a serverID no contextCSN names are missing" || return 0
+  if [ "$(count 2)" = $((total - 2)) ]; then
+    ok "condition met: node 2 is still short"
+  else
+    bad "condition not met: node 2 is not short any more ($(count 2))"
+  fi
 }
 # Same names, one entry older than the peer's although contextCSN claims the newer one.
 cell_older() {

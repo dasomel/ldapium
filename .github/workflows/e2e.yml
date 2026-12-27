@@ -120,6 +120,10 @@ jobs:
           RECHECK: "30"
         run: ./scripts/test/test-bootstrap-peers.sh ldapium:e2e
 
+      - name: A node still catching up does not tell a peer it is up to date — #545
+        timeout-minutes: 15
+        run: ./scripts/test/test-catch-up-claim.sh ldapium:e2e
+
       - name: A node's first copy of the data runs closed and survives interruptions — #534
         timeout-minutes: 30
         env:
