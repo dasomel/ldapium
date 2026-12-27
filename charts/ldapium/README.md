@@ -1003,6 +1003,10 @@ live in [`docs/audit-event-schema.md`](../../docs/audit-event-schema.md);
 but is not a byte-for-byte compatibility guarantee — see that document
 before relying on it.
 
+The export is not proof against forged lines: its `auditlog` and replication
+records come from the same log stream as slapd's own debug text
+([known limit](../../docs/audit-event-schema.md#known-limit-the-export-is-not-proof-against-forged-lines)).
+
 On a replicated install this iterates every pod for the same reason the
 extraction procedure above does: each provider only has the events it
 personally handled.

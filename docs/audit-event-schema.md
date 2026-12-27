@@ -14,6 +14,16 @@ emit today, verified against the fixtures in `scripts/test/` and against a
 live export in `.github/workflows/security-e2e.yml`'s "Verify the audit
 export script" step.
 
+## Known limit: the export is not proof against forged lines
+
+`auditlog` and `replication-conflict-raw` records are read from the container log,
+which also carries slapd's own debug text, and part of that text comes from
+clients. The export cannot tell from the stream alone who wrote a line, so a
+record from these two sources is not proof that the event happened, and `--chain`
+does not change that (it protects records after export). Confirm a record that
+matters against the directory itself or an independent source. `accesslog`
+records are read from `cn=accesslog`, not from the log.
+
 ## Format history
 
 This envelope **replaces** the flat per-source shape `export-audit-log.sh`
