@@ -110,13 +110,21 @@ for i in 0 1 2; do
   "$(dirname "$0")/test/wait-serving.sh" 300 kubectl -n "$ns" exec "${fullname}-${i}" -c openldap --
 done
 
+# Run an LDAP tool in a pod with the password off every command line: it is the
+# first line on stdin, and whatever follows (LDIF) is left for the tool.
+ldap_in_pod() { # ldap_in_pod POD TOOL [ARGS...]
+  local pod="$1"; shift
+  { printf '%s\n' "$password"; cat; } | kubectl -n "$ns" exec -i "$pod" -c openldap -- sh -c \
+    'IFS= read -r pw; f=$(mktemp); trap "rm -f $f" EXIT; printf %s "$pw" > "$f"; tool=$1; shift; "$tool" -y "$f" "$@"' \
+    sh "$@"
+}
+
 echo "generating and writing ${count} entries against ${fullname}-0..." >&2
 ldif_file=$(mktemp "${TMPDIR:-/tmp}/ldapium-bench-repl-XXXXXX.ldif")
 python3 "$(dirname "$0")/bench-generate-ldif.py" --count "$count" --base "$base" > "$ldif_file"
 
 write_start=$(date +%s.%N)
-kubectl -n "$ns" exec -i "${fullname}-0" -c openldap -- \
-  ldapadd -x -D "cn=admin,${base}" -w "$password" < "$ldif_file" >/dev/null
+ldap_in_pod "${fullname}-0" ldapadd -x -D "cn=admin,${base}" < "$ldif_file" >/dev/null
 write_end=$(date +%s.%N)
 write_seconds=$(awk -v a="$write_start" -v b="$write_end" 'BEGIN{printf "%.3f", b-a}')
 
@@ -127,10 +135,9 @@ while [ $(( $(date +%s) - converge_start )) -lt "$timeout_seconds" ]; do
   ok=1
   ref=""
   for ordinal in 0 1 2; do
-    csn=$(kubectl -n "$ns" exec "${fullname}-${ordinal}" -c openldap -- \
-      ldapsearch -x -LLL -H "ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi" \
-        -D "cn=admin,cn=config" -w "$password" \
-        -b "$base" -s base contextCSN 2>/dev/null | grep '^contextCSN:' | sort)
+    csn=$(ldap_in_pod "${fullname}-${ordinal}" ldapsearch -x -LLL -H "ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi" \
+        -D "cn=admin,cn=config" \
+        -b "$base" -s base contextCSN </dev/null 2>/dev/null | grep '^contextCSN:' | sort)
     if [ "$ordinal" = 0 ]; then
       ref="$csn"
     elif [ "$csn" != "$ref" ]; then

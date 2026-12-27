@@ -248,8 +248,10 @@ if [ "$want_reads" = 1 ]; then
       # from failure (0 = LDAP_SUCCESS) for both, and a failed bind is the
       # one event this export existed to surface but couldn't, back when
       # the overlay only logged reads and only logged successes.
-      out=$(kubectl -n "$ns" exec "$pod" -c openldap -- \
-        ldapsearch -x -o ldif-wrap=no -D "cn=admin,cn=accesslog" -w "$password" \
+      # The password goes over stdin (`-y` reads it whole, hence no newline),
+      # never onto a command line that process lists would show.
+      out=$(printf '%s' "$password" | kubectl -n "$ns" exec -i "$pod" -c openldap -- \
+        ldapsearch -x -o ldif-wrap=no -D "cn=admin,cn=accesslog" -y /dev/stdin \
           -b cn=accesslog -LLL "(|(objectClass=auditSearch)(objectClass=auditBind))" \
           objectClass reqStart reqSession reqAuthzID reqDN reqFilter reqResult 2>/dev/null) || {
         echo "pod ${pod}: accesslog not reachable (audit.accessLog.enabled may be false) — skipping" >&2

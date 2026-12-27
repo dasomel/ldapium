@@ -56,6 +56,7 @@ def query_pod_ldap(
         "-n",
         namespace,
         "exec",
+        "-i",
         pod,
         "-c",
         "openldap",
@@ -65,13 +66,17 @@ def query_pod_ldap(
         "-o",
         "ldif-wrap=no",
     ]
+    secret = ""
     if admin_dn and password:
-        cmd.extend(["-D", admin_dn, "-w", password])
+        # Over stdin, not argv; `-y` reads it whole, so no newline.
+        secret = password
+        cmd.extend(["-D", admin_dn, "-y", "/dev/stdin"])
     cmd.extend(["-b", dn, "-s", "base", "(objectClass=*)", "entryUUID"])
 
     try:
         proc = subprocess.run(
             cmd,
+            input=secret,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,

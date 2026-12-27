@@ -65,6 +65,9 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ### Security
 
+- `export-audit-log.sh` (and its conflict `objectId` lookup), `bench-replication.sh` and
+  `scripts/dev/keycloak-local.sh` no longer pass an LDAP password with `-w` on a command line; it
+  is sent over stdin. `export-audit-log.sh` now runs `kubectl exec -i`.
 - A user can no longer write its own `uidNumber`, `gidNumber`, `homeDirectory` or `loginShell`;
   SSSD/NSS clients take these as its OS identity. **Upgrade:** bootstrap only, so replace the ACL
   rule by hand on every node of an existing cluster

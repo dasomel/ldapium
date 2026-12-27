@@ -87,6 +87,7 @@ check: ## Run what CI runs, in the same order (minus the registry checks)
 	@# the parity checker a new path shape for a single caller.
 	@./scripts/test/test-export-audit-log.sh
 	@./scripts/test/test-backup-umask.sh
+	@./scripts/test/test-ldap-password-argv.sh
 	@./scripts/test/test-ship-audit-log.sh
 	@./scripts/test/test-migration-dryrun.sh
 	@./scripts/test/test-detect-entry-drift.sh

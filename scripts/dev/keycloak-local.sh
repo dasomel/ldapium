@@ -58,11 +58,21 @@ resolve_ldap() {
   fi
 }
 
+# Run an LDAP tool in the container with its password off every command line:
+# it is the first line on stdin, and whatever follows (LDIF) is left for the
+# tool. Redirect stdin from /dev/null when there is nothing to send.
+ldap_as() { # ldap_as PASSWORD TOOL [ARGS...]
+  local pw="$1"; shift
+  { printf '%s\n' "$pw"; cat; } | docker exec -i "$LDAP_CONTAINER" sh -c \
+    'IFS= read -r pw; f=$(mktemp); trap "rm -f $f" EXIT; printf %s "$pw" > "$f"; tool=$1; shift; "$tool" -y "$f" "$@"' \
+    sh "$@"
+}
+
 # Captured, not piped into `grep -q`: grep exiting early SIGPIPEs the writer
 # and pipefail would turn a real match into "not found".
 ldap_exists() {
   local out
-  out=$(docker exec "$LDAP_CONTAINER" ldapsearch -x -LLL -D "$ADMIN_DN" -w "$ADMIN_PW" -b "$1" -s base dn 2>/dev/null || true)
+  out=$(ldap_as "$ADMIN_PW" ldapsearch -x -LLL -D "$ADMIN_DN" -b "$1" -s base dn </dev/null 2>/dev/null || true)
   [[ "$out" == dn:* ]]
 }
 
@@ -80,7 +90,7 @@ ensure_directory_entries() {
   local ou
   for ou in people groups; do
     if ! ldap_exists "ou=${ou},${ROOT_DN}"; then
-      docker exec -i "$LDAP_CONTAINER" ldapadd -x -D "$ADMIN_DN" -w "$ADMIN_PW" >/dev/null <<EOF
+      ldap_as "$ADMIN_PW" ldapadd -x -D "$ADMIN_DN" >/dev/null <<EOF
 dn: ou=${ou},${ROOT_DN}
 objectClass: organizationalUnit
 ou: ${ou}
@@ -89,7 +99,7 @@ EOF
     fi
   done
   if ! ldap_exists "$SVC_DN"; then
-    docker exec -i "$LDAP_CONTAINER" ldapadd -x -D "$ADMIN_DN" -w "$ADMIN_PW" >/dev/null <<EOF
+    ldap_as "$ADMIN_PW" ldapadd -x -D "$ADMIN_DN" >/dev/null <<EOF
 dn: ${SVC_DN}
 objectClass: organizationalRole
 objectClass: simpleSecurityObject
@@ -100,7 +110,7 @@ EOF
     echo "created ${SVC_DN}"
   fi
   # Prove the least-privilege claim instead of assuming it.
-  docker exec "$LDAP_CONTAINER" ldapwhoami -x -D "$SVC_DN" -w "$SVC_PW" >/dev/null 2>&1 \
+  ldap_as "$SVC_PW" ldapwhoami -x -D "$SVC_DN" </dev/null >/dev/null 2>&1 \
     || die "bind as ${SVC_DN} failed: an entry with that name exists with a different password"
 }
 
