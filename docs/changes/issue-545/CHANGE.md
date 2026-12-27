@@ -83,7 +83,7 @@ patch before the session log search was added (the same behavior without a sessi
 With a session log that version still lost entries in 2 of 2 runs.
 
 Also passing on the patched image: `test-bootstrap-peers.sh`,
-`test-replication-sessionlog-loss.sh`, the `replication-chaos` job of
+`test-replication-sessionlog-loss.sh`, both shards of `test-first-sync.sh`, the `replication-chaos` job of
 `replication-chaos-e2e.yml` on a local kind cluster. The `replication-identity-dedicated`
 job of that workflow was not run.
 
