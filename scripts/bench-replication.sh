@@ -116,6 +116,7 @@ done
 # first line on stdin, and whatever follows (LDIF) is left for the tool.
 ldap_in_pod() { # ldap_in_pod POD TOOL [ARGS...]
   local pod="$1"; shift
+  # shellcheck disable=SC2016 # expanded by the shell in the pod
   { printf '%s\n' "$password"; cat; } | kubectl -n "$ns" exec -i "$pod" -c openldap -- sh -c \
     'IFS= read -r pw; f=$(mktemp); trap "rm -f $f" EXIT; printf %s "$pw" > "$f"; tool=$1; shift; "$tool" -y "$f" "$@"' \
     sh "$@"
