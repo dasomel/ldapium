@@ -72,8 +72,7 @@ reconnect by themselves, but a node that was frozen can still stall
 
 ### Compare the nodes
 
-Stop writes first. From a checkout of the `main` branch (needs `python3`; the script is in no
-release yet) this compares every entry and attribute, and prints no values. Use the first
+Stop writes first. From a checkout of `v0.4.0` or later (needs `python3`) this compares every entry and attribute, and prints no values. Use the first
 line on Kubernetes, the second on Docker (name **every** node). All nodes must be up.
 
 ```bash

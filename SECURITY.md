@@ -28,7 +28,7 @@ issue, not a security report.
 
 ## Supported versions
 
-Only the latest release (currently 0.3.x; see `CHANGELOG.md`). This project is
+Only the latest release (currently 0.4.x; see `CHANGELOG.md`). This project is
 at 0.x: there are no backports, and a fix ships in the next release rather than
 as a patch to an older one.
 

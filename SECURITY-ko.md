@@ -34,6 +34,6 @@ English | **한국어**
 
 ## 지원 버전
 
-최신 릴리스만 지원합니다(현재 0.3.x, `CHANGELOG.md` 참고). 0.x 단계이므로 백포트는 없고 수정은 이전 버전 패치가 아니라 다음 릴리스로 나갑니다.
+최신 릴리스만 지원합니다(현재 0.4.x, `CHANGELOG.md` 참고). 0.x 단계이므로 백포트는 없고 수정은 이전 버전 패치가 아니라 다음 릴리스로 나갑니다.
 
 두 이미지는 매주(`.github/workflows/weekly-rebuild.yml`) 다시 빌드되어 Debian 패키지 보안 업데이트가 릴리스를 기다리지 않고 `:main` 태그에 반영됩니다. 베이스 이미지는 digest로 고정되어 있어 `debian:trixie-slim` 갱신은 재빌드가 아니라 Dependabot PR로 들어오며(`docs/dependency-policy.md`), 릴리스된 태그는 불변이고 제자리에서 다시 빌드하지 않습니다.
