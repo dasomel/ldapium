@@ -140,9 +140,13 @@ else
   cat "${drift}/bundle.log" "${drift}/bundle/config-drift.txt" >&2 || true
 fi
 
-# Siblings: nothing under scripts/ puts a password on a command line or splices
-# a value into a `sh -c` string. The guard first proves itself on known forms.
-if python3 - "${here}/.." <<'PY'
+# Siblings: nothing under scripts/, charts/ or image/, nor the Makefile or a
+# compose file, puts a password on a command line or splices a value into a
+# `sh -c` string. The guard first proves itself on known forms.
+# Limits: it reads text, not shell or YAML. A `sh -c` string is followed across
+# lines only when it is single-quoted; a double-quoted one spanning several lines
+# and an exec list (`["sh", "-c", ...]`) are not. Markdown is not read.
+if python3 - "${here}/../.." <<'PY'
 import fnmatch, pathlib, re, sys
 
 FLAG = r"(?<![\w-])"
@@ -161,7 +165,17 @@ RULES = [
 ]
 
 
+# Across lines: a single-quoted `sh -c` body that is closed and then followed by
+# a value. The one-line form is left to RULES.
+SPLICED = re.compile(r"""\b(sh|bash)[ \t]+-[a-z]*c[ \t]+'[^']*'"?\$""")
+
+
 def hits(text):
+    code = re.sub(r"(?m)^[ \t]*#.*$", "", text)
+    for match in SPLICED.finditer(code):
+        if "\n" in match.group():
+            yield (code.count("\n", 0, match.start()) + 1, "value spliced into a multi-line sh -c string",
+                   " ".join(match.group().split()))
     number, pending, first = 0, "", 0
     for number, line in enumerate(text.splitlines(), 1):
         first = first or number
@@ -187,6 +201,7 @@ MUST_FLAG = [
     """docker run -e LDAP_ADMIN_PASSWORD="$pw" img""", """client --password "$pw" """,
     """kubectl exec p -- sh -c "echo '$value'" """, """sh -c "$cmd" """,
     "kubectl exec p -- sh -c \\\n  \"ldapsearch -b '${base}'\"",
+    "kubectl exec p -- sh -c '\n  ldapsearch -b '\"$base\"'\n'", "sh -ec '\n  echo\n'$x",
     """['ldapsearch', '-w', password]""",
 ]
 MUST_PASS = [
@@ -194,33 +209,39 @@ MUST_PASS = [
     """curl -w '%{http_code}' url""", """ldappasswd -x -y f -T /dev/stdin uid=a""",
     """--set tls.existingSecret=server-tls""", """--password-file "$f" """,
     """sh -c 'printf %s "$LDAP_ROOT_DN"' """, """sh -c "cat \\$HOME/x" """, """# ldapsearch -w "$x" """,
+    "sh -c '\n  ldapsearch -b \"$base\"\n' sh \"$x\"",
 ]
 failed = [f"guard misses: {c!r}" for c in MUST_FLAG if not list(hits(c))]
 failed += [f"guard false positive: {c!r}" for c in MUST_PASS if list(hits(c))]
 
 # (file glob, text on the hit, why it may stay). An entry that matches nothing fails.
 EXCEPTIONS = [
-    ("bench-*.sh", "-w bench-not-a-real-secret",
+    ("scripts/bench-*.sh", "-w bench-not-a-real-secret",
      "published dummy for a container the benchmark creates and removes"),
-    ("bench-*.sh", "LDAP_ADMIN_PASSWORD=bench-not-a-real-secret", "the same published dummy"),
-    ("dev/keycloak-local.sh", '--password "$KC_ADMIN_PW"',
+    ("scripts/bench-*.sh", "LDAP_ADMIN_PASSWORD=bench-not-a-real-secret", "the same published dummy"),
+    ("scripts/dev/keycloak-local.sh", '--password "$KC_ADMIN_PW"',
      "the same published login; kcadm.sh otherwise prompts for it"),
-    ("dev/keycloak-local.sh", "-d password=<pw>", "help text with a placeholder"),
-    ("dev/keycloak-local.sh", 'KC_BOOTSTRAP_ADMIN_PASSWORD="$KC_ADMIN_PW"',
+    ("scripts/dev/keycloak-local.sh", "-d password=<pw>", "help text with a placeholder"),
+    ("scripts/dev/keycloak-local.sh", 'KC_BOOTSTRAP_ADMIN_PASSWORD="$KC_ADMIN_PW"',
      "published local-only Keycloak login, loopback only"),
-    ("verify-chart-schema.sh", '"auth.adminPassword=$ADMIN_PASSWORD"', "dummy constant, helm template only"),
-    ("verify-chart-schema.sh", '"ui.session.secret=$SESSION_SECRET"', "dummy constant, helm template only"),
-    ("check-versions.sh", "=render-only-", "dummy literal, helm template only"),
-    ("render-alert-rules.sh", "auth.adminPassword=render-only", "dummy literal, helm template only"),
-    ("get-credentials.sh", 'rather than -w "$(...)"', "help text warning against the form"),
+    ("scripts/verify-chart-schema.sh", '"auth.adminPassword=$ADMIN_PASSWORD"', "dummy constant, helm template only"),
+    ("scripts/verify-chart-schema.sh", '"ui.session.secret=$SESSION_SECRET"', "dummy constant, helm template only"),
+    ("scripts/check-versions.sh", "=render-only-", "dummy literal, helm template only"),
+    ("scripts/render-alert-rules.sh", "auth.adminPassword=render-only", "dummy literal, helm template only"),
+    ("scripts/get-credentials.sh", 'rather than -w "$(...)"', "help text warning against the form"),
 ]
 root = pathlib.Path(sys.argv[1]).resolve()
+paths = [root / "Makefile", *root.glob("*compose*.y*ml")]
+for top in ("scripts", "charts", "image"):
+    paths += root.joinpath(top).rglob("*")
+suffixes = (".sh", ".py", ".awk", ".yaml", ".yml", ".tpl", ".txt")
 used = set()
-for path in sorted(root.rglob("*")):
+for path in sorted(paths):
     rel = path.relative_to(root).as_posix()
-    # test/ is not scanned: its harnesses hand fixed passwords from this
+    # scripts/test/ is not scanned: its harnesses hand fixed passwords from this
     # repository to containers and clusters they create themselves.
-    if not path.is_file() or rel.startswith("test/") or path.suffix not in (".sh", ".py", ".awk"):
+    if not path.is_file() or rel.startswith("scripts/test/") \
+            or (path.name != "Makefile" and path.suffix not in suffixes):
         continue
     for number, name, line in hits(path.read_text(encoding="utf-8")):
         for index, (glob, text, _) in enumerate(EXCEPTIONS):
@@ -228,13 +249,13 @@ for path in sorted(root.rglob("*")):
                 used.add(index)
                 break
         else:
-            failed.append(f"scripts/{rel}:{number}: {name}: {line[:160]}")
+            failed.append(f"{rel}:{number}: {name}: {line[:160]}")
 failed += [f"unused exception: {e[0]}: {e[1]}" for i, e in enumerate(EXCEPTIONS) if i not in used]
 print("\n".join(failed), file=sys.stderr)
 sys.exit(1 if failed else 0)
 PY
 then
-  ok "no script under scripts/ puts a password on a command line"
+  ok "no script, chart or image file puts a password on a command line"
 else
   bad "password-on-argv guard failed (see above)"
 fi
