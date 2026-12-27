@@ -281,8 +281,11 @@ never returned. Measured in the image with slapd stopped 0 to 2 ms after its sta
 - `term_child` sends `TERM` to a temporary slapd only once the child has exec'd (its
   process name is no longer the shell's). It is used for every slapd the entrypoint stops.
   The bootstrap-time bound (a subshell, which never execs) is sent `TERM` until it is gone.
-- Both stops exist only since #528 and #534 and are in no release. The older stop of the
-  bootstrap slapd follows a successful health probe, so its child has exec'd.
+- The two stops behind #552 exist only since #528 and #534 and are in no release. The older
+  stop of the seeding slapd can lose a `TERM` the same way, also in 0.3.3: a container
+  stopped within milliseconds of that slapd's start runs the rollback before the first
+  health probe. With the window widened to 4 s, 0.3.3 was killed (137) and its next start
+  refused the unmarked directory; with `term_child` it stops (143) and starts again.
 - No request to a peer was involved: each one already runs under `timeout -k 2` (5, 8 or,
   for a listing, 600 s), which also bounds a peer that accepts and then stays silent. The
   client options alone (`nettimeout`, `-l`) do not.
