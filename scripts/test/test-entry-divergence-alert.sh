@@ -23,6 +23,7 @@ pw="entryDivergencePw1"
 prefix="${PREFIX:-ldapium-ed536}"
 net="${prefix}-net-$$"
 prom="${prefix}-prom-$$"
+offline="${prefix}-offline-$$"
 ldapi="ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi"
 alert=LDAPiumReplicationEntryCountDivergence
 # the chart's names for release "alerts": the rules select on them
@@ -41,7 +42,7 @@ die() {
 cleanup() {
   local i
   rm -rf "$work"
-  docker rm -fv "$prom" >/dev/null 2>&1 || true
+  docker rm -fv "$prom" "$offline" >/dev/null 2>&1 || true
   for i in 1 2 3; do
     docker rm -fv "$(exporter "$i")" "$(node "$i")" >/dev/null 2>&1 || true
     docker volume rm -f "$(node "$i")-cfg" "$(node "$i")-data" >/dev/null 2>&1 || true
@@ -88,17 +89,24 @@ alert_state() { # prints "firing", "pending" or nothing
 }
 # Writes on node 1 for $1 seconds, an add and a modification a second or so; the alert must
 # not fire meanwhile. With $2 = mod only the modifications, which keep the counts constant.
+# `busy ... || die` turns `set -e` off in here, so every step checks its own result.
+added=0
 busy() {
-  local end=$((SECONDS + $1)) k=0
+  local end=$((SECONDS + $1)) k=0 state
   while [ "$SECONDS" -lt "$end" ]; do
     k=$((k + 1))
-    printf 'dn: cn=m,%s\nchangetype: modify\nreplace: description\ndescription: %s-%s\n\n' "$base" "$SECONDS" "$k" | write
-    [ "${2:-}" = mod ] ||
-      printf 'dn: cn=w%s-%s,%s\nchangetype: add\nobjectClass: device\n\n' "$SECONDS" "$k" "$base" | write
+    printf 'dn: cn=m,%s\nchangetype: modify\nreplace: description\ndescription: %s-%s\n\n' "$base" "$SECONDS" "$k" |
+      write || die "a modification failed"
+    if [ "${2:-}" != mod ]; then
+      printf 'dn: cn=w%s-%s,%s\nchangetype: add\nobjectClass: device\n\n' "$SECONDS" "$k" "$base" |
+        write || die "an add failed"
+      added=$((added + 1))
+    fi
     sleep 0.5
+    state=$(alert_state) || die "cannot read the alerts from Prometheus"
     if [ "${3:-silent}" = silent ]; then
-      [ "$(alert_state)" != firing ] || die "$alert fired on a healthy cluster"
-    elif [ "$(alert_state)" = firing ]; then
+      [ "$state" != firing ] || die "$alert fired on a healthy cluster"
+    elif [ "$state" = firing ]; then
       return 0
     fi
   done
@@ -149,13 +157,14 @@ rules=$(docker exec "$prom" wget -qO- http://localhost:9090/api/v1/rules)
 ok "Prometheus loaded $alert (window $window, for $hold)"
 
 # longer than window + for, so that a false condition would have fired
-busy "${HEALTHY_SECONDS:-120}" || die "writes on the healthy cluster failed"
+healthy="${HEALTHY_SECONDS:-120}"
+busy "$healthy"
 ok "silent on a healthy cluster under steady adds and modifications"
 
 docker rm -f "$(exporter 3)" >/dev/null
 docker stop -t 30 "$(node 3)" >/dev/null
 printf 'dn: cn=victim,%s\nchangetype: delete\n\n' "$base" |
-  docker run --rm -i --network none --entrypoint slapmodify -v "$(node 3)-cfg:/etc/openldap/slapd.d" \
+  docker run --rm -i --name "$offline" --network none --entrypoint slapmodify -v "$(node 3)-cfg:/etc/openldap/slapd.d" \
     -v "$(node 3)-data:/var/lib/openldap/data" "$image" -b "$base"
 docker start "$(node 3)" >/dev/null
 start_exporter 3
@@ -171,3 +180,15 @@ ok "$alert fires for one missing entry while the cluster is being written to"
 csn() { search "$1" -b "$base" -s base contextCSN | grep '^contextCSN' | LC_ALL=C sort; }
 [ "$(csn 1)" = "$(csn 3)" ] || die "contextCSN differs: the alert did not show a silent divergence"
 ok "with equal contextCSN on nodes 1 and 3"
+
+# The silence above means nothing without the writes: every add must be on every node.
+[ "$added" -ge $((healthy / 4)) ] || die "only $added adds in $healthy s: the cluster was not busy"
+for i in 1 2 3; do
+  w=0
+  until [ "$(search "$i" -b "$base" '(cn=w*)' 1.1 | grep -c '^dn:' || true)" = "$added" ]; do
+    [ "$w" -lt 60 ] || die "node $i does not hold the $added entries that were added"
+    sleep 2
+    w=$((w + 2))
+  done
+done
+ok "all $added added entries are on every node"
