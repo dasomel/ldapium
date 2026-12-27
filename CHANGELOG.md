@@ -10,6 +10,19 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A node that is still catching up no longer tells a peer it is up to date about entries
+  it did not send** (one cause of the silent loss of acknowledged entries in #545, which
+  stays open). The image carries a third patch,
+  `image/patches/openldap-2.6.16-catch-up-claim.patch`. Every node needs the new image, and
+  the upgrade itself still runs unpatched nodes: stop writes and compare the nodes as
+  [before](docs/troubleshooting.md#before-you-restart-a-replicated-node). Entries already
+  lost are not repaired; a node restored from an older volume can still miss entries;
+  deleted entries can still come back (#536), in two cases also where they did not before;
+  a consumer with a size limit may now get error 4. All limits:
+  [change record](docs/changes/issue-545/CHANGE.md#limits). No change on disk or on the wire.
+
 ## [0.4.0] — 2026-12-27
 
 Security and data-safety release. **Action is required when upgrading from 0.3.3**, and as

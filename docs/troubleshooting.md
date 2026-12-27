@@ -30,7 +30,10 @@ container `ui`.
 lose acknowledged entries** on one node or on all of them
 ([#545](https://github.com/dasomel/ldapium/issues/545)), **or bring deleted entries back**
 ([#536](https://github.com/dasomel/ldapium/issues/536); a returned account can log in on
-that node). There is no fix yet.
+that node). **There is no complete fix.** Releases up to and including 0.4.0 have none. Later images carry
+a patch against one cause of #545 ([what it does not cover](changes/issue-545/CHANGE.md#limits)):
+it must be on every node, repairs nothing that is already lost, and does not address #536.
+Restart such a cluster the same way; the upgrade to it still runs unpatched nodes.
 
 - **Before a restart:** go to [Restarting safely](#restarting-safely).
 - **Nodes already differ, or may differ:** stop writes, copy your backups somewhere the backup

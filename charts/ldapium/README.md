@@ -106,7 +106,9 @@ observability boundaries.
 > by crash, upgrade or eviction) while others are written to can silently lose acknowledged
 > entries on some or all pods ([#545](https://github.com/dasomel/ldapium/issues/545)) or
 > bring deleted entries back ([#536](https://github.com/dasomel/ldapium/issues/536)).
-> `contextCSN` ends up equal and no alert fires. There is no fix yet. #545 was tested on
+> `contextCSN` ends up equal and no alert fires. There is no complete fix: releases up to and
+> including 0.4.0 have none, later images patch one cause of #545
+> ([limits](../../docs/changes/issue-545/CHANGE.md#limits)) and not #536. #545 was tested on
 > 0.3.3; #536 on 0.3.3 is inferred.
 >
 > Prevention: take a backup and keep it safe, stop writes (including logins that write
@@ -166,7 +168,7 @@ version or the replication configuration changes.
 
 | Layer | Supported / verified combination | Evidence |
 |---|---|---|
-| OpenLDAP | 2.6.16, compiled from the upstream source tarball plus two carried patches (#432, #539) | `image/Dockerfile`; the chart's image E2E workflows build that source before install. |
+| OpenLDAP | 2.6.16, compiled from the upstream source tarball plus three carried patches (#432, #539, #545) | `image/Dockerfile`; the chart's image E2E workflows build that source before install. |
 | Database backend | `back-mdb` for the directory data and the optional accesslog database; `auditlog` is an overlay that writes a file, not a database | `image/ldifs/01-cn-config.ldif`; backup/restore preserves MDB operational attributes. |
 | Standalone | One StatefulSet provider with replication disabled | `helm test` and the standalone TLS scenario in `.github/workflows/e2e.yml`. |
 | HA topology | Three in-cluster StatefulSet providers, N-way multi-provider `syncrepl` with `refreshAndPersist`; every provider accepts writes and same-entry conflicts use OpenLDAP's CSN last-writer-wins behavior (D11) | `.github/workflows/replication-chaos-e2e.yml` verifies failure, partition healing, same-entry conflict observation, and convergence. |

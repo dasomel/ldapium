@@ -411,6 +411,15 @@ and the `io.ldapium.openldap.patches` label names them.
   OpenLDAP bump, or drop it once the compiled release waits for every worker.
   `scripts/test/test-slapd-stop.sh` fails on an image built with
   `--build-arg APPLY_POOL_JOIN_PATCH=false`.
+- `openldap-2.6.16-catch-up-claim.patch` (#545): a provider that was itself
+  catching up did not send a consumer the entries it held but its `contextCSN`
+  did not cover, yet the cookie it sent later covered them, so acknowledged adds
+  were lost with equal `contextCSN`. In a persistent refresh, `syncprov` now sends
+  changes from as far back as the oldest entry the consumer's cookie does not cover
+  either. It changes nothing on disk or on the wire and needs to be on every node;
+  see [its limits](../docs/changes/issue-545/CHANGE.md#limits). Rebase it on the
+  next OpenLDAP bump. `scripts/test/test-catch-up-claim.sh` fails on an image built
+  with `--build-arg APPLY_CATCH_UP_CLAIM_PATCH=false`.
 
 ## Replication
 
@@ -425,7 +434,8 @@ pod without a manual `cn=config` edit.
 > **Restarting a node while others are written to can silently lose entries or bring
 > deleted ones back**, with equal `contextCSN` and no alert
 > ([#545](https://github.com/dasomel/ldapium/issues/545),
-> [#536](https://github.com/dasomel/ldapium/issues/536); no fix yet). Read
+> [#536](https://github.com/dasomel/ldapium/issues/536); no complete fix, see
+> [Carried patches](#carried-patches)). Read
 > [Before you restart a replicated node](../docs/troubleshooting.md#before-you-restart-a-replicated-node)
 > before any restart or upgrade.
 
