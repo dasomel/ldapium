@@ -386,9 +386,9 @@ before the real, PID-1 `slapd` takes over.
 
 The image compiles upstream OpenLDAP 2.6.16 plus the `openldap-2.6.16-*` patches in `image/patches/`
 (applied with `patch -p1 --fuzz=0`, so a version bump fails the build instead of
-patching shifted code). Each is also installed at `/usr/share/doc/openldap/patches/`,
-and the `io.ldapium.openldap.patches` label names them. The metrics exporter has one patch of
-its own, listed last.
+patching shifted code). The `io.ldapium.openldap.patches` label names them. The metrics
+exporter has one patch of its own, listed last. All these patch files, the exporter's too, are
+installed at `/usr/share/doc/openldap/patches/`.
 
 - `openldap-2.6.16-its-retry-diff.patch` (#432, #434): syncrepl's `retry_diff`
   reran the diff on a partial modlist, so two providers writing the same entry
@@ -437,7 +437,9 @@ growing a StatefulSet's replica count converges on the next restart of each
 pod without a manual `cn=config` edit.
 
 > **Restarting a node while others are written to can silently lose entries or bring
-> deleted ones back**, with equal `contextCSN` and no alert
+> deleted ones back**, with equal `contextCSN`. Up to 0.4.1 there is no alert; releases after
+> 0.4.1 have one for different entry counts (new image and chart, PrometheusRule on), and its
+> silence proves nothing
 > ([#545](https://github.com/dasomel/ldapium/issues/545),
 > [#536](https://github.com/dasomel/ldapium/issues/536); no complete fix, see
 > [Carried patches](#carried-patches)). Read

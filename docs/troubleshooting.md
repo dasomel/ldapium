@@ -48,8 +48,10 @@ Restart such a cluster the same way; the upgrade to it still runs unpatched node
 - **When:** a restart, crash, upgrade, `kubectl rollout restart`, drain or eviction of a
   node while others take writes. A broken network link makes it much more likely but is not
   needed.
-- **Nothing tells you:** `contextCSN` ends up equal on all nodes and the replication alerts
-  stay silent.
+- **Little tells you:** `contextCSN` ends up equal on all nodes. Up to 0.4.1 the replication
+  alerts stay silent. Releases after 0.4.1 add `LDAPiumReplicationEntryCountDivergence` for
+  different entry counts (new image and chart, PrometheusRule on); it misses some differences
+  ([what](#replication)), so silence proves nothing.
 
 ### Restarting safely
 
