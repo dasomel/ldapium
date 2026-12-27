@@ -713,7 +713,13 @@ The `mdb` database ships with a default-deny-to-anonymous ACL (`olcAccess` on
    POSIX identity `uidNumber`, `gidNumber`, `homeDirectory` and `loginShell`:
    SSSD/NSS clients take them as the user's OS identity, so only the admin sets
    them (no self-service `chsh`; D-SEC3). `memberOf` needs no rule, slapd
-   refuses client writes to it.
+   refuses client writes to it. It also holds the `shadowAccount` ageing and
+   expiry attributes `shadowMin`, `shadowMax`, `shadowWarning`,
+   `shadowInactive`, `shadowExpire` and `shadowFlag`. `shadowLastChange` stays
+   self-writable (rule 1): slapd does not update it on a password change, so a
+   client that enforces shadow ageing writes it as the user. That also means a
+   user can postpone its own shadow ageing without changing the password; use
+   the `ppolicy` password age where that matters.
 4. Everything else: the entry itself may write, any authenticated user may
    read, anonymous gets nothing.
 
@@ -726,7 +732,7 @@ As a matrix — rows are what is being reached for, columns are who is reaching:
 |---|---|---|---|---|
 | `userPassword`, `shadowLastChange` | bind only, never read | none | write | write |
 | `entry`, `uid`, `objectClass` | read — DIT-wide by default, only under `LDAP_ANONYMOUS_READ_BASE` when that is set (see below) | read | read (see below) | write |
-| `pwdPolicySubentry`, `pwdReset`, `pwdStartTime`, `pwdEndTime`, `pwdAccountLockedTime`, `uidNumber`, `gidNumber`, `homeDirectory`, `loginShell` | none | read | **read** | write |
+| `pwdPolicySubentry`, `pwdReset`, `pwdStartTime`, `pwdEndTime`, `pwdAccountLockedTime`, `uidNumber`, `gidNumber`, `homeDirectory`, `loginShell`, `shadowMin`, `shadowMax`, `shadowWarning`, `shadowInactive`, `shadowExpire`, `shadowFlag` | none | read | **read** | write |
 | every other attribute | none | read | write | write |
 | another user's entry (write or delete) | none | **none** | n/a | write |
 | `cn=config` | none | none | n/a | no — it is a separate database with its own admin identity, `cn=admin,cn=config` |
@@ -838,8 +844,8 @@ returned 50, also after a restart.) Then check what users may already have writt
 `ldapsearch -x -H ldap://<host> -D <admin DN> -W -b <root DN> '(|(pwdReset=*)(pwdStartTime=*)(pwdEndTime=*)(pwdAccountLockedTime=*))' pwdReset pwdStartTime pwdEndTime pwdAccountLockedTime modifiersName`.
 
 A volume created before the POSIX identity attributes joined that rule still
-lets a user rewrite its own `uidNumber`, `gidNumber`, `homeDirectory` and
-`loginShell`, and nothing changes it at start-up. On **every node** (`cn=config`
+lets a user rewrite its own `uidNumber`, `gidNumber`, `homeDirectory`,
+`loginShell` and `shadow*` ageing and expiry values, and nothing changes it at start-up. On **every node** (`cn=config`
 is not replicated), replace the rule in place, keeping its index `N`, as
 `cn=admin,cn=config`. A volume older than #399 has no such rule yet: add this one
 with `add: olcAccess` as shown above instead.
@@ -852,14 +858,14 @@ delete: olcAccess
 olcAccess: {N}
 -
 add: olcAccess
-olcAccess: {N}to attrs=pwdPolicySubentry,pwdReset,pwdStartTime,pwdEndTime,pwdAccountLockedTime,uidNumber,gidNumber,homeDirectory,loginShell by self read by * break
+olcAccess: {N}to attrs=pwdPolicySubentry,pwdReset,pwdStartTime,pwdEndTime,pwdAccountLockedTime,uidNumber,gidNumber,homeDirectory,loginShell,shadowMin,shadowMax,shadowWarning,shadowInactive,shadowExpire,shadowFlag by self read by * break
 EOF
 ```
 
 If your own rules already grant someone write on these attributes, keep them
 before this one. Then review what users may already have changed, for example
 entries whose last writer is the user itself:
-`ldapsearch -x -H ldap://<host> -D <admin DN> -W -b <root DN> '(objectClass=posixAccount)' uidNumber gidNumber homeDirectory loginShell modifiersName`.
+`ldapsearch -x -H ldap://<host> -D <admin DN> -W -b <root DN> '(|(objectClass=posixAccount)(objectClass=shadowAccount))' uidNumber gidNumber homeDirectory loginShell shadowExpire shadowMax shadowInactive modifiersName`.
 
 This is one ordered multi-valued attribute, not hardcoded logic — replace it
 wholesale for a different policy via `ldapmodify` as `cn=admin,cn=config`

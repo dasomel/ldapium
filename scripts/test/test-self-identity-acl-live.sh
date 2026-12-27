@@ -2,7 +2,8 @@
 # A user must not choose its own OS identity or group membership: uidNumber,
 # gidNumber, homeDirectory and loginShell are read-only for self in both ACL
 # branches (memberOf already is, by its schema), while ordinary self service
-# keeps working.
+# keeps working. The same holds for the shadowAccount ageing and expiry
+# attributes, except shadowLastChange.
 #
 # Needs Docker and an ldapium image; not part of `make check`.
 #
@@ -57,6 +58,7 @@ ou: people
 dn: ${bob}
 objectClass: inetOrgPerson
 objectClass: posixAccount
+objectClass: shadowAccount
 uid: bob
 cn: Bob
 sn: Tester
@@ -64,6 +66,13 @@ uidNumber: 10001
 gidNumber: 10001
 homeDirectory: /home/bob
 loginShell: /bin/sh
+shadowLastChange: 19000
+shadowMin: 1
+shadowMax: 90
+shadowWarning: 7
+shadowInactive: 14
+shadowExpire: 20000
+shadowFlag: 1
 userPassword: ${upw}
 
 dn: ${eve}
@@ -84,6 +93,12 @@ LDIF
   refused "homeDirectory replace" "replace: homeDirectory\nhomeDirectory: /root"
   refused "loginShell replace" "replace: loginShell\nloginShell: /bin/bash"
   refused "loginShell delete" "delete: loginShell"
+  for spec in "shadowExpire 99999" "shadowInactive 9999" "shadowMax 99999" "shadowMin 0" "shadowWarning 0" "shadowFlag 0"; do
+    attr=${spec% *}
+    refused "${attr} replace" "replace: ${attr}\n${attr}: ${spec#* }"
+    refused "${attr} delete" "delete: ${attr}"
+  done
+
   rc=0
   modify "$bob" "$upw" "$bob" "add: memberOf\nmemberOf: cn=admins,${base}" >/dev/null || rc=$?
   if [ "$rc" = 19 ]; then ok "[$branch] self memberOf add refused by the schema (19)"
@@ -110,6 +125,14 @@ LDIF
     ok "[$branch] a user still writes sn and userPassword"
   else
     bad "[$branch] ordinary self service stopped working"
+  fi
+  # shadowLastChange stays self-writable: slapd does not maintain it on a
+  # password change, so a shadow-aware client must write it as the user.
+  if [[ "$(search "$admin" "$pw" "$bob" shadowLastChange)" == *"shadowLastChange: 19000"* ]] &&
+     modify "$bob" "${upw}x" "$bob" "replace: shadowLastChange\nshadowLastChange: 20500" >/dev/null; then
+    ok "[$branch] a password change leaves shadowLastChange alone; the user can still set it"
+  else
+    bad "[$branch] shadowLastChange after a password change is not as expected"
   fi
   if modify "$admin" "$pw" "$bob" "replace: uidNumber\nuidNumber: 10002" >/dev/null &&
      modify "$admin" "$pw" "cn=admins,${base}" "add: member\nmember: ${bob}" >/dev/null &&

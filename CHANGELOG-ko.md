@@ -63,8 +63,9 @@ English | **한국어**
 - `export-audit-log.sh`(충돌 `objectId` 조회 포함), `bench-replication.sh`,
   `scripts/dev/keycloak-local.sh`가 LDAP 비밀번호를 `-w`로 명령줄에 넘기지 않고 stdin으로 전달합니다.
   `export-audit-log.sh`는 이제 `kubectl exec -i`를 사용합니다.
-- 사용자가 자기 `uidNumber`, `gidNumber`, `homeDirectory`, `loginShell`을 더 이상 쓸 수 없습니다.
-  SSSD/NSS 클라이언트는 이 값을 OS 신원으로 사용합니다. **업그레이드:** ACL은 부트스트랩 때만 적용되므로
+- 사용자가 자기 `uidNumber`, `gidNumber`, `homeDirectory`, `loginShell`, `shadowMin`, `shadowMax`,
+  `shadowWarning`, `shadowInactive`, `shadowExpire`, `shadowFlag`를 더 이상 쓸 수 없습니다. POSIX
+  클라이언트는 이 값을 OS 신원과 계정 유효 기간으로 사용합니다. **업그레이드:** ACL은 부트스트랩 때만 적용되므로
   기존 클러스터는 모든 노드에서 규칙을 직접 교체해야 합니다([안내](image/README.md#access-control-acl)).
   LDAP을 통한 사용자 직접 `chsh`는 동작하지 않습니다.
 - `scripts/backup.sh`와 `scripts/export-incident-evidence.sh`가 `--password-file`을 쓰거나

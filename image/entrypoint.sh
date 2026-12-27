@@ -2824,9 +2824,15 @@ d}" "$cn_config"
   # privileged primary gid or restore a disabled shell. memberOf needs no entry
   # (NO-USER-MODIFICATION). Cost: no self-service chsh. Escape hatch: an admin
   # sets them, or an operator edits the rule.
+  # The shadowAccount ageing and expiry attributes are the same class as
+  # pwdEndTime (#400): shadow-aware clients enforce them, so self must not
+  # extend its own account or password lifetime. shadowLastChange stays in the
+  # userPassword rule: nothing on the server maintains it, so a client that
+  # enforces ageing has to write it as the user after a password change. Cost:
+  # a user can still postpone its own ageing by rewriting that one value.
   # Bootstrap only, like the rest of this block: an existing volume keeps its
   # stored olcAccess (image/README.md, "Access control").
-  self_read_attrs=pwdPolicySubentry,pwdReset,pwdStartTime,pwdEndTime,pwdAccountLockedTime,uidNumber,gidNumber,homeDirectory,loginShell
+  self_read_attrs=pwdPolicySubentry,pwdReset,pwdStartTime,pwdEndTime,pwdAccountLockedTime,uidNumber,gidNumber,homeDirectory,loginShell,shadowMin,shadowMax,shadowWarning,shadowInactive,shadowExpire,shadowFlag
   anon_read_access="${work}/anon-read-access.ldif"
   if [ -n "$LDAP_ANONYMOUS_READ_BASE" ]; then
     {

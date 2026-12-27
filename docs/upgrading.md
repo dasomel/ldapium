@@ -168,8 +168,9 @@ image/chart version bump.
 
 #### Users can no longer change their own POSIX identity
 
-New installs make `uidNumber`, `gidNumber`, `homeDirectory` and `loginShell`
-read-only for the entry itself. The ACL is written at bootstrap only, so an
+New installs make `uidNumber`, `gidNumber`, `homeDirectory`, `loginShell` and the
+`shadowAccount` ageing and expiry attributes (not `shadowLastChange`) read-only for
+the entry itself. The ACL is written at bootstrap only, so an
 existing volume stays open until you replace the rule with one `ldapmodify` on
 every node: see [Access control (ACL)](../image/README.md#access-control-acl).
 
