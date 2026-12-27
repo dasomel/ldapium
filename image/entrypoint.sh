@@ -993,6 +993,19 @@ require_number LDAP_BOOTSTRAP_HEALTH_SECONDS
 # ---------------------------------------------------------------------------
 TEMP_SLAPD_PID=""
 
+# term_child <pid>: TERM a slapd started with `&`, but not before it has exec'd. Until then
+# the child is a copy of this shell that may still hold the parent's traps: a TERM that lands
+# there is noted by a handler the exec throws away, slapd runs on and `wait` never returns
+# (#552: a node stayed closed without a log line). After the exec one TERM is enough.
+read -r SHELL_COMM < "/proc/$$/comm"
+term_child() {
+  while tc_comm="" && { read -r tc_comm < "/proc/$1/comm"; } 2>/dev/null &&
+    [ "$tc_comm" = "$SHELL_COMM" ]; do
+    sleep 0.01
+  done
+  kill -TERM "$1" 2>/dev/null || true
+}
+
 start_temp_slapd() {
   slapd -F "$CONFIG_DIR" -h "$SETUP_LDAPI_URL" -d "$LDAP_LOG_LEVEL" &
   TEMP_SLAPD_PID=$!
@@ -1013,7 +1026,7 @@ start_temp_slapd() {
 
 stop_temp_slapd() {
   if [ -n "$TEMP_SLAPD_PID" ]; then
-    kill -TERM "$TEMP_SLAPD_PID" 2>/dev/null || true
+    term_child "$TEMP_SLAPD_PID"
     wait "$TEMP_SLAPD_PID" 2>/dev/null || true
     TEMP_SLAPD_PID=""
   fi
@@ -1390,12 +1403,14 @@ waiting_bound() {
 
 waiting_stop() {
   if [ -n "$BOUND_PID" ]; then
-    kill -TERM "$BOUND_PID" 2>/dev/null || true
+    # A subshell, never exec'd, so term_child would not return. It can lose a TERM the
+    # same way (#552): repeat it until the shell has reaped the subshell.
+    while kill -TERM "$BOUND_PID" 2>/dev/null; do sleep 0.01; done
     wait "$BOUND_PID" 2>/dev/null || true
     BOUND_PID=""
   fi
   if [ -n "$WAIT_PID" ]; then
-    kill -TERM "$WAIT_PID" 2>/dev/null || true
+    term_child "$WAIT_PID"
     wait "$WAIT_PID" 2>/dev/null || true
     WAIT_PID=""
   fi
@@ -1530,7 +1545,7 @@ FS_RC=0
 fs_stop() {
   FS_RC=0
   if [ -n "$FS_PID" ]; then
-    kill -TERM "$FS_PID" 2>/dev/null || true
+    term_child "$FS_PID"
     wait "$FS_PID" 2>/dev/null || FS_RC=$?
     FS_PID=""
   fi

@@ -244,6 +244,7 @@ once with that fault disabled and has to fail.
 | dedicated, tls, grow | second copy logged | not killed | fails |
 | badstate | refusal per bad state file | bad file not written | fails |
 | gate (one mode per failure) | the harness logs each injection | each failure removed | each fault mode fails |
+| earlystop | "slapd start delayed" logged | slapd not delayed | fails |
 
 | `test-bootstrap-peers.sh` cell | Fault disabled by | Then |
 |---|---|---|
@@ -266,6 +267,30 @@ itself did not separate the two copies: the mutant was fixed, the cells were unc
 anyway): the stub now answers them in full unless the mode breaks them. Most cells were run
 mutated on `33d0c05`; peerglue, endlessrename, busy, restricted, two, twodedicated and the
 gate on the current code.
+
+## A temporary slapd stopped before its exec (#552)
+
+A node could stay closed for ever after a complete copy, without a log line, until the
+container was restarted. The last step starts a slapd over an empty directory, flushes the
+copy (`sync`), records `done` and stops that slapd. Until it execs, the child of `slapd &`
+is a copy of the entrypoint's shell (dash), which holds the parent's `TERM` trap until it
+resets it. A `TERM` caught in that time is forgotten by the exec: slapd ran on, `wait`
+never returned. Measured in the image with slapd stopped 0 to 2 ms after its start: 15 of
+8000 starts hung with the trap set, 0 of 8000 without it.
+
+- `term_child` sends `TERM` to a temporary slapd only once the child has exec'd (its
+  process name is no longer the shell's). It is used for every slapd the entrypoint stops.
+  The bootstrap-time bound (a subshell, which never execs) is sent `TERM` until it is gone.
+- Both stops exist only since #528 and #534 and are in no release. The older stop of the
+  bootstrap slapd follows a successful health probe, so its child has exec'd.
+- No request to a peer was involved: each one already runs under `timeout -k 2` (5, 8 or,
+  for a listing, 600 s), which also bounds a peer that accepts and then stays silent. The
+  client options alone (`nettimeout`, `-l`) do not.
+- `earlystop` widens the window with a stand-in that catches `TERM` before it execs
+  slapd; it fails without `term_child`, with the node closed and no further log line.
+- The two hung starts on record are attributed to this by their logs (slapd "starting",
+  then neither a shutdown request nor "first synchronisation complete"); their process
+  tables were not kept.
 
 ## Rollback
 
