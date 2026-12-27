@@ -290,6 +290,9 @@ jobs:
               echo "PASS: a user can read but not choose its own password policy or ppolicy state"
             '
 
+      - name: Verify a user cannot choose their own POSIX identity
+        run: ./scripts/test/test-self-identity-acl-live.sh ldapium:security
+
       - name: Verify a user cannot choose their own password policy (default ACL branch)
         run: |
           set -euo pipefail

@@ -65,6 +65,10 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ### Security
 
+- A user can no longer write its own `uidNumber`, `gidNumber`, `homeDirectory` or `loginShell`;
+  SSSD/NSS clients take these as its OS identity. **Upgrade:** bootstrap only, so replace the ACL
+  rule by hand on every node of an existing cluster
+  ([guide](image/README.md#access-control-acl)). Self-service `chsh` over LDAP stops working.
 - `scripts/backup.sh` and `scripts/export-incident-evidence.sh` now create their output with
   `umask 077` also when `--password-file` is used (or no password is needed). The files are
   readable by their owner only: run verification, shipping and restore as that user or root, and

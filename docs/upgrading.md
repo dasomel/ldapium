@@ -166,6 +166,13 @@ image/chart version bump.
 
 ### Unreleased
 
+#### Users can no longer change their own POSIX identity
+
+New installs make `uidNumber`, `gidNumber`, `homeDirectory` and `loginShell`
+read-only for the entry itself. The ACL is written at bootstrap only, so an
+existing volume stays open until you replace the rule with one `ldapmodify` on
+every node: see [Access control (ACL)](../image/README.md#access-control-acl).
+
 #### `olcSyncrepl` gains `keepalive=10:3:5` (#526)
 
 No action required; stored values are rewritten at each node's next start. A

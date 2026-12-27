@@ -2818,9 +2818,15 @@ d}" "$cn_config"
   # operator who wants self-managed validity windows must use an admin
   # identity. pwdChangedTime/pwdFailureTime/pwdGraceUseTime/pwdLastSuccess/
   # pwdHistory are NO-USER-MODIFICATION (19) already and stay out of the list.
+  # D-SEC3: the POSIX identity uidNumber, gidNumber, homeDirectory and
+  # loginShell join the same list: SSSD/NSS clients take them as the user's OS
+  # identity, so `by self write` let a user become another uid, join a
+  # privileged primary gid or restore a disabled shell. memberOf needs no entry
+  # (NO-USER-MODIFICATION). Cost: no self-service chsh. Escape hatch: an admin
+  # sets them, or an operator edits the rule.
   # Bootstrap only, like the rest of this block: an existing volume keeps its
   # stored olcAccess (image/README.md, "Access control").
-  self_read_attrs=pwdPolicySubentry,pwdReset,pwdStartTime,pwdEndTime,pwdAccountLockedTime
+  self_read_attrs=pwdPolicySubentry,pwdReset,pwdStartTime,pwdEndTime,pwdAccountLockedTime,uidNumber,gidNumber,homeDirectory,loginShell
   anon_read_access="${work}/anon-read-access.ldif"
   if [ -n "$LDAP_ANONYMOUS_READ_BASE" ]; then
     {

@@ -709,7 +709,11 @@ The `mdb` database ships with a default-deny-to-anonymous ACL (`olcAccess` on
    validity window or lock itself (#400). Only the admin sets them; the
    `ppolicy` overlay's own lock/unlock/reset bookkeeping is internal and is
    not subject to the ACL. There is no per-user escape hatch: self-managed
-   validity windows need an admin identity (D400-1).
+   validity windows need an admin identity (D400-1). The same rule holds the
+   POSIX identity `uidNumber`, `gidNumber`, `homeDirectory` and `loginShell`:
+   SSSD/NSS clients take them as the user's OS identity, so only the admin sets
+   them (no self-service `chsh`; D-SEC3). `memberOf` needs no rule, slapd
+   refuses client writes to it.
 4. Everything else: the entry itself may write, any authenticated user may
    read, anonymous gets nothing.
 
@@ -722,7 +726,7 @@ As a matrix — rows are what is being reached for, columns are who is reaching:
 |---|---|---|---|---|
 | `userPassword`, `shadowLastChange` | bind only, never read | none | write | write |
 | `entry`, `uid`, `objectClass` | read — DIT-wide by default, only under `LDAP_ANONYMOUS_READ_BASE` when that is set (see below) | read | read (see below) | write |
-| `pwdPolicySubentry`, `pwdReset`, `pwdStartTime`, `pwdEndTime`, `pwdAccountLockedTime` | none | read | **read** | write |
+| `pwdPolicySubentry`, `pwdReset`, `pwdStartTime`, `pwdEndTime`, `pwdAccountLockedTime`, `uidNumber`, `gidNumber`, `homeDirectory`, `loginShell` | none | read | **read** | write |
 | every other attribute | none | read | write | write |
 | another user's entry (write or delete) | none | **none** | n/a | write |
 | `cn=config` | none | none | n/a | no — it is a separate database with its own admin identity, `cn=admin,cn=config` |
@@ -832,6 +836,30 @@ EOF
 the list kept its order, and a user's add/replace/delete on these attributes then
 returned 50, also after a restart.) Then check what users may already have written:
 `ldapsearch -x -H ldap://<host> -D <admin DN> -W -b <root DN> '(|(pwdReset=*)(pwdStartTime=*)(pwdEndTime=*)(pwdAccountLockedTime=*))' pwdReset pwdStartTime pwdEndTime pwdAccountLockedTime modifiersName`.
+
+A volume created before the POSIX identity attributes joined that rule still
+lets a user rewrite its own `uidNumber`, `gidNumber`, `homeDirectory` and
+`loginShell`, and nothing changes it at start-up. On **every node** (`cn=config`
+is not replicated), replace the rule in place, keeping its index `N`, as
+`cn=admin,cn=config`. A volume older than #399 has no such rule yet: add this one
+with `add: olcAccess` as shown above instead.
+
+```sh
+ldapmodify -x -H ldap://<host> -D cn=admin,cn=config -W <<'EOF'
+dn: olcDatabase={1}mdb,cn=config
+changetype: modify
+delete: olcAccess
+olcAccess: {N}
+-
+add: olcAccess
+olcAccess: {N}to attrs=pwdPolicySubentry,pwdReset,pwdStartTime,pwdEndTime,pwdAccountLockedTime,uidNumber,gidNumber,homeDirectory,loginShell by self read by * break
+EOF
+```
+
+If your own rules already grant someone write on these attributes, keep them
+before this one. Then review what users may already have changed, for example
+entries whose last writer is the user itself:
+`ldapsearch -x -H ldap://<host> -D <admin DN> -W -b <root DN> '(objectClass=posixAccount)' uidNumber gidNumber homeDirectory loginShell modifiersName`.
 
 This is one ordered multi-valued attribute, not hardcoded logic — replace it
 wholesale for a different policy via `ldapmodify` as `cn=admin,cn=config`
