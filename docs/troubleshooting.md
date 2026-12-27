@@ -784,8 +784,9 @@ wrong data that a restart does not repair. In this order:
 1. **Save the logs of every node, then search them**: a new container starts without the
    old log. `docker logs <container> > <container>.log 2>&1` or
    `kubectl -n <ns> logs <pod> -c openldap > <pod>.log`, then `grep ' TXN ' *.log`
-   (`TXN START`, `TXN END`). No match does not prove that none were sent. The audit log shows the changes of a failed
-   transaction as if they had happened, so do not use it to decide what the data should be.
+   (`TXN START`, `TXN END`). No match does not prove that none were sent. The audit log
+   shows the changes of a failed transaction as if they had happened, so do not use it to
+   decide what the data should be.
 2. **Stop writes and back up every node.** Keep the copy out of reach of the backup
    retention (the commands under [Repair](#repair) use the node list of
    [Compare the nodes](#compare-the-nodes)).
@@ -801,6 +802,7 @@ wrong data that a restart does not repair. In this order:
    docker exec <container> slapcat -b "$BASE" -o ldif-wrap=no | awk '
      function val(   cmd, v) {   # "name:: ..." is base64
        if ($1 !~ /::$/) return substr($0, length($1) + 2)
+       if ($2 !~ /^[A-Za-z0-9+\/]+=*$/) return "(not base64)"   # it goes to a shell
        cmd = "echo " $2 " | base64 -d"; cmd | getline v; close(cmd); return v }
      /^dn::? / { dn = val(); have[tolower(dn)] = 1; next }
      /^(member|owner|manager)::? / { a = $1; sub(/:+$/, "", a); v = val(); n++; to[n] = tolower(v); line[n] = dn " | " a ": " v }

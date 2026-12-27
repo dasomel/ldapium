@@ -17,8 +17,9 @@ English | **한국어**
   노드에 남았고, 단독 서버에서도 그룹 참조가 지워지거나 바뀔 수 있었습니다. root DSE에는 트랜잭션
   연산이 더 이상 표시되지 않습니다. 이미지에는 네 번째 패치
   `image/patches/openldap-2.6.16-no-transactions.patch`가 포함됩니다. 이전 이미지를 쓰는 노드는 여전히
-  트랜잭션을 받습니다. 이미 손상된 데이터는 복구하지 않습니다.
-  [LDAP transactions](docs/troubleshooting.md#ldap-transactions)를 참고하십시오.
+  트랜잭션을 받습니다. 이미 손상된 데이터는 복구하지 않습니다. **트랜잭션을 썼을 수 있다면 업그레이드
+  전에 손상 여부를 확인하십시오.** 노드를 교체하면 마지막 정상 사본이 사라질 수 있습니다
+  ([절차](docs/troubleshooting.md#ldap-transactions)).
 
 ## [0.4.1] — 2026-12-28
 

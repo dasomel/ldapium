@@ -20,8 +20,9 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   change group references, also on a standalone server. The root DSE no longer lists the
   transaction operations. The image carries a fourth patch,
   `image/patches/openldap-2.6.16-no-transactions.patch`; a node that still runs an older
-  image still accepts transactions. Data already damaged is not repaired: see
-  [LDAP transactions](docs/troubleshooting.md#ldap-transactions).
+  image still accepts transactions. Data already damaged is not repaired. **If transactions
+  may have been used, check for damage before the upgrade**: replacing a node can destroy the
+  last good copy ([steps](docs/troubleshooting.md#ldap-transactions)).
 
 ## [0.4.1] — 2026-12-28
 
