@@ -135,19 +135,28 @@ packages exist for the version you pick.
 ### Kubernetes (Helm)
 
 ```bash
+# The password goes to Helm on stdin, not as an argument other users can list.
+printf 'auth:\n  adminPassword: "%s"\n' "$(openssl rand -base64 24)" |
 helm install directory oci://ghcr.io/dasomel/charts/ldapium \
   --version 0.3.3 \
   --namespace directory --create-namespace \
-  --set auth.adminPassword="$(openssl rand -base64 24)" \
-  --set ldap.rootDN=dc=example,dc=org
+  --set ldap.rootDN=dc=example,dc=org \
+  -f -
+```
+
+Read the password back from the release's admin Secret:
+
+```bash
+kubectl -n directory get secret directory-ldapium-admin \
+  -o jsonpath='{.data.admin-password}' | base64 -d
 ```
 
 There is no default admin password. If you leave `auth.adminPassword` empty, a
 live `helm install` generates a random one into the release's admin Secret and
 reuses it on upgrade (via `lookup`); offline renders (`helm template`,
 `--dry-run=client`, GitOps controllers that render without cluster access)
-cannot see the Secret and fail instead. To keep the password out of your shell
-history and out of `helm get values`, create the Secret yourself and point
+cannot see the Secret and fail instead. A password you pass this way is still
+shown by `helm get values`; to keep it out, create the Secret yourself and point
 `auth.existingSecret` at it.
 
 Useful from there:

@@ -100,14 +100,23 @@ ldapium은 이 문제를 다음 구성으로 해결합니다.
 ### Kubernetes
 
 ```bash
+# 비밀번호는 다른 사용자가 볼 수 있는 인자가 아니라 stdin으로 Helm에 전달합니다.
+printf 'auth:\n  adminPassword: "%s"\n' "$(openssl rand -base64 24)" |
 helm install directory oci://ghcr.io/dasomel/charts/ldapium \
   --version 0.3.3 \
   --namespace directory --create-namespace \
-  --set auth.adminPassword="$(openssl rand -base64 24)" \
-  --set ldap.rootDN='dc=example,dc=org'
+  --set ldap.rootDN='dc=example,dc=org' \
+  -f -
 ```
 
-관리자 비밀번호는 기본값이 없습니다. `auth.adminPassword`를 비워 두면 실제 `helm install`이 무작위 값을 release의 관리자 Secret에 생성하고 upgrade 때 `lookup`으로 재사용합니다. 클러스터에 접근하지 않는 오프라인 렌더(`helm template`, `--dry-run=client`, GitOps 컨트롤러)는 Secret을 볼 수 없어 실패합니다. 셸 히스토리와 `helm get values`에 남기지 않으려면 Secret을 직접 만들고 `auth.existingSecret`으로 지정하십시오.
+비밀번호는 release의 관리자 Secret에서 다시 읽습니다.
+
+```bash
+kubectl -n directory get secret directory-ldapium-admin \
+  -o jsonpath='{.data.admin-password}' | base64 -d
+```
+
+관리자 비밀번호는 기본값이 없습니다. `auth.adminPassword`를 비워 두면 실제 `helm install`이 무작위 값을 release의 관리자 Secret에 생성하고 upgrade 때 `lookup`으로 재사용합니다. 클러스터에 접근하지 않는 오프라인 렌더(`helm template`, `--dry-run=client`, GitOps 컨트롤러)는 Secret을 볼 수 없어 실패합니다. 이렇게 전달한 비밀번호도 `helm get values`에는 보입니다. 남기지 않으려면 Secret을 직접 만들고 `auth.existingSecret`으로 지정하십시오.
 
 자주 쓰는 옵션:
 

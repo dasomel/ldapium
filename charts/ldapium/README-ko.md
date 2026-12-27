@@ -9,19 +9,29 @@ English | **한국어**
 로컬 chart:
 
 ```bash
+# 비밀번호는 다른 사용자가 볼 수 있는 인자가 아니라 stdin으로 Helm에 전달합니다.
+printf 'auth:\n  adminPassword: "%s"\n' "$(openssl rand -base64 24)" |
 helm install ldap charts/ldapium \
   --set image.repository=<your-registry>/ldapium \
-  --set auth.adminPassword="$(openssl rand -base64 24)"
+  -f -
 ```
 
 OCI registry에서 릴리스 chart를 설치하는 경우:
 
 ```bash
+printf 'auth:\n  adminPassword: "%s"\n' "$(openssl rand -base64 24)" |
 helm install directory oci://ghcr.io/dasomel/charts/ldapium \
   --version 0.3.3 \
   --namespace directory --create-namespace \
-  --set auth.adminPassword="$(openssl rand -base64 24)" \
-  --set ldap.rootDN='dc=example,dc=org'
+  --set ldap.rootDN='dc=example,dc=org' \
+  -f -
+```
+
+비밀번호는 release의 관리자 Secret(`<release>-ldapium-admin`, 키 `admin-password`)에서 다시 읽습니다.
+
+```bash
+kubectl -n directory get secret directory-ldapium-admin \
+  -o jsonpath='{.data.admin-password}' | base64 -d
 ```
 
 기본 관리자 비밀번호는 없습니다(새 단독 이미지는 비밀번호를 생성·보존할 수 있지만, 복제는 명시적인 공유 비밀번호가 필요함). `auth.adminPassword`와 `auth.existingSecret`이 모두 없으면 실제 `helm install`은 64자 비밀번호를 한 번 생성해 `<release>-ldapium-admin` Secret(`helm.sh/resource-policy: keep`)에 저장하고 업그레이드 때 `lookup`으로 재사용합니다. `lookup`이 비는 오프라인 렌더(`helm template`, ArgoCD, `--dry-run=client`)와 새 namespace(`--create-namespace`)에서는 매 렌더마다 다른 비밀번호가 만들어져 데이터 볼륨이 잠기므로 chart가 렌더링을 중단합니다. 이때는 `auth.existingSecret`(권장) 또는 `auth.adminPassword`를 지정하십시오. 업그레이드 시 관리자 Secret이 없어도 생성하지 않고 중단합니다(원래 비밀번호를 지정).

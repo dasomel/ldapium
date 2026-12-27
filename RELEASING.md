@@ -109,9 +109,9 @@ One git tag publishes everything. `v0.1.0` produces:
    that a rendered template means a working release:
 
    ```sh
+   printf 'auth:\n  adminPassword: "%s"\n' "$(openssl rand -base64 24)" |
    helm install smoke oci://ghcr.io/dasomel/charts/ldapium --version 0.1.0 \
-     --namespace smoke --create-namespace \
-     --set auth.adminPassword="$(openssl rand -base64 24)"
+     --namespace smoke --create-namespace -f -
    helm test smoke --namespace smoke --logs
    helm uninstall smoke --namespace smoke && kubectl delete ns smoke
    ```
