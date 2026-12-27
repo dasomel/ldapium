@@ -1005,6 +1005,7 @@ changetype: modify
 replace: pwdInHistory
 pwdInHistory: 10
 EOF
+chmod 644 policy.ldif  # slapd's user (999) must read the copy; it holds no secret
 docker cp policy.ldif ldap:/tmp/policy.ldif
 # -W prompts for the password, keeping it off the command line.
 docker exec -it ldap ldapmodify -x -H "ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi" \
@@ -1030,6 +1031,7 @@ dn: uid=alice,ou=people,dc=example,dc=org
 changetype: modify
 delete: pwdAccountLockedTime
 EOF
+chmod 644 unlock.ldif  # slapd's user (999) must read the copy; it holds no secret
 docker cp unlock.ldif ldap:/tmp/unlock.ldif
 docker exec -it ldap ldapmodify -x -H "ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi" \
   -D "$LDAP_ADMIN_DN" -W -f /tmp/unlock.ldif
