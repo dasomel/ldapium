@@ -384,10 +384,11 @@ before the real, PID-1 `slapd` takes over.
 
 ## Carried patches
 
-The image compiles upstream OpenLDAP 2.6.16 plus the patches in `image/patches/`
+The image compiles upstream OpenLDAP 2.6.16 plus the `openldap-2.6.16-*` patches in `image/patches/`
 (applied with `patch -p1 --fuzz=0`, so a version bump fails the build instead of
 patching shifted code). Each is also installed at `/usr/share/doc/openldap/patches/`,
-and the `io.ldapium.openldap.patches` label names them.
+and the `io.ldapium.openldap.patches` label names them. The metrics exporter has one patch of
+its own, listed last.
 
 - `openldap-2.6.16-its-retry-diff.patch` (#432, #434): syncrepl's `retry_diff`
   reran the diff on a partial modlist, so two providers writing the same entry
@@ -420,6 +421,10 @@ and the `io.ldapium.openldap.patches` label names them.
   see [its limits](../docs/changes/issue-545/CHANGE.md#limits). Rebase it on the
   next OpenLDAP bump. `scripts/test/test-catch-up-claim.sh` fails on an image built
   with `--build-arg APPLY_CATCH_UP_CLAIM_PATCH=false`.
+- `openldap-exporter-2.9.32-mdb-entries.patch` (#536): `openldap_exporter` (MIT, not
+  OpenLDAP) also exports `olmMDBEntries` as `openldap_mdb_entries{context}`, which
+  `LDAPiumReplicationEntryCountDivergence` compares between providers. A new exporter version
+  whose `main.go` no longer matches fails the build: rebase the patch.
 
 ## Replication
 

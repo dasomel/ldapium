@@ -1,0 +1,53 @@
+LDAPium: export the number of entries of each mdb database (#536).
+
+openldap_mdb_entries{context="<suffix>"} is olmMDBEntries of cn=Databases,cn=Monitor, read
+with the monitor identity the exporter already uses. LDAPiumReplicationEntryCountDivergence
+compares it between providers. No DN below a suffix and no value leaves the pod.
+
+For this image only; not intended for upstream. openldap_exporter is MIT licensed
+(/usr/share/doc/openldap-exporter/LICENSE.md in the image).
+
+--- a/main.go
++++ b/main.go
+@@ -199,6 +199,7 @@
+ 	mdbFreePages      = "olmMDBPagesFree"
+ 	mdbUsedPages      = "olmMDBPagesUsed"
+ 	mdbMaxPages       = "olmMDBPagesMax"
++	mdbEntries        = "olmMDBEntries"
+ )
+ 
+ type query struct {
+@@ -300,8 +301,25 @@
+ 		},
+ 		[]string{"context"},
+ 	)
++	mdbEntriesGauge = prometheus.NewGaugeVec(
++		prometheus.GaugeOpts{
++			Subsystem: "openldap",
++			Name:      "mdb_entries",
++			Help:      help(baseDN, objectClass(monitoredDatabase), mdbEntries),
++		},
++		[]string{"context"},
++	)
+ 	queries = []*query{
+ 		{
++			baseDN:         dbBaseDN,
++			scope:          ldap.ScopeWholeSubtree,
++			searchFilter:   objectClass(monitoredDatabase),
++			searchAttr:     mdbEntries,
++			additionalAttr: []string{"namingContexts"},
++			metric:         mdbEntriesGauge,
++			setData:        setValueDb,
++		},
++		{
+ 			baseDN:       baseDN,
+ 			scope:        ldap.ScopeWholeSubtree,
+ 			searchFilter: objectClass(monitoredObject),
+@@ -372,6 +390,7 @@
+ 		pagesFreeGauge,
+ 		pagesUsedGauge,
+ 		pagesMaxGauge,
++		mdbEntriesGauge,
+ 		scrapeCounter,
+ 		bindCounter,
+ 		dialCounter,

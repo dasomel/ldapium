@@ -23,6 +23,7 @@ English | **한국어**
 | 계층 | 내용 | 라이선스 | 수정 여부 |
 |---|---|---|---|
 | OpenLDAP | 업스트림 소스 릴리스를 `image/Dockerfile`에서 버전과 sha256으로 고정해 컴파일 | OpenLDAP Public License 2.8 | 예. 패치 3건을 적용합니다(`image/patches/`: syncrepl, #432, 업스트림 ITS#10664; 스레드 풀 종료, #539, 업스트림 ITS#8901 변경에서 파생; 복제 따라잡기, #545). 이미지의 `/usr/share/doc/openldap/patches/`에도 포함됩니다. |
+| openldap_exporter | `image/Dockerfile`에서 `hm-edu/openldap-exporter` v2.9.32 Go 모듈로 빌드하는 메트릭 사이드카 바이너리 | MIT(라이선스 본문은 이미지의 `/usr/share/doc/openldap-exporter/`) | 예. 패치 1건을 적용합니다(`image/patches/openldap-exporter-2.9.32-mdb-entries.patch`: 항목 수 메트릭, #536). |
 | 베이스 OS | `debian:trixie-slim`과 빌드가 설치하는 패키지(OpenSSL, Cyrus SASL, libargon2 등) | 대부분 GPL/LGPL, 일부 BSD/Apache/CC0 | 아니오. 패키지 그대로 재배포합니다. |
 | UI | 이 프로젝트의 Go 바이너리와 빌드된 frontend | Apache-2.0 | 해당 없음 |
 
