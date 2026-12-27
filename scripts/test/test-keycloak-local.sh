@@ -50,7 +50,9 @@ case "$*" in
     exit ;;
 esac
 # ldap_as: docker exec -i CONTAINER sh -c SNIPPET sh TOOL ARGS...
-while [ "$1" != sh ] || [ "$2" = -c ]; do shift; done
+while [ "$1" != sh ] || [ "$2" = -c ]; do
+  shift || { echo "docker stub: unexpected call" >&2; exit 1; }
+done
 shift
 tool="$1"
 IFS= read -r pw
@@ -71,6 +73,16 @@ case "$tool" in
 esac
 STUB
 chmod +x "${work}/bin/"*
+
+# A docker call the stub does not know must fail the test, not hang it.
+mkdir "${work}/unknown"
+rc=0
+STUB_DIR="${work}/unknown" timeout 10 "${work}/bin/docker" exec some-container true </dev/null >/dev/null 2>&1 || rc=$?
+if [ "$rc" = 1 ]; then
+  ok "the docker stub fails on a call it does not know"
+else
+  bad "the docker stub did not fail cleanly on an unknown call (rc ${rc}; 124 is a hang)"
+fi
 
 up() { # up <state dir>
   STUB_DIR="$1" PATH="${work}/bin:${PATH}" LDAP_ROOT_DN=dc=example,dc=org \
