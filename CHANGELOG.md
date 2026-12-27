@@ -23,19 +23,27 @@ Data-safety and security update of 0.4.0, no new settings. `appVersion` stays `2
 ### Known issues
 
 - Multi-provider clusters: restarting a node while others are written to can still bring
-  deleted entries back ([#536](https://github.com/dasomel/ldapium/issues/536)), and in rarer
-  cases than before lose entries
-  ([#545](https://github.com/dasomel/ldapium/issues/545)), with equal `contextCSN` and no
-  alert. Follow
+  deleted entries back ([#536](https://github.com/dasomel/ldapium/issues/536)) and can still lose
+  entries ([#545](https://github.com/dasomel/ldapium/issues/545); one cause is fixed, see
+  below), with equal `contextCSN` and no alert. Follow
   [Before you restart a replicated node](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/troubleshooting.md#before-you-restart-a-replicated-node).
 - With a session log, deletes from a node that is catching up may not reach a peer
   ([#557](https://github.com/dasomel/ldapium/issues/557)): remove it
   ([guide](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/upgrading.md#replication-session-log-524)).
 - slapd can crash when it is stopped while still starting; no data loss is known
   ([#554](https://github.com/dasomel/ldapium/issues/554)).
-- Still open from 0.4.0: [#546](https://github.com/dasomel/ldapium/issues/546),
-  [#548](https://github.com/dasomel/ldapium/issues/548), and a replication password that
-  contains a double quote.
+- Multi-provider clusters, open in this and earlier releases:
+  - After the clock of the node with the lowest serverID is set back, its new writes may not
+    reach the peers, with equal `contextCSN` ([#541](https://github.com/dasomel/ldapium/issues/541)).
+    Keep clocks slewed, never stepped back.
+  - Renaming a parent entry with many children while a node restarts can leave children
+    missing on a node ([#542](https://github.com/dasomel/ldapium/issues/542)). Avoid it, and
+    compare the nodes afterwards.
+  - A node that was frozen can stop receiving changes
+    ([#546](https://github.com/dasomel/ldapium/issues/546)).
+  - A delete and a change of the same entry on two nodes at the same time can leave the nodes
+    different ([#548](https://github.com/dasomel/ldapium/issues/548)).
+  - A replication password that contains a double quote is written wrongly: use one without.
 
 ### Fixed
 

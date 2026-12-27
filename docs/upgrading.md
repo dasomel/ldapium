@@ -544,18 +544,25 @@ is ever empty again, the node would start with the old value without asking its 
 
 ### 0.4.0 → 0.4.1
 
-`appVersion` stays `2.6.16`; no setting changes. Coming from 0.3.3 or older, do the steps of
-0.4.0 above.
+`appVersion` stays `2.6.16`; no setting changes.
 
-**Standalone:** no action.
+**Coming from 0.3.3 or older:** first follow every step of [0.3.3 → 0.4.0](#033--040), with
+0.4.1 as the target version, standalone included (ACL rule). Run the session-log script before
+the upgrade, from a `v0.4.0` or `v0.4.1` checkout.
 
-**Multi-provider:** 0.4.1 removes one cause of silently lost entries (#545), but only between
-nodes that run it, so the rollout itself is not protected:
+**From 0.4.0, standalone:** no action beyond [Before every upgrade](#before-every-upgrade).
 
-1. Back up, stop writes and compare the entries of every node. Repair differences first: the
-   new image does not bring lost entries back.
+**From 0.4.0, multi-provider:** 0.4.1 removes one cause of silently lost entries (#545), but
+only between nodes that run it, so the rollout itself is not protected:
+
+1. Follow [Restarting safely](troubleshooting.md#restarting-safely): back up and keep the copy
+   out of reach of the backup retention, stop writes (including logins that write
+   password-policy state), and check that the network between all nodes is healthy.
+   [Compare the nodes](troubleshooting.md#compare-the-nodes) and
+   [repair](troubleshooting.md#repair) differences first: the new image does not bring lost
+   entries back.
 2. Upgrade and keep writes stopped until every node runs 0.4.1.
-3. Compare the nodes again, then allow writes.
+3. [Compare the nodes](troubleshooting.md#compare-the-nodes) again, then allow writes.
 
 A node that stays closed on 0.4.0 may have hit #552
 ([how to tell](troubleshooting.md#an-unfinished-first-synchronisation)). A consumer with a

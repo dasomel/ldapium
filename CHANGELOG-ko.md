@@ -19,16 +19,24 @@ English | **한국어**
 ### 알려진 문제
 
 - 다중 제공자 클러스터: 다른 노드에 쓰는 동안 노드를 재시작하면 삭제한 항목이 여전히 되살아날 수 있고
-  ([#536](https://github.com/dasomel/ldapium/issues/536)), 이전보다 드문 경우에 항목이 사라질 수 있습니다
-  ([#545](https://github.com/dasomel/ldapium/issues/545)). 이때도 `contextCSN`은 같고 경보가 울리지 않습니다.
+  ([#536](https://github.com/dasomel/ldapium/issues/536)), 항목이 여전히 사라질 수 있습니다
+  ([#545](https://github.com/dasomel/ldapium/issues/545). 원인 하나만 수정, 아래 참고). 이때도 `contextCSN`은 같고 경보가 울리지 않습니다.
   [재시작 전 절차](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/troubleshooting.md#before-you-restart-a-replicated-node)를 따르십시오.
 - 세션 로그를 쓰면 따라잡는 중인 노드의 삭제가 peer에 전달되지 않을 수 있습니다
   ([#557](https://github.com/dasomel/ldapium/issues/557)). 세션 로그를 제거하십시오
   ([안내](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/upgrading.md#replication-session-log-524)).
 - 시작 중인 slapd를 멈추면 비정상 종료할 수 있습니다. 알려진 데이터 손실은 없습니다
   ([#554](https://github.com/dasomel/ldapium/issues/554)).
-- 0.4.0에서 이어지는 문제: [#546](https://github.com/dasomel/ldapium/issues/546),
-  [#548](https://github.com/dasomel/ldapium/issues/548), 큰따옴표가 든 복제 비밀번호.
+- 다중 제공자 클러스터(이전 릴리스에도 해당):
+  - serverID가 가장 낮은 노드의 시계를 뒤로 돌리면 이후 쓰기가 peer에 전달되지 않을 수 있으며
+    `contextCSN`은 같게 보입니다([#541](https://github.com/dasomel/ldapium/issues/541)). 시계는 뒤로
+    건너뛰지 않도록 slew로만 맞추십시오.
+  - 노드 재시작 중 하위 항목이 많은 상위 항목의 이름을 바꾸면 일부 노드에서 하위 항목이 빠질 수
+    있습니다([#542](https://github.com/dasomel/ldapium/issues/542)). 피하고, 이후 노드를 비교하십시오.
+  - 멈췄던(frozen) 노드가 변경을 더 받지 못할 수 있습니다([#546](https://github.com/dasomel/ldapium/issues/546)).
+  - 같은 항목을 두 노드에서 동시에 삭제하고 수정하면 노드가 서로 달라질 수 있습니다
+    ([#548](https://github.com/dasomel/ldapium/issues/548)).
+  - 큰따옴표가 든 복제 비밀번호는 잘못 기록됩니다. 큰따옴표가 없는 비밀번호를 쓰십시오.
 
 ### 수정
 

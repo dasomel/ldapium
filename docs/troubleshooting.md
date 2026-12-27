@@ -69,7 +69,7 @@ Restart such a cluster the same way; the upgrade to it still runs unpatched node
 
 Up to release 0.3.3 a replication connection can also stall after a restart
 ([#526](https://github.com/dasomel/ldapium/issues/526)). That one shows: `contextCSN` differs
-and stays different. Stop writes, restart the node that is behind, then compare. Later images
+and stays different. Stop writes, restart the node that is behind, then compare. 0.4.0 and later
 reconnect by themselves, but a node that was frozen can still stall
 ([#546](https://github.com/dasomel/ldapium/issues/546)).
 
