@@ -7,12 +7,14 @@ ARG OPENLDAP_VERSION=2.6.16
 ARG OPENLDAP_SHA256=8d8452bc3f56aa7a392c62dd377733f83d1314eed6c52fe44028439a3bb4df18
 ARG APPLY_RETRY_DIFF_PATCH=true
 ARG APPLY_POOL_JOIN_PATCH=true
+ARG APPLY_CATCH_UP_CLAIM_PATCH=true
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS builder
 ARG OPENLDAP_VERSION
 ARG OPENLDAP_SHA256
 ARG APPLY_RETRY_DIFF_PATCH
 ARG APPLY_POOL_JOIN_PATCH
+ARG APPLY_CATCH_UP_CLAIM_PATCH
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update \
@@ -72,6 +74,12 @@ RUN if [ "${APPLY_RETRY_DIFF_PATCH}" = "true" ]; then patch -p1 --fuzz=0 < /tmp/
 # that scripts/test/test-slapd-stop.sh fails without the patch.
 COPY patches/openldap-2.6.16-its-pool-join.patch /tmp/its-pool-join.patch
 RUN if [ "${APPLY_POOL_JOIN_PATCH}" = "true" ]; then patch -p1 --fuzz=0 < /tmp/its-pool-join.patch; else echo "Building OpenLDAP without LDAPium ITS#8901 pool-join patch"; fi
+# Carried patch for #545: a provider that was itself catching up sent a peer a
+# cookie that covers entries it had not sent. Same rules as above;
+# APPLY_CATCH_UP_CLAIM_PATCH=false is for stock-release validation and for showing
+# that the #545 tests fail without the patch.
+COPY patches/openldap-2.6.16-catch-up-claim.patch /tmp/catch-up-claim.patch
+RUN if [ "${APPLY_CATCH_UP_CLAIM_PATCH}" = "true" ]; then patch -p1 --fuzz=0 < /tmp/catch-up-claim.patch; else echo "Building OpenLDAP without LDAPium catch-up-claim patch"; fi
 RUN ./configure \
         --prefix=/usr \
         --sysconfdir=/etc \
@@ -145,6 +153,7 @@ FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 ARG OPENLDAP_VERSION
 ARG APPLY_RETRY_DIFF_PATCH
 ARG APPLY_POOL_JOIN_PATCH
+ARG APPLY_CATCH_UP_CLAIM_PATCH
 
 # docker/metadata-action's labels (applied at build time in build-multiarch.yml)
 # document this project's own image: its version, revision, source repo. They
@@ -152,7 +161,7 @@ ARG APPLY_POOL_JOIN_PATCH
 # version actually compiled in this image, and where its source came from —
 # so `docker inspect` answers "what OpenLDAP is this" without needing this
 # Dockerfile.
-LABEL io.ldapium.openldap.version="${OPENLDAP_VERSION}"       io.ldapium.openldap.source="https://www.openldap.org/software/download/OpenLDAP/openldap-release/openldap-${OPENLDAP_VERSION}.tgz"       io.ldapium.openldap.license="OLDAP-2.8"       io.ldapium.openldap.patches="${APPLY_RETRY_DIFF_PATCH} (ITS#10664 retry_diff); ${APPLY_POOL_JOIN_PATCH} (ITS#8901 pool join); ${OPENLDAP_VERSION} + ldapium patches"
+LABEL io.ldapium.openldap.version="${OPENLDAP_VERSION}"       io.ldapium.openldap.source="https://www.openldap.org/software/download/OpenLDAP/openldap-release/openldap-${OPENLDAP_VERSION}.tgz"       io.ldapium.openldap.license="OLDAP-2.8"       io.ldapium.openldap.patches="${APPLY_RETRY_DIFF_PATCH} (ITS#10664 retry_diff); ${APPLY_POOL_JOIN_PATCH} (ITS#8901 pool join); ${APPLY_CATCH_UP_CLAIM_PATCH} (catch-up claim #545); ${OPENLDAP_VERSION} + ldapium patches"
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \

@@ -77,8 +77,9 @@ jobs:
             --build-arg OPENLDAP_SHA256="$SHA256" \
             --build-arg APPLY_RETRY_DIFF_PATCH=false \
             --build-arg APPLY_POOL_JOIN_PATCH=false \
+            --build-arg APPLY_CATCH_UP_CLAIM_PATCH=false \
             -t ldapium:stock image
-          test "$(docker image inspect ldapium:stock --format '{{ index .Config.Labels "io.ldapium.openldap.patches" }}')" = "false (ITS#10664 retry_diff); false (ITS#8901 pool join); $VERSION + ldapium patches"
+          test "$(docker image inspect ldapium:stock --format '{{ index .Config.Labels "io.ldapium.openldap.patches" }}')" = "false (ITS#10664 retry_diff); false (ITS#8901 pool join); false (catch-up claim #545); $VERSION + ldapium patches"
 
       - name: Race regression — plain attribute modifications
         env:
@@ -105,7 +106,7 @@ jobs:
             echo
             echo "- OpenLDAP: $VERSION"
             echo "- Reviewed upstream commit: $COMMIT"
-            echo "- Image: ldapium:stock (APPLY_RETRY_DIFF_PATCH=false, APPLY_POOL_JOIN_PATCH=false)"
+            echo "- Image: ldapium:stock (APPLY_RETRY_DIFF_PATCH=false, APPLY_POOL_JOIN_PATCH=false, APPLY_CATCH_UP_CLAIM_PATCH=false)"
             echo "- Required: plain and password race tests both pass with zero persistent divergence."
             echo "- This workflow does not remove the carried patch or close #471."
           } >> "$GITHUB_STEP_SUMMARY"
