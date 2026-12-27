@@ -792,10 +792,13 @@ wrong data that a restart does not repair. In this order:
    [Compare the nodes](#compare-the-nodes)).
 3. **Replicated: [compare the nodes](#compare-the-nodes) and [repair](#repair)** the
    differences. After a failed transaction the good entries are on the node it was sent to,
-   except for the group references of step 4.
-4. **Every setup, standalone too:** after a failed transaction with deletes or renames,
-   `member`, `owner` or `manager` values may be removed or changed. This lists values that
-   name no entry (set `BASE`; on Kubernetes use
+   except for the group references of step 4. **Do not pick a copy by its newer `entryCSN`
+   here**, as the repair table suggests: the changes of the failed transaction are the newer
+   ones.
+4. **Every setup, standalone too, on every node:** after a failed transaction with deletes or
+   renames, `member`, `owner` or `manager` values may be removed or changed, without a new
+   `entryCSN` on the group. This lists values that name no entry; it takes minutes on a
+   directory with very many non-ASCII names (set `BASE`; on Kubernetes use
    `kubectl -n <ns> exec <pod> -c openldap --` instead of `docker exec <container>`):
 
    ```bash
