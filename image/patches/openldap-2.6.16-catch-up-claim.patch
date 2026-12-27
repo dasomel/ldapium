@@ -20,7 +20,8 @@ where the node that passes the entries on has it.
 
 The session log's own loss (ldapium issue #524) is not touched. It drops changes
 older than a replayed delete; a log replays only deletes the provider's
-contextCSN covers, so the entries this patch adds are newer than all of them.
+contextCSN covers, so the entries this patch adds are newer than all of them
+for their serverID.
 
 Remove when: the OpenLDAP release compiled here does not let a provider send a
 cookie that covers entries it did not send.
