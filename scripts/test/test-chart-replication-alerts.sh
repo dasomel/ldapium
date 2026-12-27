@@ -71,6 +71,10 @@ out=$(render --set replicaCount=3 --set-string 'ldap.rootDN=dc=my\,  dc=org' \
 [[ "$out" == *'context=~"(?i)dc=my,dc=org"'* && "$out" == *'[1m]'* && "$out" != *'[10m]'* && "$out" == *'for: 30s'* ]] ||
   { echo "FAIL: entry count, suffix, window and hold time: $out" >&2; exit 1; }
 echo "PASS: entry count, the suffix, window and hold time follow the values"
+out=$(render --set replicaCount=3 --set-string 'ldap.rootDN=dc=ex\, o = Sp  Ace \,dc=org')
+[[ "$out" == *'context=~"(?i)dc=ex,o=Sp  Ace,dc=org"'* ]] ||
+  { echo "FAIL: entry count, spaces around = and , in the suffix" >&2; exit 1; }
+echo "PASS: entry count, spaces around = and , are dropped, those in a value stay"
 
 # The metrics container and the pod volumes of the StatefulSet, as JSON.
 sidecar() {

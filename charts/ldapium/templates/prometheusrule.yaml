@@ -111,11 +111,13 @@ spec:
         time and contextCSN has whole seconds, so instant counts differ under writes. Fire only when
         two providers' count ranges do not overlap (no common count in the window) while their
         contextCSN ranges do (a provider that is behind has an old one). The last clause is for a
-        provider with no contextCSN of a serverID yet, as in its first copy. */}}
+        provider with no contextCSN of a serverID yet, as in its first copy. Without any contextCSN
+        series both of those clauses are empty, so the rule also requires one. */}}
         {{- $window := .Values.metrics.prometheusRule.replicationEntryDivergenceWindow | default "10m" }}
         {{- $job := printf "namespace=%q,service=\"%s-metrics\"" .Release.Namespace (include "ldapium.fullname" .) }}
-        {{- /* namingContexts is the suffix as slapd normalises it: no spaces, maybe other case. */}}
-        {{- $suffix := printf "(?i)%s" (regexQuoteMeta (regexReplaceAll "\\s*,\\s*" .Values.ldap.rootDN ",")) }}
+        {{- /* namingContexts is the suffix as slapd normalises it: no spaces around "," and "=" (those
+        inside a value stay), maybe other case. */}}
+        {{- $suffix := printf "(?i)%s" (regexQuoteMeta (regexReplaceAll "\\s*([,=])\\s*" .Values.ldap.rootDN "${1}")) }}
         {{- $entries := printf "openldap_mdb_entries{%s,context=~%q}" $job $suffix }}
         {{- $csn := printf "openldap_monitor_replication{%s,type=\"gt\"}" $job }}
         - alert: LDAPiumReplicationEntryCountDivergence
@@ -137,6 +139,8 @@ spec:
               < on (namespace, service) group_left
               count by (namespace, service) ({{ $entries }})
             )
+            and on (namespace, service)
+            count by (namespace, service) ({{ $csn }})
           for: {{ .Values.metrics.prometheusRule.replicationEntryDivergenceFor | default "5m" }}
           labels:
             severity: critical

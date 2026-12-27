@@ -893,3 +893,131 @@ tests:
       - eval_time: 40m
         alertname: LDAPiumReplicationEntryCountDivergence
         exp_alerts: []
+
+  - interval: 1m
+    name: "entry counts: no contextCSN from any provider is silent"
+    input_series:
+      - series: 'openldap_mdb_entries{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",context="dc=example,dc=org"}'
+        values: "500+0x45"
+      - series: 'openldap_mdb_entries{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1",context="dc=example,dc=org"}'
+        values: "500+0x45"
+      - series: 'openldap_mdb_entries{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2",context="dc=example,dc=org"}'
+        values: "3+0x45"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: LDAPiumReplicationEntryCountDivergence
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: LDAPiumReplicationEntryCountDivergence
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LDAPiumReplicationEntryCountDivergence
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: LDAPiumReplicationEntryCountDivergence
+        exp_alerts: []
+
+  - interval: 1m
+    name: "entry counts: a pod restarted under a new instance label is silent"
+    input_series:
+      - series: 'openldap_mdb_entries{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",context="dc=example,dc=org",instance="a"}'
+        values: "100+10x45"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",id="001",type="gt",instance="a"}'
+        values: "1000+60x45"
+      - series: 'openldap_mdb_entries{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1",context="dc=example,dc=org",instance="b"}'
+        values: "100+10x45"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1",id="001",type="gt",instance="b"}'
+        values: "1000+60x45"
+      - series: 'openldap_mdb_entries{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2",context="dc=example,dc=org",instance="c"}'
+        values: "100+10x10 stale"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2",id="001",type="gt",instance="c"}'
+        values: "1000+60x10 stale"
+      - series: 'openldap_mdb_entries{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2",context="dc=example,dc=org",instance="d"}'
+        values: "_x12 220+10x33"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2",id="001",type="gt",instance="d"}'
+        values: "_x12 1720+60x33"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: LDAPiumReplicationEntryCountDivergence
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: LDAPiumReplicationEntryCountDivergence
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LDAPiumReplicationEntryCountDivergence
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: LDAPiumReplicationEntryCountDivergence
+        exp_alerts: []
+
+  - interval: 1m
+    name: "entry counts: a diverged pod still fires after a restart under a new instance label"
+    input_series:
+      - series: 'openldap_mdb_entries{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",context="dc=example,dc=org",instance="a"}'
+        values: "100+0x45"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",id="001",type="gt",instance="a"}'
+        values: "1000+0x45"
+      - series: 'openldap_mdb_entries{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1",context="dc=example,dc=org",instance="b"}'
+        values: "100+0x45"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1",id="001",type="gt",instance="b"}'
+        values: "1000+0x45"
+      - series: 'openldap_mdb_entries{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2",context="dc=example,dc=org",instance="c"}'
+        values: "99+0x10 stale"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2",id="001",type="gt",instance="c"}'
+        values: "1000+0x10 stale"
+      - series: 'openldap_mdb_entries{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2",context="dc=example,dc=org",instance="d"}'
+        values: "_x12 99+0x33"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2",id="001",type="gt",instance="d"}'
+        values: "_x12 1000+0x33"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LDAPiumReplicationEntryCountDivergence
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: directory
+              service: alerts-ldapium-metrics
+              release: alerts
+            exp_annotations:
+              summary: "LDAPium providers hold different numbers of entries"
+              description: "Two providers have had no entry count in common for 10m although their contextCSN values match, so replication will not repair it by itself. Stop writes and compare the nodes (docs/troubleshooting.md)."
+      - eval_time: 40m
+        alertname: LDAPiumReplicationEntryCountDivergence
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: directory
+              service: alerts-ldapium-metrics
+              release: alerts
+            exp_annotations:
+              summary: "LDAPium providers hold different numbers of entries"
+              description: "Two providers have had no entry count in common for 10m although their contextCSN values match, so replication will not repair it by itself. Stop writes and compare the nodes (docs/troubleshooting.md)."
+
+  - interval: 1m
+    name: "entry counts: a scale-down under writes is silent"
+    input_series:
+      - series: 'openldap_mdb_entries{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",context="dc=example,dc=org"}'
+        values: "100+10x45"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",id="001",type="gt"}'
+        values: "1000+60x45"
+      - series: 'openldap_mdb_entries{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1",context="dc=example,dc=org"}'
+        values: "100+10x45"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1",id="001",type="gt"}'
+        values: "1000+60x45"
+      - series: 'openldap_mdb_entries{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2",context="dc=example,dc=org"}'
+        values: "100+10x10 stale"
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2",id="001",type="gt"}'
+        values: "1000+60x10 stale"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: LDAPiumReplicationEntryCountDivergence
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: LDAPiumReplicationEntryCountDivergence
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LDAPiumReplicationEntryCountDivergence
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: LDAPiumReplicationEntryCountDivergence
+        exp_alerts: []
