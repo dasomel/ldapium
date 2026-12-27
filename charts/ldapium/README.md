@@ -107,7 +107,7 @@ observability boundaries.
 > entries on some or all pods ([#545](https://github.com/dasomel/ldapium/issues/545)) or
 > bring deleted entries back ([#536](https://github.com/dasomel/ldapium/issues/536)).
 > `contextCSN` ends up equal and no alert fires. There is no complete fix: releases up to and
-> including 0.4.0 have none, later images patch one cause of #545
+> including 0.4.0 have none, 0.4.1 and later patch one cause of #545
 > ([limits](../../docs/changes/issue-545/CHANGE.md#limits)) and not #536. #545 was tested on
 > 0.3.3; #536 on 0.3.3 is inferred.
 >

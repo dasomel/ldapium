@@ -8,19 +8,41 @@ English | **한국어**
 
 ## [Unreleased]
 
+## [0.4.1] — 2026-12-28
+
+0.4.0의 데이터 안전 및 보안 업데이트이며 새 설정은 없습니다. `appVersion`은 `2.6.16` 그대로입니다.
+
+- **0.4.0에서:** 다중 제공자 클러스터는 업그레이드하는 동안 계속 쓰기를 멈추고 전후로 노드를 비교합니다.
+  0.4.0 노드는 아직 보호되지 않기 때문입니다([절차](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/upgrading.md#040--041)). 단독 구성은 할 일이 없습니다.
+- **0.3.3 이하에서:** [0.4.0의 조치](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/upgrading.md#033--040)가 필요합니다.
+
+### 알려진 문제
+
+- 다중 제공자 클러스터: 다른 노드에 쓰는 동안 노드를 재시작하면 삭제한 항목이 여전히 되살아날 수 있고
+  ([#536](https://github.com/dasomel/ldapium/issues/536)), 이전보다 드문 경우에 항목이 사라질 수 있습니다
+  ([#545](https://github.com/dasomel/ldapium/issues/545)). 이때도 `contextCSN`은 같고 경보가 울리지 않습니다.
+  [재시작 전 절차](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/troubleshooting.md#before-you-restart-a-replicated-node)를 따르십시오.
+- 세션 로그를 쓰면 따라잡는 중인 노드의 삭제가 peer에 전달되지 않을 수 있습니다
+  ([#557](https://github.com/dasomel/ldapium/issues/557)). 세션 로그를 제거하십시오
+  ([안내](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/upgrading.md#replication-session-log-524)).
+- 시작 중인 slapd를 멈추면 비정상 종료할 수 있습니다. 알려진 데이터 손실은 없습니다
+  ([#554](https://github.com/dasomel/ldapium/issues/554)).
+- 0.4.0에서 이어지는 문제: [#546](https://github.com/dasomel/ldapium/issues/546),
+  [#548](https://github.com/dasomel/ldapium/issues/548), 큰따옴표가 든 복제 비밀번호.
+
 ### 수정
 
 - **아직 따라잡는 중인 노드가 보내지 않은 항목까지 최신이라고 peer에게 알리지 않습니다**(#545의 성공
   응답을 받은 항목이 조용히 사라지는 원인 중 하나이며, #545는 계속 열려 있습니다). 이미지에 세 번째 패치
   `image/patches/openldap-2.6.16-catch-up-claim.patch`를 포함합니다. 모든 노드에 새 이미지가 필요하고,
-  업그레이드 중에는 여전히 패치 전 노드가 돌고 있으므로 [이전과 같이](docs/troubleshooting.md#before-you-restart-a-replicated-node)
+  업그레이드 중에는 여전히 패치 전 노드가 돌고 있으므로 [이전과 같이](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/troubleshooting.md#before-you-restart-a-replicated-node)
   쓰기를 멈추고 노드를 비교하십시오. 이미 사라진 항목은 복구되지 않고, 오래된 volume에서 복원한 노드는
   여전히 항목이 빠질 수 있으며, 삭제한 항목은 여전히 되살아날 수 있고(#536) 두 경우에는 이전에 되살아나지
   않던 항목도 되살아납니다. 크기 제한이 있는 consumer는 error 4를 받을 수 있습니다. 전체 한계:
-  [변경 기록](docs/changes/issue-545/CHANGE.md#limits). 디스크와 wire 형식은 바뀌지 않습니다.
+  [변경 기록](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/changes/issue-545/CHANGE.md#limits). 디스크와 wire 형식은 바뀌지 않습니다.
 - 다중 제공자 클러스터에서 새로 만들거나 다시 만든 노드가 첫 복사를 마치고도 로그 없이 닫힌 채로 남아,
   컨테이너를 재시작해야 열리는 경우가 있었습니다(#552). 임시 slapd를 시작한 지 몇 밀리초 안에 보낸 종료
-  신호가 사라지는 것이 원인입니다. 0.4.0이 해당합니다([조치 방법](docs/troubleshooting.md#an-unfinished-first-synchronisation)).
+  신호가 사라지는 것이 원인입니다. 0.4.0이 해당합니다([조치 방법](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/troubleshooting.md#an-unfinished-first-synchronisation)).
   0.3.3에서는 seed 파일이 있는 컨테이너를 최초 시작 중 그 순간에 멈추면 강제 종료된 뒤 다시 시작되지 않을 수 있었습니다.
 
 ### Security
@@ -29,7 +51,7 @@ English | **한국어**
   glibc(CVE-2026-136270), zstd(CVE-2026-124851), shadow(CVE-2026-150246)의 수정이 들어 있습니다.
   ldapium에서 악용할 수 있는 경로는 알려진 것이 없습니다(#515).
 - 의존성과 베이스 이미지의 보안 업데이트는 더 이상 7일을 기다리지 않습니다
-  ([정책](docs/dependency-policy.md#cooling-window)).
+  ([정책](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/dependency-policy.md#cooling-window)).
 
 ## [0.4.0] — 2026-12-27
 
@@ -427,6 +449,7 @@ OpenLDAP는 이제 업스트림 2.6.15에 패치 하나를 더한 것이므로 �
 - 0.1.0은 첫 릴리스이므로 기존 버전에서의 upgrade path를 약속하지 않습니다.
 - e2e workflow는 새로 구성되었으므로 독립 환경에서 지속적인 검증이 필요합니다.
 
+[0.4.1]: https://github.com/dasomel/ldapium/releases/tag/v0.4.1
 [0.4.0]: https://github.com/dasomel/ldapium/releases/tag/v0.4.0
 [0.3.3]: https://github.com/dasomel/ldapium/releases/tag/v0.3.3
 [0.3.2]: https://github.com/dasomel/ldapium/releases/tag/v0.3.2

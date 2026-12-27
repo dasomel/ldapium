@@ -21,7 +21,7 @@ OCI registry에서 릴리스 chart를 설치하는 경우:
 ```bash
 printf 'auth:\n  adminPassword: "%s"\n' "$(openssl rand -base64 24)" |
 helm install directory oci://ghcr.io/dasomel/charts/ldapium \
-  --version 0.4.0 \
+  --version 0.4.1 \
   --namespace directory --create-namespace \
   --set 'ldap.rootDN=dc=example\,dc=org' \
   -f -
@@ -50,7 +50,7 @@ replication을 강제로 켜거나 끄려면 `replication.enabled`를 명시할 
 > 재시작(장애, 업그레이드, eviction 포함)되면, 성공 응답을 받은 항목이 일부 또는 모든 노드에서 조용히
 > 사라지거나([#545](https://github.com/dasomel/ldapium/issues/545)) 삭제한 항목이 되살아날 수
 > 있습니다([#536](https://github.com/dasomel/ldapium/issues/536)). `contextCSN`은 모든 노드에서 같아지고
-> 경보도 울리지 않습니다. 완전한 수정은 없습니다. 0.4.0을 포함한 이전 릴리스에는 수정이 없고, 이후 이미지는
+> 경보도 울리지 않습니다. 완전한 수정은 없습니다. 0.4.0을 포함한 이전 릴리스에는 수정이 없고, 0.4.1부터는
 > #545의 원인 하나만 패치했으며([한계](../../docs/changes/issue-545/CHANGE.md#limits)) #536은 다루지
 > 않습니다. #545는 0.3.3에서 확인했고, #536이 0.3.3에도 있다는 것은 추정입니다.
 >

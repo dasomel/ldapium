@@ -16,7 +16,7 @@ the per-release notes. When the two disagree, the chart README wins.
   `image.tag` and `ui.image.tag` default to the chart version when empty, so upgrading the
   chart upgrades both images.
 - **`appVersion` is a different fact**: the OpenLDAP release compiled into the server
-  image (`2.6.16` in chart 0.4.0). It is never an image tag. The UI reports it, the chart
+  image (`2.6.16` in chart 0.4.1). It is never an image tag. The UI reports it, the chart
   never pulls by it.
 - While the project is on 0.x, a minor release may break compatibility; the release notes
   say so when it does.
@@ -541,3 +541,23 @@ Docker daemon). Then run `check` and `disable` with `--container <name>` once pe
 As soon as `disable` printed `DONE`, remove the two variables again (or restore the values you
 had) and recreate that one container the same way. Do not leave them in place: if its volume
 is ever empty again, the node would start with the old value without asking its peers.
+
+### 0.4.0 → 0.4.1
+
+`appVersion` stays `2.6.16`; no setting changes. Coming from 0.3.3 or older, do the steps of
+0.4.0 above.
+
+**Standalone:** no action.
+
+**Multi-provider:** 0.4.1 removes one cause of silently lost entries (#545), but only between
+nodes that run it, so the rollout itself is not protected:
+
+1. Back up, stop writes and compare the entries of every node. Repair differences first: the
+   new image does not bring lost entries back.
+2. Upgrade and keep writes stopped until every node runs 0.4.1.
+3. Compare the nodes again, then allow writes.
+
+A node that stays closed on 0.4.0 may have hit #552
+([how to tell](troubleshooting.md#an-unfinished-first-synchronisation)). A consumer with a
+size limit may now get error 4 (`sizeLimitExceeded`); the image's replication identities have
+none.
