@@ -69,7 +69,8 @@ version number:
 **Security updates do not wait.** An update that fixes a published vulnerability
 (a CVE, or a DSA, GHSA or Go advisory) in something this project builds with or
 ships is adopted as soon as review and CI pass, whether or not the vulnerable
-code is known to be reachable. This covers modules, tools and base image digests.
+code is known to be reachable. This covers modules, tools, GitHub Actions and base image
+digests.
 The pull request names the advisory and the fixed version, and the update contains
 nothing newer than the fix needs where there is a choice. The cost is less time for
 others to notice a compromised release; the review above, the pinned digests and CI
@@ -188,7 +189,7 @@ GOPROXY=off GOFLAGS=-mod=readonly GOMODCACHE=/some/cache/dir go build ./...
 - **Cooldown filters Dependabot version updates, not merges.** The seven-day
   release age is configured for all four ecosystems above, but no merge gate
   prevents a maintainer from adopting a release early by hand. OpenLDAP source,
-  syft and govulncheck updates remain manual; Docker tag-and-digest cooldown
+  OpenLDAP exporter, syft and govulncheck updates remain manual; Docker tag-and-digest cooldown
   behavior is not documented, so digest age still needs review. Security
   updates do not wait. The window has been skipped in practice: the 0.1.1 and
   0.2.1 dependency updates (the latter #420–#424) were merged before the window
