@@ -131,6 +131,10 @@ FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120
 ARG OPENLDAP_EXPORTER_VERSION=v2.9.32
 ARG TARGETARCH
 ENV CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local
+# Carried patch for #536: export the entry count per database suffix, for the alert that
+# compares it between providers. --fuzz=0: a changed upstream main.go fails the build.
+RUN apt-get update && apt-get install -y --no-install-recommends patch
+COPY patches/openldap-exporter-2.9.32-mdb-entries.patch /tmp/mdb-entries.patch
 RUN set -eux; \
     case "${TARGETARCH}" in \
       amd64) export GOARCH=amd64 ;; \
@@ -144,6 +148,7 @@ RUN set -eux; \
     cp -r "$(go env GOMODCACHE)/${mod}" /src; \
     chmod -R u+w /src; \
     cd /src; \
+    patch -p1 --fuzz=0 < /tmp/mdb-entries.patch; \
     go build -trimpath \
         -ldflags "-s -w -X main.tag=${OPENLDAP_EXPORTER_VERSION}" \
         -o /out/openldap_exporter main.go; \
@@ -184,6 +189,8 @@ COPY --from=builder /usr/bin/ldap* /usr/bin/
 COPY --from=builder /etc/openldap/schema/ /etc/openldap/schema/
 COPY --from=builder /etc/openldap/ldap.conf /etc/openldap/ldap.conf
 COPY --from=exporter-builder /out/openldap_exporter /usr/local/bin/openldap_exporter
+# The exporter is MIT: its licence text ships with the binary; it is modified too (patches/).
+COPY --from=exporter-builder /src/LICENSE.md /usr/share/doc/openldap-exporter/LICENSE.md
 
 # The upstream license, verbatim from the source tarball rather than retyped,
 # so a copy travels with every image and not only with this repo's docs/.

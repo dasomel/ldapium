@@ -10,6 +10,17 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ## [Unreleased]
 
+### Added
+
+- Alert `LDAPiumReplicationEntryCountDivergence` (replicated installs, with
+  `metrics.prometheusRule.enabled`): providers hold different numbers of entries although
+  their `contextCSN` values match. It needs both the new image and the new chart. It compares
+  counts only and does not prevent the divergence
+  ([#536](https://github.com/dasomel/ldapium/issues/536),
+  [what it misses](docs/troubleshooting.md#replication)).
+- The image's metrics exporter reports `openldap_mdb_entries{context}`, through a carried
+  patch of `openldap_exporter` v2.9.32.
+
 ## [0.4.1] — 2026-12-28
 
 Data-safety and security update of 0.4.0, no new settings. `appVersion` stays `2.6.16`.

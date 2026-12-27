@@ -36,6 +36,15 @@ Linked third-party libraries and their licenses:
 The experimental back-sql backend is deliberately NOT built, so unixODBC
 (LGPL-2.1 libraries / GPL-2.0 programs) is neither linked nor distributed.
 
+The server image also bundles openldap_exporter v2.9.32
+(https://github.com/hm-edu/openldap-exporter), the metrics exporter, built from
+source with one carried patch (image/patches/) and therefore modified.
+
+    Copyright 2018 Thomas Czarniecki
+
+    Licensed under the MIT License. The license text is inside every published
+    image at /usr/share/doc/openldap-exporter/LICENSE.md.
+
 Everything else in this repository — the Dockerfile and entrypoint, the
 management UI, the Helm chart, and the CI workflows — is original work
 licensed under the Apache License, Version 2.0. See LICENSE.

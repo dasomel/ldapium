@@ -24,8 +24,9 @@ the per-release notes. When the two disagree, the chart README wins.
 ## Before every upgrade
 
 > **Multi-provider clusters: a rolling restart or upgrade under writes can silently lose
-> entries or bring deleted ones back, with equal `contextCSN` and no alert** (#545, #536; no
-> complete fix). Stop writes and compare all nodes:
+> entries or bring deleted ones back, with equal `contextCSN`** (#545, #536; no complete fix).
+> Up to 0.4.1 there is no alert; releases after 0.4.1 have one for different entry counts (new
+> image and chart, PrometheusRule on), and its silence proves nothing. Stop writes and compare all nodes:
 > [Before you restart a replicated node](troubleshooting.md#before-you-restart-a-replicated-node).
 > `helm upgrade` moves from pod to pod without comparing them and the chart cannot pause it,
 > so keep writes stopped for the whole rollout.
@@ -382,7 +383,8 @@ See [image/README.md](../image/README.md#waiting-for-the-peers).
 **Every existing multi-provider cluster must migrate. Nothing is changed automatically.**
 Releases 0.1.0 to 0.3.3 created `olcSpSessionlog: 100`: a provider that was down, including
 during a rolling restart, can then permanently miss changes, with equal `contextCSN` on all
-nodes and no alert. Single-replica installs are not affected. New clusters get no session
+nodes and, up to 0.4.1, no alert (later releases alert on different entry counts only; silence
+proves nothing). Single-replica installs are not affected. New clusters get no session
 log; an upgrade keeps the stored setting and logs a `WARNING` on each start.
 
 Do this **before** the upgrade (the tool only uses `cn=config`, so it works with the
