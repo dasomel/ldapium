@@ -9,7 +9,7 @@ ARG APPLY_RETRY_DIFF_PATCH=true
 ARG APPLY_POOL_JOIN_PATCH=true
 ARG APPLY_CATCH_UP_CLAIM_PATCH=true
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS builder
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS builder
 ARG OPENLDAP_VERSION
 ARG OPENLDAP_SHA256
 ARG APPLY_RETRY_DIFF_PATCH
@@ -149,7 +149,7 @@ RUN set -eux; \
         -o /out/openldap_exporter main.go; \
     test -x /out/openldap_exporter
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 ARG OPENLDAP_VERSION
 ARG APPLY_RETRY_DIFF_PATCH
 ARG APPLY_POOL_JOIN_PATCH

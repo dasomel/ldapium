@@ -17,9 +17,10 @@ build-time tooling is the execution path.
 | Base images | tag **and digest** in each Dockerfile | Dependabot, weekly |
 | OpenLDAP source | version **and** sha256 in `image/Dockerfile` | by hand — Dependabot cannot see a tarball URL |
 | `syft`, used to build air-gap SBOMs | **image digest** in `scripts/offline-bundle.sh` | by hand |
+| OpenLDAP exporter | version in `image/Dockerfile` (`OPENLDAP_EXPORTER_VERSION`), verified by the Go checksum database | by hand — Dependabot does not track it |
 | `govulncheck` | version in `scripts/govulncheck.sh`; reachable-finding exclusions in `ui/backend/govulncheck-exclude.txt` | by hand |
 
-The last two were `:latest` and `@latest`. Both are build-time execution paths —
+`syft` and `govulncheck` were `:latest` and `@latest`. Both are build-time execution paths —
 the syft container is handed the docker socket while a release is being
 assembled, and `go run tool@latest` fetches and executes whatever was published
 most recently at the moment the scan runs. Neither is allowed to float.
@@ -65,13 +66,20 @@ version number:
 
 ### Cooling window
 
-Do not adopt a module or tool release on the day it is published. Wait **seven
-days** for anything reaching build or test, and let the version soak in a PR
-rather than merging on the day it opens. Most compromised releases are found and
-yanked inside a week; the cost of waiting is a week of not having a patch that
-is almost never urgent. The exception is a fix for a vulnerability that this
-project is actually reachable from — `govulncheck` reports reachability, so that
-is a decision with evidence behind it rather than a CVE score.
+**Security updates do not wait.** An update that fixes a published vulnerability
+(a CVE, or a DSA, GHSA or Go advisory) in something this project builds with or
+ships is adopted as soon as review and CI pass, whether or not the vulnerable
+code is known to be reachable. This covers modules, tools and base image digests.
+The pull request names the advisory and the fixed version, and the update contains
+nothing newer than the fix needs where there is a choice. The cost is less time for
+others to notice a compromised release; the review above, the pinned digests and CI
+are what is left against that.
+
+For every other update, do not adopt a module or tool release on the day it is
+published. Wait **seven days** for anything reaching build or test, and let the
+version soak in a PR rather than merging on the day it opens. Most compromised
+releases are found and yanked inside a week; the cost of waiting is a week without
+a change that is almost never urgent.
 
 `.github/dependabot.yml` sets `cooldown.default-days: 7` on each `updates`
 entry: Go modules, npm packages, GitHub Actions and Docker. Dependabot filters
@@ -110,8 +118,8 @@ Two consequences worth knowing:
 
 - **Base updates now depend on Dependabot's weekly cadence and review**, with
   the cooling window above applying to routine updates; a week is not a maximum
-  patch delay. Reviewers still check digest age. Security updates bypass cooldown;
-  early adoption follows the reachable-vulnerability exception above.
+  patch delay. Reviewers still check digest age. A digest that brings a security fix
+  does not wait, and need not wait for Dependabot either: re-pin it by hand.
 - **The weekly rebuild still earns its place**, for a narrower reason than
   before. Pinning froze the base *layer*, not what is installed on top of it:
   `apt-get install` resolves against Debian's current archive on every build, so
@@ -182,8 +190,7 @@ GOPROXY=off GOFLAGS=-mod=readonly GOMODCACHE=/some/cache/dir go build ./...
   prevents a maintainer from adopting a release early by hand. OpenLDAP source,
   syft and govulncheck updates remain manual; Docker tag-and-digest cooldown
   behavior is not documented, so digest age still needs review. Security
-  updates bypass cooldown; the reachable-vulnerability exception above still
-  guides adoption. The window has been skipped in practice: the 0.1.1 and
+  updates do not wait. The window has been skipped in practice: the 0.1.1 and
   0.2.1 dependency updates (the latter #420–#424) were merged before the window
   had elapsed, as `CHANGELOG.md` records for both releases.
 - **SBOM/provenance covers the shipped artifact's dependency tree, not a

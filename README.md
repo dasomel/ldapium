@@ -326,7 +326,7 @@ that proves the check rejects a tampered hash, actions are pinned by commit SHA,
 and the two tools that were floating on `latest` — `syft` in the air-gap
 bundler, `govulncheck` in the scanner — are pinned by digest and version.
 [docs/dependency-policy.md](docs/dependency-policy.md) covers what is pinned by
-what, the review and cooling window for new releases, the rollback procedure for
+what, the review and cooling window for new releases (none for security updates), the rollback procedure for
 a dependency that turns out to be compromised, and what is still not covered.
 
 Dependency licences are permissive-only and enforced, not merely observed:
