@@ -12,7 +12,7 @@ English | **한국어**
 
 > **상태: prototype**. 패키징이 이 프로젝트의 핵심이고 공개된 곳에서 판단받는 편이 낫기 때문에 일부러 일찍 공개했습니다. 이 README의 모든 내용은 실제로 실행 중인 환경에서 확인했지만, 아직 작성자 외의 누구도 실행해 보지 않았습니다. 이 문단을 믿는 대신 아래의 `helm test`로 설치를 직접 확인할 수 있습니다. 알려진 제한 사항은 [CHANGELOG.md](CHANGELOG.md)를 참고하세요.
 
-> **Registry 안내:** 두 이미지와 OCI chart의 GitHub Release/GHCR package는 `0.1.0`, `0.1.1`, `0.2.0`, `0.2.1`, `0.3.0`, `0.3.1`, `0.3.2`, `0.3.3`에 대해 존재합니다. 설치할 버전은 "공급망"의 attestation 명령 등으로 직접 확인하십시오.
+> **Registry 안내:** 두 이미지와 OCI chart의 GitHub Release/GHCR package는 `0.1.0`, `0.1.1`, `0.2.0`, `0.2.1`, `0.3.0`, `0.3.1`, `0.3.2`, `0.3.3`, `0.4.0`에 대해 존재합니다. 설치할 버전은 "공급망"의 attestation 명령 등으로 직접 확인하십시오.
 
 ## 프로젝트 목적
 
@@ -95,19 +95,28 @@ ldapium은 이 문제를 다음 구성으로 해결합니다.
 
 ## 설치
 
-두 이미지와 chart는 GHCR에 게시되며 같은 git tag에서 만들어지므로 `0.3.3`은 어디서나 같은 의미입니다. 선택한 버전의 GitHub Release와 GHCR package가 있는지 확인하십시오.
+두 이미지와 chart는 GHCR에 게시되며 같은 git tag에서 만들어지므로 `0.4.0`은 어디서나 같은 의미입니다. 선택한 버전의 GitHub Release와 GHCR package가 있는지 확인하십시오.
 
 ### Kubernetes
 
 ```bash
+# 비밀번호는 다른 사용자가 볼 수 있는 인자가 아니라 stdin으로 Helm에 전달합니다.
+printf 'auth:\n  adminPassword: "%s"\n' "$(openssl rand -base64 24)" |
 helm install directory oci://ghcr.io/dasomel/charts/ldapium \
-  --version 0.3.3 \
+  --version 0.4.0 \
   --namespace directory --create-namespace \
-  --set auth.adminPassword="$(openssl rand -base64 24)" \
-  --set ldap.rootDN='dc=example,dc=org'
+  --set 'ldap.rootDN=dc=example\,dc=org' \
+  -f -
 ```
 
-관리자 비밀번호는 기본값이 없습니다. `auth.adminPassword`를 비워 두면 실제 `helm install`이 무작위 값을 release의 관리자 Secret에 생성하고 upgrade 때 `lookup`으로 재사용합니다. 클러스터에 접근하지 않는 오프라인 렌더(`helm template`, `--dry-run=client`, GitOps 컨트롤러)는 Secret을 볼 수 없어 실패합니다. 셸 히스토리와 `helm get values`에 남기지 않으려면 Secret을 직접 만들고 `auth.existingSecret`으로 지정하십시오.
+비밀번호는 release의 관리자 Secret에서 다시 읽습니다.
+
+```bash
+kubectl -n directory get secret directory-ldapium-admin \
+  -o jsonpath='{.data.admin-password}' | base64 -d
+```
+
+관리자 비밀번호는 기본값이 없습니다. `auth.adminPassword`를 비워 두면 실제 `helm install`이 무작위 값을 release의 관리자 Secret에 생성하고 upgrade 때 `lookup`으로 재사용합니다. 클러스터에 접근하지 않는 오프라인 렌더(`helm template`, `--dry-run=client`, GitOps 컨트롤러)는 Secret을 볼 수 없어 실패합니다. 이렇게 전달한 비밀번호도 `helm get values`에는 보입니다. 남기지 않으려면 Secret을 직접 만들고 `auth.existingSecret`으로 지정하십시오.
 
 자주 쓰는 옵션:
 
@@ -139,8 +148,8 @@ LDAPS 리스너가 열리고, 복제도 `ldaps://`로 전환됩니다. 인증서
 
 ### 이미지
 
-- `ghcr.io/dasomel/ldapium:0.3.3` — OpenLDAP 서버
-- `ghcr.io/dasomel/ldapium-ui:0.3.3` — 관리 UI
+- `ghcr.io/dasomel/ldapium:0.4.0` — OpenLDAP 서버
+- `ghcr.io/dasomel/ldapium-ui:0.4.0` — 관리 UI
 
 두 이미지는 `linux/amd64`와 `linux/arm64`를 대상으로 설계되어 있으며, release workflow가 성공적으로 끝나면 build provenance attestation이 함께 붙습니다.
 
@@ -179,6 +188,10 @@ export LDAP_ADMIN_PASSWORD=...   # 또는 --password-file
 ./scripts/backup.sh -b dc=example,dc=org -o ./backups
 ```
 
+생성 파일은 비밀번호 해시를 담으므로 소유자만 읽을 수 있습니다. `verify-backup.sh`, 백업 반출 작업,
+복원은 같은 사용자나 root로 실행하십시오. 이전 실행이 만든 파일과 디렉터리는 권한이 그대로이므로
+`chmod -R go-rwx ./backups`를 한 번 실행하십시오.
+
 ## 폐쇄망 설치
 
 이미지, chart, SBOM, checksum은 `scripts/offline-bundle.sh`가 만든 하나의 디렉터리로 옮기고 `scripts/offline-install.sh`로 검증·설치합니다. `imagePullPolicy=Never`이므로 아카이브가 없으면 조용히 pull하지 않고 설치가 실패합니다. 절차는 `docs/air-gap.md`를 참고하십시오.
@@ -192,7 +205,7 @@ export LDAP_ADMIN_PASSWORD=...   # 또는 --password-file
 - 이미지에는 provenance와 SBOM을 연결할 수 있도록 release workflow가 구성되어 있으며, 확인은 다음 명령으로 합니다.
 
 ```bash
-gh attestation verify oci://ghcr.io/dasomel/ldapium:0.3.3 --repo dasomel/ldapium
+gh attestation verify oci://ghcr.io/dasomel/ldapium:0.4.0 --repo dasomel/ldapium
 ```
 
 - SPDX/CycloneDX SBOM이 각 GitHub Release에 첨부됩니다.

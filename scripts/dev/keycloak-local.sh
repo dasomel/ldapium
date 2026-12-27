@@ -6,8 +6,9 @@
 #   scripts/dev/keycloak-local.sh down    remove ONLY the Keycloak container (network, bind DN and LDAP data stay)
 #   scripts/dev/keycloak-local.sh status  show container, realm and LDAP reachability
 #
-# `up` is idempotent: it reuses a running container, an existing bind DN and
-# an existing realm. What it changes on the directory: it creates
+# `up` can be repeated: it reuses a running container, the bind DN and the
+# realm. Every run gives the bind DN a new random password and hands it to
+# Keycloak (also replacing the fixed password earlier versions set). What it changes on the directory: it creates
 # cn=keycloak-svc,<root> (organizationalRole, read-only through the image's
 # stock ACL: it can read everything except userPassword) and, only if
 # missing, ou=people / ou=groups. It also attaches the ldapium container to
@@ -20,8 +21,8 @@
 #   KC_PORT              host port for Keycloak        (default 8180)
 #   KEYCLOAK_IMAGE       Keycloak image                (default: the version the workflow pins)
 #
-# LOCAL TEST VALUES ONLY: Keycloak admin/admin-local-only and the bind DN
-# password below are public, on purpose. Never point this at a shared or
+# LOCAL TEST VALUES ONLY: the Keycloak admin/admin-local-only login is public,
+# on purpose (Keycloak listens on 127.0.0.1 only). Never point this at a shared or
 # production directory. Honours DOCKER_CONTEXT (e.g. `export DOCKER_CONTEXT=colima`).
 set -euo pipefail
 
@@ -34,11 +35,15 @@ KC_ADMIN_USER="admin"
 KC_ADMIN_PW="admin-local-only"
 REALM="ldapium-local"
 CLIENT_ID="ldapium-local"
-SVC_PW="keycloak-local-only-pw-1"
+# Marks the account as this helper's: only such an entry gets its password reset.
+SVC_DESC="Read-only bind identity for the local Keycloak LDAP federation (dev helper)"
 
 usage() { echo "usage: $0 up|down|status" >&2; exit 2; }
 die() { echo "ERROR: $*" >&2; exit 1; }
 kca() { docker exec "$KC_CONTAINER" /opt/keycloak/bin/kcadm.sh "$@"; }
+# For request bodies (`-f -`): anything carrying the bind DN password goes this
+# way, never as a `-s` argument that process lists would show.
+kca_stdin() { docker exec -i "$KC_CONTAINER" /opt/keycloak/bin/kcadm.sh "$@"; }
 running() { [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null || true)" = true ]; }
 
 ldap_env() { docker exec "$LDAP_CONTAINER" printenv "$1" 2>/dev/null || true; }
@@ -58,11 +63,21 @@ resolve_ldap() {
   fi
 }
 
+# Run an LDAP tool in the container with its password off every command line:
+# it is the first line on stdin, and whatever follows (LDIF) is left for the
+# tool. Redirect stdin from /dev/null when there is nothing to send.
+ldap_as() { # ldap_as PASSWORD TOOL [ARGS...]
+  local pw="$1"; shift
+  { printf '%s\n' "$pw"; cat; } | docker exec -i "$LDAP_CONTAINER" sh -c \
+    'IFS= read -r pw; f=$(mktemp); trap "rm -f $f" EXIT; printf %s "$pw" > "$f"; tool=$1; shift; "$tool" -y "$f" "$@"' \
+    sh "$@"
+}
+
 # Captured, not piped into `grep -q`: grep exiting early SIGPIPEs the writer
 # and pipefail would turn a real match into "not found".
 ldap_exists() {
   local out
-  out=$(docker exec "$LDAP_CONTAINER" ldapsearch -x -LLL -D "$ADMIN_DN" -w "$ADMIN_PW" -b "$1" -s base dn 2>/dev/null || true)
+  out=$(ldap_as "$ADMIN_PW" ldapsearch -x -LLL -D "$ADMIN_DN" -b "$1" -s base dn </dev/null 2>/dev/null || true)
   [[ "$out" == dn:* ]]
 }
 
@@ -80,7 +95,7 @@ ensure_directory_entries() {
   local ou
   for ou in people groups; do
     if ! ldap_exists "ou=${ou},${ROOT_DN}"; then
-      docker exec -i "$LDAP_CONTAINER" ldapadd -x -D "$ADMIN_DN" -w "$ADMIN_PW" >/dev/null <<EOF
+      ldap_as "$ADMIN_PW" ldapadd -x -D "$ADMIN_DN" >/dev/null <<EOF
 dn: ou=${ou},${ROOT_DN}
 objectClass: organizationalUnit
 ou: ${ou}
@@ -88,20 +103,33 @@ EOF
       echo "created ou=${ou},${ROOT_DN}"
     fi
   done
+  command -v openssl >/dev/null 2>&1 || die "openssl is required to generate the bind DN password"
+  SVC_PW=$(openssl rand -hex 24)
   if ! ldap_exists "$SVC_DN"; then
-    docker exec -i "$LDAP_CONTAINER" ldapadd -x -D "$ADMIN_DN" -w "$ADMIN_PW" >/dev/null <<EOF
+    ldap_as "$ADMIN_PW" ldapadd -x -D "$ADMIN_DN" >/dev/null <<EOF
 dn: ${SVC_DN}
 objectClass: organizationalRole
 objectClass: simpleSecurityObject
 cn: keycloak-svc
-description: Read-only bind identity for the local Keycloak LDAP federation (dev helper)
+description: ${SVC_DESC}
 userPassword: ${SVC_PW}
 EOF
     echo "created ${SVC_DN}"
+  else
+    local entry
+    entry=$(ldap_as "$ADMIN_PW" ldapsearch -x -LLL -o ldif-wrap=no -D "$ADMIN_DN" -b "$SVC_DN" -s base description </dev/null)
+    [[ "$entry" == *"description: ${SVC_DESC}"* ]] \
+      || die "${SVC_DN} exists and was not created by this helper; remove or rename it"
+    ldap_as "$ADMIN_PW" ldapmodify -x -D "$ADMIN_DN" >/dev/null <<EOF
+dn: ${SVC_DN}
+changetype: modify
+replace: userPassword
+userPassword: ${SVC_PW}
+EOF
   fi
   # Prove the least-privilege claim instead of assuming it.
-  docker exec "$LDAP_CONTAINER" ldapwhoami -x -D "$SVC_DN" -w "$SVC_PW" >/dev/null 2>&1 \
-    || die "bind as ${SVC_DN} failed: an entry with that name exists with a different password"
+  ldap_as "$SVC_PW" ldapwhoami -x -D "$SVC_DN" </dev/null >/dev/null 2>&1 \
+    || die "bind as ${SVC_DN} failed"
 }
 
 start_keycloak() {
@@ -130,9 +158,14 @@ configure_federation() {
     [ -n "$existing_ldap" ] || die "realm ${REALM} has no LDAP provider"
     existing_groups=$(kca get components -r "$REALM" -q parent="$existing_ldap" --fields id,providerId | jq -r '.[] | select(.providerId == "group-ldap-mapper") | .id')
     [ -n "$existing_groups" ] || die "realm ${REALM} has no LDAP group mapper"
-    kca update "components/${existing_ldap}" -r "$REALM" \
-      -s "config.connectionUrl=[\"ldap://${LDAP_CONTAINER}:389\"]" \
-      -s "config.usersDn=[\"ou=people,${FEDERATION_BASE}\"]" >/dev/null
+    # Send the whole representation back (no --merge): every other setting is
+    # what the server returned. jq takes the password from the environment.
+    local provider
+    provider=$(kca get "components/${existing_ldap}" -r "$REALM")
+    provider=$(printf '%s' "$provider" | SVC_PW="$SVC_PW" \
+      jq --arg url "ldap://${LDAP_CONTAINER}:389" --arg users "ou=people,${FEDERATION_BASE}" \
+        '.config.connectionUrl = [$url] | .config.usersDn = [$users] | .config.bindCredential = [env.SVC_PW]')
+    printf '%s\n' "$provider" | kca_stdin update "components/${existing_ldap}" -r "$REALM" -f - >/dev/null
     kca update "components/${existing_groups}" -r "$REALM" \
       -s "config.\"groups.dn\"=[\"ou=groups,${FEDERATION_BASE}\"]" >/dev/null
     kca create clear-user-cache -r "$REALM" >/dev/null
@@ -142,20 +175,34 @@ configure_federation() {
   fi
   kca create realms -s id="$REALM" -s realm="$REALM" -s enabled=true >/dev/null 2>&1
   local ldap_id cid
-  ldap_id=$(kca create components -r "$REALM" -i \
-    -s name=ldapium -s providerId=ldap \
-    -s providerType=org.keycloak.storage.UserStorageProvider -s parentId="$REALM" \
-    -s 'config.enabled=["true"]' -s 'config.vendor=["other"]' \
-    -s "config.connectionUrl=[\"ldap://${LDAP_CONTAINER}:389\"]" \
-    -s "config.usersDn=[\"ou=people,${FEDERATION_BASE}\"]" \
-    -s 'config.authType=["simple"]' \
-    -s "config.bindDn=[\"${SVC_DN}\"]" -s "config.bindCredential=[\"${SVC_PW}\"]" \
-    -s 'config.editMode=["READ_ONLY"]' \
-    -s 'config.usernameLDAPAttribute=["uid"]' -s 'config.rdnLDAPAttribute=["uid"]' \
-    -s 'config.uuidLDAPAttribute=["entryUUID"]' -s 'config.userObjectClasses=["inetOrgPerson"]' \
-    -s 'config.searchScope=["2"]' -s 'config.pagination=["true"]' \
-    -s 'config.importEnabled=["true"]' -s 'config.syncRegistrations=["false"]' \
-    -s 'config.trustEmail=["true"]')
+  ldap_id=$(kca_stdin create components -r "$REALM" -i -f - <<EOF
+{
+  "name": "ldapium",
+  "providerId": "ldap",
+  "providerType": "org.keycloak.storage.UserStorageProvider",
+  "parentId": "${REALM}",
+  "config": {
+    "enabled": ["true"],
+    "vendor": ["other"],
+    "connectionUrl": ["ldap://${LDAP_CONTAINER}:389"],
+    "usersDn": ["ou=people,${FEDERATION_BASE}"],
+    "authType": ["simple"],
+    "bindDn": ["${SVC_DN}"],
+    "bindCredential": ["${SVC_PW}"],
+    "editMode": ["READ_ONLY"],
+    "usernameLDAPAttribute": ["uid"],
+    "rdnLDAPAttribute": ["uid"],
+    "uuidLDAPAttribute": ["entryUUID"],
+    "userObjectClasses": ["inetOrgPerson"],
+    "searchScope": ["2"],
+    "pagination": ["true"],
+    "importEnabled": ["true"],
+    "syncRegistrations": ["false"],
+    "trustEmail": ["true"]
+  }
+}
+EOF
+  )
   kca create components -r "$REALM" \
     -s name=groups -s providerId=group-ldap-mapper \
     -s providerType=org.keycloak.storage.ldap.mappers.LDAPStorageMapper -s parentId="$ldap_id" \
@@ -186,7 +233,7 @@ Keycloak (local test values only)
   admin console : http://127.0.0.1:${KC_PORT}/admin/  (${KC_ADMIN_USER} / ${KC_ADMIN_PW}, master realm)
   realm         : ${REALM}   test client: ${CLIENT_ID} (public, direct grants; groups claim)
   LDAP provider : ldap://${LDAP_CONTAINER}:389, base ${FEDERATION_BASE}, READ_ONLY, paged
-  bind DN       : ${SVC_DN} / ${SVC_PW}  (read-only via the stock ACL; cannot read userPassword)
+  bind DN       : ${SVC_DN}  (random password per run; read-only via the stock ACL, cannot read userPassword)
 Log in as an LDAP user:
   curl -s -d client_id=${CLIENT_ID} -d grant_type=password -d scope=openid -d username=<uid> -d password=<pw> \\
     http://127.0.0.1:${KC_PORT}/realms/${REALM}/protocol/openid-connect/token

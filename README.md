@@ -20,7 +20,7 @@ being viable.
 > [CHANGELOG.md](CHANGELOG.md) for the known gaps.
 
 > **Registry note:** GitHub Releases and GHCR packages (both images and the OCI
-> chart) exist for `0.1.0`, `0.1.1`, `0.2.0`, `0.2.1`, `0.3.0`, `0.3.1`, `0.3.2` and `0.3.3`. Verify the one you
+> chart) exist for `0.1.0`, `0.1.1`, `0.2.0`, `0.2.1`, `0.3.0`, `0.3.1`, `0.3.2`, `0.3.3` and `0.4.0`. Verify the one you
 > install, for example with the attestation command under "Supply chain".
 
 ## Why this exists
@@ -129,25 +129,34 @@ and differences between Helm and Compose deployments.
 ## Install
 
 Both images and the chart are published to GHCR and cut from the same git tag,
-so `0.3.3` means the same thing everywhere. Confirm the corresponding GitHub Release and GHCR
+so `0.4.0` means the same thing everywhere. Confirm the corresponding GitHub Release and GHCR
 packages exist for the version you pick.
 
 ### Kubernetes (Helm)
 
 ```bash
+# The password goes to Helm on stdin, not as an argument other users can list.
+printf 'auth:\n  adminPassword: "%s"\n' "$(openssl rand -base64 24)" |
 helm install directory oci://ghcr.io/dasomel/charts/ldapium \
-  --version 0.3.3 \
+  --version 0.4.0 \
   --namespace directory --create-namespace \
-  --set auth.adminPassword="$(openssl rand -base64 24)" \
-  --set ldap.rootDN=dc=example,dc=org
+  --set 'ldap.rootDN=dc=example\,dc=org' \
+  -f -
+```
+
+Read the password back from the release's admin Secret:
+
+```bash
+kubectl -n directory get secret directory-ldapium-admin \
+  -o jsonpath='{.data.admin-password}' | base64 -d
 ```
 
 There is no default admin password. If you leave `auth.adminPassword` empty, a
 live `helm install` generates a random one into the release's admin Secret and
 reuses it on upgrade (via `lookup`); offline renders (`helm template`,
 `--dry-run=client`, GitOps controllers that render without cluster access)
-cannot see the Secret and fail instead. To keep the password out of your shell
-history and out of `helm get values`, create the Secret yourself and point
+cannot see the Secret and fail instead. A password you pass this way is still
+shown by `helm get values`; to keep it out, create the Secret yourself and point
 `auth.existingSecret` at it.
 
 Useful from there:
@@ -189,8 +198,8 @@ has the runbook, including the two-step procedure for changing the CA itself.
 
 | Image | Contents |
 |---|---|
-| `ghcr.io/dasomel/ldapium:0.3.3` | OpenLDAP 2.6.16 server |
-| `ghcr.io/dasomel/ldapium-ui:0.3.3` | Management UI |
+| `ghcr.io/dasomel/ldapium:0.4.0` | OpenLDAP 2.6.16 server |
+| `ghcr.io/dasomel/ldapium-ui:0.4.0` | Management UI |
 
 Both are designed for `linux/amd64` + `linux/arm64` and carry build provenance attestations
 when the release workflow completes successfully.
@@ -282,6 +291,11 @@ Run it from cron or a systemd timer on the host; `./scripts/backup.sh --help`
 covers every option (custom LDAP URL/port, retention, skipping the
 `cn=config` dump or the directory record).
 
+The files are created readable by their owner only (they hold password hashes),
+so run `verify-backup.sh`, shipping jobs and restores as that user or as root.
+Files and directories from earlier runs keep their old mode: tighten them once
+with `chmod -R go-rwx ./backups`.
+
 ## Air-gapped install
 
 Images, chart, SBOMs and checksums travel as one directory built by
@@ -298,7 +312,7 @@ provenance attestation** and an **SBOM attestation**, signed by GitHub's OIDC id
 when the release workflow completes successfully.
 
 ```bash
-gh attestation verify oci://ghcr.io/dasomel/ldapium:0.3.3 \
+gh attestation verify oci://ghcr.io/dasomel/ldapium:0.4.0 \
   --repo dasomel/ldapium
 ```
 

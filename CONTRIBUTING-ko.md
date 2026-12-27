@@ -63,9 +63,10 @@ shellcheck scripts/*.sh scripts/test/*.sh charts/ldapium/files/tests/*.sh
 kind create cluster --name dev
 docker build -t ldapium:dev image
 kind load docker-image ldapium:dev --name dev
+printf 'auth:\n  adminPassword: "%s"\n' "$(head -c 24 /dev/urandom | base64)" |
 helm install directory charts/ldapium --namespace directory --create-namespace \
   --set image.repository=ldapium --set image.tag=dev --set image.pullPolicy=Never \
-  --set auth.adminPassword="$(head -c 24 /dev/urandom | base64)" --wait
+  -f - --wait
 helm test directory --namespace directory --logs
 ```
 

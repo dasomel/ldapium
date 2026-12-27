@@ -8,21 +8,35 @@ English | **한국어**
 
 ## [Unreleased]
 
-### 알려진 문제
+## [0.4.0] — 2026-12-27
 
-- 멀티 프로바이더 클러스터: 다른 노드에 쓰기가 들어오는 중에 노드를 재시작하면 성공한 항목이
-  조용히 사라지거나([#545](https://github.com/dasomel/ldapium/issues/545)) 삭제한 항목이 되살아날 수
-  있습니다([#536](https://github.com/dasomel/ldapium/issues/536)). `contextCSN`은 같고 경보도 없습니다.
-  아직 수정되지 않았습니다(#545는 0.3.3에서 확인, #536의 0.3.3 해당은 추정).
-  [재시작 전 확인 사항](docs/troubleshooting.md#before-you-restart-a-replicated-node)을 보십시오.
+보안 및 데이터 안전 릴리스입니다. **0.3.3에서 올릴 때는 조치가 필요하며**, 0.x 단계이므로 아래에
+적은 일부 동작이 바뀝니다. `appVersion`은 `2.6.16` 그대로입니다.
 
 ### 업그레이드 시 필요한 조치
+
+0.3.3에서 올릴 때의 요약([전체 절차](https://github.com/dasomel/ldapium/blob/v0.4.0/docs/upgrading.md#033--040)):
+
+1. 백업하고 검증합니다.
+2. 멀티 프로바이더: 쓰기를 멈추고 모든 노드의 항목을 비교합니다(#545, #536, #534). 5번이
+   끝날 때까지 쓰기를 멈춘 상태로 둡니다.
+3. 멀티 프로바이더: 업그레이드 **전에** 세션 로그를 끕니다(#524, 아래).
+4. replication identity가 `prepare`나 `dedicated`이면 6번을 지금 먼저 하고, 예상하지 않은
+   `authzTo`/`authzFrom` 값을 삭제합니다. 둘 다 노드가 재시작되기 전에 끝냅니다.
+5. 업그레이드한 뒤 노드를 다시 비교합니다.
+6. 단일 노드를 포함한 모든 기존 볼륨: 모든 노드에서
+   [본인 수정 ACL 규칙](https://github.com/dasomel/ldapium/blob/v0.4.0/image/README.md#access-control-acl)을 교체하고 저장된 값을 확인합니다(아래
+   Security). 교체하지 않으면 이전 권한이 그대로 남습니다.
+7. 백업·증적 파일은 이제 소유자 전용입니다. 다른 사용자로 읽는 작업이 있는지 확인하십시오.
+
+세부 사항:
 
 - **멀티 프로바이더 복제의 데이터 유실(#524): 기존 클러스터는 모두 전환해야 합니다.** 0.3.3까지의
   릴리스가 만든 syncprov 세션 로그가 있으면, 내려가 있던 프로바이더가 변경 사항을 영구히 놓칠 수 있고
   `contextCSN`은 같아 경보가 울리지 않습니다. 업그레이드해도 저장된 설정은 바뀌지 않으므로
-  `scripts/replication-sessionlog.sh`를 실행하십시오
-  ([안내](docs/upgrading.md#replication-session-log-524)). 단일 replica 설치는 영향이 없습니다.
+  **업그레이드 전에** `v0.4.0`
+  checkout의 `scripts/replication-sessionlog.sh`를 실행하고, 어떤 노드든 재시작하기 전에 끝내십시오
+  ([안내](https://github.com/dasomel/ldapium/blob/v0.4.0/docs/upgrading.md#replication-session-log-524)). 단일 replica 설치는 영향이 없습니다.
 - 새 클러스터는 세션 로그를 만들지 않습니다. `LDAP_REPLICATION_SESSIONLOG`(차트
   `replication.sessionlog`), `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK`, `_WAIT`가 추가됩니다. 새로
   만들거나 재구축하거나 추가한 노드는 peer의 설정을 따르며, 안전하게 물어볼 수 없으면 시작을 거부할 수
@@ -32,17 +46,17 @@ English | **한국어**
   `MIXED` 경고를 남기지만, 복제가 이미 그 비밀번호로 bind하는 구성에서만 그렇습니다. 그 밖에는
   `scripts/replication-sessionlog.sh status`를 사용하십시오.
 - 시작을 거부한 노드는 다른 노드를 재시작하지 않고 복구합니다
-  ([안내](docs/upgrading.md#a-node-that-refuses-to-start)). 단순 `helm upgrade`를 쓰지 마십시오.
+  ([안내](https://github.com/dasomel/ldapium/blob/v0.4.0/docs/upgrading.md#a-node-that-refuses-to-start)). 이때는 단순 `helm upgrade`를 쓰지 마십시오.
 - **serverID 1은 peer가 증명되지 않으면 디렉터리를 만들지 않습니다(#528).** 이전에는 빈 볼륨에서 응답하지
   않는 peer를 "디렉터리 없음"으로 읽었고, 새 트리가 모든 노드의 정상 항목을 삭제했습니다. 이제 데이터가 있는
   peer에는 합류하고, 모든 peer가 비어 있음이 증명될 때만 생성하며, 그 밖에는 대기합니다(정상 상태이지만
   디렉터리 없음). **새 클러스터는 마지막 노드가 시작한 뒤에야 사용할 수 있습니다.** peer를 시작할 수 없는 새
   클러스터는 `touch /var/lib/openldap/run/confirm-new-cluster`로 한 번 확인합니다
-  ([안내](docs/upgrading.md#serverid-1-waits-for-its-peers-before-creating-a-directory-528)).
+  ([안내](https://github.com/dasomel/ldapium/blob/v0.4.0/docs/upgrading.md#serverid-1-waits-for-its-peers-before-creating-a-directory-528)).
   `helm test`는 모든 replica에서 base DN을 기다립니다.
 - **설정 볼륨을 잃어도 데이터베이스를 삭제하지 않습니다(#528).** 이전에는 부트스트랩이 실패하면 직접 만들지
   않은 데이터 디렉터리까지 삭제했습니다. 이제 standalone과 serverID 1은 이런 시작을 거부하고
-  ([복구](docs/troubleshooting.md#a-database-without-its-configuration)), 강제 종료된 부트스트랩은 정리 후
+  ([복구](https://github.com/dasomel/ldapium/blob/v0.4.0/docs/troubleshooting.md#a-database-without-its-configuration)), 강제 종료된 부트스트랩은 정리 후
   다시 시도합니다. 파일은 있지만 `data.mdb`가 없는 데이터베이스 디렉터리는 사용하지 않고 거부하며
   파일 이름을 알려 줍니다.
 - peer를 기다리던 노드는 부트스트랩·seed 중에도 liveness가 유지되고(`LDAP_BOOTSTRAP_HEALTH_SECONDS`,
@@ -52,37 +66,67 @@ English | **한국어**
   클라이언트와 peer에 응답해, 중지나 강제 종료 뒤를 포함하여 peer가 정상 항목을 삭제할 수 있었습니다. 이제 복사가
   완전함이 확인될 때까지 클라이언트 작업을 받지 않고 복제 공급도 하지 않으며, 열리려면 목록의 모든 peer가
   응답해야 합니다. multi-provider 클러스터를 업그레이드하기 전에 모든 노드의 DN 목록을 비교하십시오
-  ([안내](docs/upgrading.md#a-nodes-first-copy-of-the-data-runs-closed-534)). 오프라인으로 적재한 데이터는
+  ([안내](https://github.com/dasomel/ldapium/blob/v0.4.0/docs/upgrading.md#a-nodes-first-copy-of-the-data-runs-closed-534)). 오프라인으로 적재한 데이터는
   `echo done > .first-sync`로 표시해야 합니다.
+
+### 알려진 문제
+
+- 멀티 프로바이더 클러스터: 다른 노드에 쓰기가 들어오는 중에 노드를 재시작하면 성공한 항목이
+  조용히 사라지거나([#545](https://github.com/dasomel/ldapium/issues/545)) 삭제한 항목이 되살아날 수
+  있습니다([#536](https://github.com/dasomel/ldapium/issues/536)). `contextCSN`은 같고 경보도 없습니다.
+  아직 수정되지 않았습니다(#545는 0.3.3에서 확인, #536의 0.3.3 해당은 추정).
+  [재시작 전 확인 사항](https://github.com/dasomel/ldapium/blob/v0.4.0/docs/troubleshooting.md#before-you-restart-a-replicated-node)을 보십시오.
+- 멀티 프로바이더 클러스터, 부하 시험에서 발견했고 수정되지 않았습니다. 복제 consumer가
+  `LDAP_WRITE_TIMEOUT`보다 오래 읽지 않으면(멈췄거나 CPU가 부족한 노드) 해당 노드나 provider를
+  재시작할 때까지 변경을 받지 못할 수 있습니다([#546](https://github.com/dasomel/ldapium/issues/546)).
+  한 노드에서 항목을 삭제하는 동시에 다른 노드에서 같은 항목을 바꾸면 노드 간 내용이 영구히 달라질 수
+  있습니다([#548](https://github.com/dasomel/ldapium/issues/548)).
+- replication identity가 `admin`(기본값)이나 `prepare`인 멀티 프로바이더 클러스터: 관리자 비밀번호나 복제
+  비밀번호에 큰따옴표(`"`)가 있으면 복제 설정에 잘못 기록되어, 노드가 복사본을 받지 못하거나 시작하지 않습니다. `"`가 없는 비밀번호를
+  사용하십시오. 0.3.3도 같습니다.
 
 ### Security
 
+- 사용자가 자기 `authzTo`, `authzFrom`을 더 이상 쓸 수 없습니다. 이 값은 replication identity가
+  `prepare`나 `dedicated`인 노드의 시작도 막았습니다. **업그레이드:** 모든 노드에서 ACL 규칙(아래 POSIX 속성과 같은 규칙)을
+  교체하고 저장된 값을 확인하십시오([안내](https://github.com/dasomel/ldapium/blob/v0.4.0/image/README.md#stored-authzto--authzfrom-values)).
+- `mail`, `gecos` 등 프로필 속성은 설계상 계속 본인이 쓸 수 있습니다. 애플리케이션은 이 값을 인가 판단에
+  사용하면 안 됩니다.
+- 로그나 accesslog에 UTF-8이 아닌 바이트가 있어도 `export-audit-log.sh`가 레코드를 잃지 않습니다
+  (macOS에서는 실행이 중간에 중단됐습니다). 이런 바이트는 이제 `\udc80`-`\udcff`로 표시되므로,
+  이를 읽는 쪽은 짝 없는 surrogate를 허용하거나 치환해야 합니다.
+- `detect-config-drift.sh`와 `export-incident-evidence.sh`의 출력에 복제 비밀번호가 남을 수 있던 문제를
+  고쳤습니다. 큰따옴표가 있으면 일부가, ASCII가 아닌 문자가 있으면 전체가 남을 수 있었습니다. 기준 파일은 새로 만들고
+  예전 것은 지우십시오. 이전 버전으로 만든 증적은 공유하기 전에 확인하십시오.
+- `detect-config-drift.sh`, e2e LDAPS probe, `bench-replication.sh`가 관리자 비밀번호를 명령줄에 넘기지
+  않습니다. `detect-config-drift.sh`는 이제 `sh -c` 없이 `kubectl exec -i`를 사용합니다.
+- chart의 백업 CronJob이 파일을 소유자 전용으로 만듭니다. 복원 파드는 같은 uid(999)나 root로 실행되어
+  그대로 동작하지만, 다른 uid로 실행하는 자체 복사 작업은 읽을 수 없습니다. 볼륨에 이미 있는 파일의
+  권한은 바뀌지 않습니다.
+- 로컬 Keycloak 도우미가 bind DN 비밀번호를 명령줄 인자가 아니라 stdin 요청 본문으로
+  `kcadm.sh`에 전달합니다.
+- 로컬 Keycloak 도우미가 저장소에 공개된 고정 비밀번호 대신 `up`마다 `cn=keycloak-svc`의 비밀번호를
+  무작위로 새로 만들며, 이전에 만든 계정의 고정 비밀번호도 교체합니다. `up`을 다시 실행하지 않는
+  디렉터리에는 고정 비밀번호가 남으므로 항목을 삭제하십시오.
+- `export-audit-log.sh`(충돌 `objectId` 조회 포함), `bench-replication.sh`,
+  `scripts/dev/keycloak-local.sh`가 LDAP 비밀번호를 `-w`로 명령줄에 넘기지 않고 stdin으로 전달합니다.
+  `export-audit-log.sh`는 이제 `kubectl exec -i`를 사용합니다.
+- 사용자가 자기 `uidNumber`, `gidNumber`, `homeDirectory`, `loginShell`, `shadowMin`, `shadowMax`,
+  `shadowWarning`, `shadowInactive`, `shadowExpire`, `shadowFlag`를 더 이상 쓸 수 없습니다. POSIX
+  클라이언트는 이 값을 OS 신원과 계정 유효 기간으로 사용합니다. **업그레이드:** ACL은 부트스트랩 때만 적용되므로
+  기존 클러스터는 모든 노드에서 규칙을 직접 교체해야 합니다([안내](https://github.com/dasomel/ldapium/blob/v0.4.0/image/README.md#access-control-acl)).
+  LDAP을 통한 사용자 직접 `chsh`는 동작하지 않습니다.
+- `scripts/backup.sh`와 `scripts/export-incident-evidence.sh`가 `--password-file`을 쓰거나
+  비밀번호가 필요 없는 경우에도 `umask 077`로 출력을 만듭니다. 생성 파일은 소유자만 읽을 수 있으므로
+  검증·반출·복원은 같은 사용자나 root로 실행하고, 이전 실행의 출력에는 `chmod -R go-rwx`를 한 번
+  실행하십시오.
+- audit export 파서(`scripts/lib/parse-auditlog.awk`, `parse-accesslog.awk`)가 base64 문자 집합을
+  벗어난 값을 디코딩 전에 거부합니다. 정상 입력의 출력은 바뀌지 않습니다.
 - `openldap_exporter`를 v2.9.32(이전 v2.9.18)로 올려 서버 이미지의 바이너리에 `golang.org/x/net` v0.64.0
   (이전 v0.57.0)과 `golang.org/x/crypto` v0.60.0(이전 v0.56.0)이 포함됩니다. 2026-12-17 Trivy 스캔은 이전
   x/net에서 CVE-2026-97047, CVE-2026-97044, CVE-2026-78661, CVE-2026-78669(HIGH) 등을 보고했습니다(#514).
   exporter에서 도달 가능한지는 확인되지 않았습니다. `image/Dockerfile`의 별도 `golang.org/x/crypto`
   override는 제거했습니다.
-
-### Images
-
-- 두 이미지의 Debian `trixie-slim` 베이스를 `8aa5a7b`로 다시 고정했습니다(#501, #503). Dependabot이
-  감시하지 않는 SSSD e2e 클라이언트 fixture(`tests/sssd-client/Dockerfile`)도 같은 digest로 맞췄습니다.
-- UI 프런트엔드 의존성 그룹 갱신: lucide-react 1.80.0, react-router-dom 7.18.7, Vite 8.3.8,
-  Playwright 1.65.1, oxlint 1.95.0 등(#504).
-
-### Changed
-
-- UI 백엔드: `github.com/coreos/go-oidc/v3` 3.22.0, `github.com/go-jose/go-jose/v4` 4.1.9,
-  `github.com/labstack/echo/v4` 4.16.6, `golang.org/x/oauth2` 0.38.0(#508). 네 모듈 모두 배포 후
-  7일이 지났습니다. 2026-12-09에 나온 `golang.org/x/{crypto,net,text}` 릴리스는
-  `docs/dependency-policy.md`의 cooling window가 지날 때까지 보류합니다.
-
-### Tests and CI
-
-- `scripts/verify-chart-schema.sh`가 렌더링한 모든 프로파일을 Kubernetes 1.32.0과 함께 1.37.4
-  스키마로도 검증합니다(`KUBERNETES_VERSIONS`로 목록 변경 가능). kind e2e 클러스터는 이미 kind
-  v0.33.0의 기본 노드 이미지인 Kubernetes 1.37.0에서 실행됩니다.
-- GitHub Actions 갱신(#505).
 
 ### Fixed
 
@@ -103,6 +147,27 @@ English | **한국어**
   consumer가 약 2시간 동안 아무것도 받지 못했습니다. 이제 모든 `olcSyncrepl`에 `keepalive=10:3:5`가 있어
   약 25초 뒤 다시 연결합니다. 커널은 응답하지만 멈춰 있는 provider는 감지하지 못합니다(#526).
   `LDAP_WRITE_TIMEOUT`보다 오래 멈췄던 consumer도 마찬가지입니다(#546).
+
+### Changed
+
+- UI 백엔드: `github.com/coreos/go-oidc/v3` 3.22.0, `github.com/go-jose/go-jose/v4` 4.1.9,
+  `github.com/labstack/echo/v4` 4.16.6, `golang.org/x/oauth2` 0.38.0(#508). 네 모듈 모두 배포 후
+  7일이 지났습니다. 2026-12-09에 나온 `golang.org/x/{crypto,net,text}` 릴리스는
+  `docs/dependency-policy.md`의 cooling window가 지날 때까지 보류합니다.
+
+### Images
+
+- 두 이미지의 Debian `trixie-slim` 베이스를 `8aa5a7b`로 다시 고정했습니다(#501, #503). Dependabot이
+  감시하지 않는 SSSD e2e 클라이언트 fixture(`tests/sssd-client/Dockerfile`)도 같은 digest로 맞췄습니다.
+- UI 프런트엔드 의존성 그룹 갱신: lucide-react 1.80.0, react-router-dom 7.18.7, Vite 8.3.8,
+  Playwright 1.65.1, oxlint 1.95.0 등(#504).
+
+### Tests and CI
+
+- `scripts/verify-chart-schema.sh`가 렌더링한 모든 프로파일을 Kubernetes 1.32.0과 함께 1.37.4
+  스키마로도 검증합니다(`KUBERNETES_VERSIONS`로 목록 변경 가능). kind e2e 클러스터는 이미 kind
+  v0.33.0의 기본 노드 이미지인 Kubernetes 1.37.0에서 실행됩니다.
+- GitHub Actions 갱신(#505).
 
 ## [0.3.3] — 2026-12-15
 
@@ -339,6 +404,7 @@ OpenLDAP는 이제 업스트림 2.6.15에 패치 하나를 더한 것이므로 �
 - 0.1.0은 첫 릴리스이므로 기존 버전에서의 upgrade path를 약속하지 않습니다.
 - e2e workflow는 새로 구성되었으므로 독립 환경에서 지속적인 검증이 필요합니다.
 
+[0.4.0]: https://github.com/dasomel/ldapium/releases/tag/v0.4.0
 [0.3.3]: https://github.com/dasomel/ldapium/releases/tag/v0.3.3
 [0.3.2]: https://github.com/dasomel/ldapium/releases/tag/v0.3.2
 [0.3.1]: https://github.com/dasomel/ldapium/releases/tag/v0.3.1

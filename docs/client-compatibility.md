@@ -123,7 +123,7 @@ extended-operation OID (`1.3.6.1.4.1.1466.20037`) in its root DSE
 389 does work — OpenLDAP enables it automatically as soon as
 `olcTLSCertificateFile`/`olcTLSCertificateKeyFile` are configured, which this
 chart always sets together. Verified live: `ldapwhoami -x -ZZ -H
-ldap://<host>:389 -D <bindDN> -w <password>` with `LDAPTLS_REQCERT=demand
+ldap://<host>:389 -D <bindDN> -W` with `LDAPTLS_REQCERT=demand
 LDAPTLS_CACERT=/etc/openldap/tls/ca.crt` succeeds and returns the bound DN,
 and the same command fails closed (does not fall back to plaintext) against
 an unverifiable CA — see the "Verify StartTLS on port 389" step in

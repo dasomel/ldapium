@@ -10,22 +10,35 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ## [Unreleased]
 
-### Known issues
+## [0.4.0] — 2026-12-27
 
-- Multi-provider clusters: restarting a node while others are written to can
-  silently lose acknowledged entries
-  ([#545](https://github.com/dasomel/ldapium/issues/545)) or bring deleted ones back
-  ([#536](https://github.com/dasomel/ldapium/issues/536)), with equal `contextCSN` and no
-  alert. Not fixed yet (#545 tested on 0.3.3, #536 on 0.3.3 inferred): see
-  [Before you restart a replicated node](docs/troubleshooting.md#before-you-restart-a-replicated-node).
+Security and data-safety release. **Action is required when upgrading from 0.3.3**, and as
+the project is on 0.x some behaviour changes (listed below). `appVersion` stays `2.6.16`.
 
 ### Upgrade action required
+
+In short, from 0.3.3 ([full steps](https://github.com/dasomel/ldapium/blob/v0.4.0/docs/upgrading.md#033--040)):
+
+1. Back up and verify.
+2. Multi-provider: stop writes and compare every node's entries (#545, #536, #534). Keep
+   writes stopped until step 5 is done.
+3. Multi-provider: migrate off the session log **before** the upgrade (#524, below).
+4. Replication identity `prepare` or `dedicated`: do step 6 now, then remove unexpected
+   `authzTo`/`authzFrom` values, both before the nodes restart.
+5. Upgrade, then compare the nodes again.
+6. Every existing volume, standalone included: replace the
+   [self-service ACL rule](https://github.com/dasomel/ldapium/blob/v0.4.0/image/README.md#access-control-acl) on every node and review
+   stored values (Security, below). Without this the old permissions stay.
+7. Backup and evidence files are now owner-only: check jobs that read them as another user.
+
+Details:
 
 - **Data loss in multi-provider replication (#524): migrate every existing cluster.** With the
   syncprov session log that releases up to 0.3.3 created, a provider that was down could miss
   changes permanently, with equal `contextCSN` and no alert. Upgrading does not change stored
-  settings: run `scripts/replication-sessionlog.sh`
-  ([guide](docs/upgrading.md#replication-session-log-524)). Single-replica installs are not
+  settings: **before the upgrade** run
+  `scripts/replication-sessionlog.sh` from a `v0.4.0` checkout, and finish before any node
+  restarts ([guide](https://github.com/dasomel/ldapium/blob/v0.4.0/docs/upgrading.md#replication-session-log-524)). Single-replica installs are not
   affected.
 - New clusters get no session log. New `LDAP_REPLICATION_SESSIONLOG` (chart
   `replication.sessionlog`), `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK` and `_WAIT`. A new,
@@ -36,19 +49,19 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   warns `MIXED` when a stored setting differs from a peer's, only where replication already
   binds with that password; otherwise use `scripts/replication-sessionlog.sh status`.
 - A refused node is brought back without restarting the others:
-  [guide](docs/upgrading.md#a-node-that-refuses-to-start). Do not use a plain `helm upgrade`.
+  [guide](https://github.com/dasomel/ldapium/blob/v0.4.0/docs/upgrading.md#a-node-that-refuses-to-start). Do not use a plain `helm upgrade` for that.
 - **serverID 1 no longer creates a directory while a peer is unproven (#528).** On an empty
   volume it used to read an unreachable peer as "no directory", and the new tree then
   deleted good entries on every node. It now joins a peer with data, creates only when
   every peer is proven empty, and otherwise waits (healthy, no directory). **A new cluster
   is usable only after the last node has started.** A new cluster whose peers cannot start
   is confirmed once with `touch /var/lib/openldap/run/confirm-new-cluster`
-  ([guide](docs/upgrading.md#serverid-1-waits-for-its-peers-before-creating-a-directory-528)).
+  ([guide](https://github.com/dasomel/ldapium/blob/v0.4.0/docs/upgrading.md#serverid-1-waits-for-its-peers-before-creating-a-directory-528)).
   `helm test` now waits for the base DN on every replica.
 - **A database is no longer removed when its configuration volume is lost (#528).** A
   failed bootstrap used to delete the data directory, including one it had not created.
   Standalone and serverID 1 now refuse such a start
-  ([recovery](docs/troubleshooting.md#a-database-without-its-configuration)); a bootstrap
+  ([recovery](https://github.com/dasomel/ldapium/blob/v0.4.0/docs/troubleshooting.md#a-database-without-its-configuration)); a bootstrap
   that was killed is cleaned up and retried. A database directory that holds files but
   no `data.mdb` is refused (the files are named) instead of used.
 - A node waiting for its peers stays live while it bootstraps and seeds
@@ -60,38 +73,72 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   entries, also after a stop or a kill. It now accepts no client operation and replicates to
   nobody until a complete copy is proven, and needs every listed peer to answer before it
   opens. Before upgrading a multi-provider cluster, compare the DN list of every node
-  ([guide](docs/upgrading.md#a-nodes-first-copy-of-the-data-runs-closed-534)). Data loaded
+  ([guide](https://github.com/dasomel/ldapium/blob/v0.4.0/docs/upgrading.md#a-nodes-first-copy-of-the-data-runs-closed-534)). Data loaded
   offline must be marked with `echo done > .first-sync`.
+
+### Known issues
+
+- Multi-provider clusters: restarting a node while others are written to can
+  silently lose acknowledged entries
+  ([#545](https://github.com/dasomel/ldapium/issues/545)) or bring deleted ones back
+  ([#536](https://github.com/dasomel/ldapium/issues/536)), with equal `contextCSN` and no
+  alert. Not fixed yet (#545 tested on 0.3.3, #536 on 0.3.3 inferred): see
+  [Before you restart a replicated node](https://github.com/dasomel/ldapium/blob/v0.4.0/docs/troubleshooting.md#before-you-restart-a-replicated-node).
+- Multi-provider clusters, found in stress tests and not fixed: a replication consumer that
+  stops reading for longer than `LDAP_WRITE_TIMEOUT` (frozen or CPU-starved node) can stop
+  receiving changes until it or the provider restarts
+  ([#546](https://github.com/dasomel/ldapium/issues/546)); deleting an entry on one node while
+  another node changes it can leave the nodes different for good
+  ([#548](https://github.com/dasomel/ldapium/issues/548)).
+- Multi-provider clusters with replication identity `admin` (the default) or `prepare`: an admin or
+  replication password that contains a double quote (`"`) is written wrongly into the replication
+  settings, so a node gets no copy or does not start. Use a password without `"`. Also in 0.3.3.
 
 ### Security
 
+- A user can no longer write its own `authzTo` or `authzFrom`. Such a value also stopped a node with
+  replication identity `prepare` or `dedicated` from starting. **Upgrade:** replace the ACL rule on
+  every node (the same rule as for the POSIX attributes below) and check for stored values
+  ([guide](https://github.com/dasomel/ldapium/blob/v0.4.0/image/README.md#stored-authzto--authzfrom-values)).
+- `mail`, `gecos` and the other profile attributes stay self-writable by design: applications must not
+  use them for authorization.
+- `export-audit-log.sh` no longer loses records when the log or the accesslog holds bytes that are
+  not UTF-8 (on macOS the run aborted part-way). Each such byte now appears as `\udc80`-`\udcff`;
+  consumers must accept or replace lone surrogates.
+- `detect-config-drift.sh` and `export-incident-evidence.sh` could leave a part of the replication
+  password in their output when it contains a double quote, or all of it when it is not ASCII. Take
+  new baselines and delete the old ones; check evidence from earlier versions before you share it.
+- `detect-config-drift.sh`, the e2e LDAPS probe and `bench-replication.sh` no longer put the admin
+  password on a command line; `detect-config-drift.sh` now runs `kubectl exec -i` without `sh -c`.
+- The chart's backup CronJob creates its files owner-only. Restore pods run as the same uid (999)
+  or root and keep working; a copy job of your own running as another uid does not. Files already on
+  the volume keep their mode.
+- The local Keycloak helper sends the bind DN password to `kcadm.sh` in a request body on stdin,
+  not as a command-line argument.
+- The local Keycloak helper gives `cn=keycloak-svc` a new random password on every `up` instead of
+  a fixed one from this repository, and replaces that fixed password on an account it created
+  earlier. A directory where `up` is not run again keeps it: delete the entry.
+- `export-audit-log.sh` (and its conflict `objectId` lookup), `bench-replication.sh` and
+  `scripts/dev/keycloak-local.sh` no longer pass an LDAP password with `-w` on a command line; it
+  is sent over stdin. `export-audit-log.sh` now runs `kubectl exec -i`.
+- A user can no longer write its own `uidNumber`, `gidNumber`, `homeDirectory`, `loginShell`,
+  `shadowMin`, `shadowMax`, `shadowWarning`, `shadowInactive`, `shadowExpire` or `shadowFlag`;
+  POSIX clients take these as its OS identity and account lifetime. **Upgrade:** bootstrap only, so replace the ACL
+  rule by hand on every node of an existing cluster
+  ([guide](https://github.com/dasomel/ldapium/blob/v0.4.0/image/README.md#access-control-acl)). Self-service `chsh` over LDAP stops working.
+- `scripts/backup.sh` and `scripts/export-incident-evidence.sh` now create their output with
+  `umask 077` also when `--password-file` is used (or no password is needed). The files are
+  readable by their owner only: run verification, shipping and restore as that user or root, and
+  run `chmod -R go-rwx` once on output from earlier runs.
+- The audit export parsers now refuse a base64 value containing anything outside the base64
+  alphabet before decoding it (`scripts/lib/parse-auditlog.awk`, `parse-accesslog.awk`). Output for
+  valid input is unchanged.
 - `openldap_exporter` v2.9.32 (was v2.9.18), so the binary in the server image carries
   `golang.org/x/net` v0.64.0 (was v0.57.0) and `golang.org/x/crypto` v0.60.0 (was v0.56.0):
   the 2026-12-17 Trivy scan reported CVE-2026-97047, CVE-2026-97044, CVE-2026-78661 and
   CVE-2026-78669 (HIGH) in the old x/net, among other findings (#514). Reachability from
   the exporter was not established. The separate `golang.org/x/crypto` override in
   `image/Dockerfile` is gone.
-
-### Images
-
-- Debian `trixie-slim` base re-pinned to `8aa5a7b` in both images (#501, #503) and in the
-  SSSD e2e client fixture (`tests/sssd-client/Dockerfile`, which Dependabot does not watch).
-- UI frontend dependency group refreshed: lucide-react 1.80.0, react-router-dom 7.18.7,
-  Vite 8.3.8, Playwright 1.65.1, oxlint 1.95.0 and others (#504).
-
-### Changed
-
-- UI backend: `github.com/coreos/go-oidc/v3` 3.22.0, `github.com/go-jose/go-jose/v4` 4.1.9,
-  `github.com/labstack/echo/v4` 4.16.6 and `golang.org/x/oauth2` 0.38.0 (#508). All four were
-  published more than seven days ago; `golang.org/x/{crypto,net,text}` releases from 2026-12-09
-  wait for the cooling window in `docs/dependency-policy.md`.
-
-### Tests and CI
-
-- `scripts/verify-chart-schema.sh` validates every rendered profile against the Kubernetes
-  1.37.4 schema as well as 1.32.0 (`KUBERNETES_VERSIONS` overrides the list). The kind e2e
-  clusters already run Kubernetes 1.37.0, kind v0.33.0's default node image.
-- GitHub Actions updated (#505).
 
 ### Fixed
 
@@ -114,6 +161,27 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   about two hours. Every `olcSyncrepl` now has `keepalive=10:3:5`, so it reconnects after about
   25 s. A frozen provider whose kernel still answers is not detected (#526), nor a
   consumer that was itself frozen for longer than `LDAP_WRITE_TIMEOUT` (#546).
+
+### Changed
+
+- UI backend: `github.com/coreos/go-oidc/v3` 3.22.0, `github.com/go-jose/go-jose/v4` 4.1.9,
+  `github.com/labstack/echo/v4` 4.16.6 and `golang.org/x/oauth2` 0.38.0 (#508). All four were
+  published more than seven days ago; `golang.org/x/{crypto,net,text}` releases from 2026-12-09
+  wait for the cooling window in `docs/dependency-policy.md`.
+
+### Images
+
+- Debian `trixie-slim` base re-pinned to `8aa5a7b` in both images (#501, #503) and in the
+  SSSD e2e client fixture (`tests/sssd-client/Dockerfile`, which Dependabot does not watch).
+- UI frontend dependency group refreshed: lucide-react 1.80.0, react-router-dom 7.18.7,
+  Vite 8.3.8, Playwright 1.65.1, oxlint 1.95.0 and others (#504).
+
+### Tests and CI
+
+- `scripts/verify-chart-schema.sh` validates every rendered profile against the Kubernetes
+  1.37.4 schema as well as 1.32.0 (`KUBERNETES_VERSIONS` overrides the list). The kind e2e
+  clusters already run Kubernetes 1.37.0, kind v0.33.0's default node image.
+- GitHub Actions updated (#505).
 
 ## [0.3.3] — 2026-12-15
 
@@ -1098,6 +1166,7 @@ rather than assumed.
   live directory and its failure modes verified, but the CI wiring around it
   is new.
 
+[0.4.0]: https://github.com/dasomel/ldapium/releases/tag/v0.4.0
 [0.3.3]: https://github.com/dasomel/ldapium/releases/tag/v0.3.3
 [0.3.2]: https://github.com/dasomel/ldapium/releases/tag/v0.3.2
 [0.3.1]: https://github.com/dasomel/ldapium/releases/tag/v0.3.1

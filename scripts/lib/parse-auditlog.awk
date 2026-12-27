@@ -34,7 +34,15 @@ function esc(s) {
   gsub(/\t/, "\\t", s)
   return s
 }
+# enc is untrusted log text and ends up inside a shell command line, so
+# anything outside the base64 alphabet is refused (never printed). Decoding
+# in awk itself is avoided on purpose: printf "%c" of a byte above 127 is
+# locale- and implementation-dependent, which would corrupt UTF-8 DNs.
 function b64dec(enc,    cmd, decoded) {
+  if (enc !~ /^[A-Za-z0-9+\/]*=*$/) {
+    print "parse-auditlog.awk: ignoring a value that is not base64" > "/dev/stderr"
+    return ""
+  }
   cmd = "printf %s '" enc "' | base64 -d 2>/dev/null"
   decoded = ""
   cmd | getline decoded

@@ -378,6 +378,34 @@ else
   fi
 fi
 
+# 17b. A "attr:: <base64>" value comes from log/LDIF text, so it must never be
+# able to run anything: a quote in it used to end the shell string the awk
+# parsers built around `base64 -d`. The command only creates a marker file in
+# this test's own temp directory.
+marker="${work}/b64-injected"
+printf '# add 1 dc=example,dc=org cn=x IP=1 conn=1\ndn:: %s\n' "';touch ${marker};'" > "${work}/inject-audit.log"
+printf 'dn: reqStart=1,cn=accesslog\nreqStart: 1\nreqDN:: %s\n' "';touch ${marker}.access;'" > "${work}/inject-access.ldif"
+awk -v pod=test-pod-0 -f "${lib_dir}/parse-auditlog.awk" "${work}/inject-audit.log" >"${work}/inject-audit.ndjson" 2>/dev/null
+awk -v pod=test-pod-0 -f "${lib_dir}/parse-accesslog.awk" "${work}/inject-access.ldif" >"${work}/inject-access.ndjson" 2>/dev/null
+if [ -e "$marker" ]; then bad "parse-auditlog.awk ran a command taken from a dn:: line"
+else ok "parse-auditlog.awk runs nothing from a dn:: line"; fi
+if [ -e "${marker}.access" ]; then bad "parse-accesslog.awk ran a command taken from a reqDN:: line"
+else ok "parse-accesslog.awk runs nothing from a reqDN:: line"; fi
+
+# Valid base64 still decodes: UTF-8, and only the first line of a multi-line
+# value (the parsers' long-standing behaviour).
+utf8_b64=$(printf 'uid=\355\231\215\352\270\270\353\217\231,dc=example,dc=org' | base64 | tr -d '\n')
+multi_b64=$(printf 'uid=a+b/c,dc=x\nsecond line' | base64 | tr -d '\n')
+printf '# add 1 dc=example,dc=org cn=x IP=1 conn=1\ndn:: %s\n# add 2 dc=example,dc=org cn=x IP=1 conn=2\ndn:: %s\n' \
+  "$utf8_b64" "$multi_b64" > "${work}/valid-b64.log"
+awk -v pod=test-pod-0 -f "${lib_dir}/parse-auditlog.awk" "${work}/valid-b64.log" >"${work}/valid-b64.ndjson"
+printf '"entryDn":"uid=\355\231\215\352\270\270\353\217\231,dc=example,dc=org"\n"entryDn":"uid=a+b/c,dc=x"\n' >"${work}/valid-b64.expected"
+if grep -o '"entryDn":"[^"]*"' "${work}/valid-b64.ndjson" | diff -u "${work}/valid-b64.expected" - >&2; then
+  ok "valid base64 DNs (UTF-8, multi-line) decode as before"
+else
+  bad "valid base64 DNs no longer decode as before"
+fi
+
 # 18. End-to-end privileged-action correlation (issue #161's in-bounds audit
 # slice; the break-glass workflow half of #161 is out of scope per
 # docs/product-boundary.md's D1 — see AGENTS.md/PR description). This is not
@@ -424,6 +452,46 @@ then
   ok "a privileged rootdn action is correlatable to that actor through the export pipeline (#161 audit slice)"
 else
   bad "privileged rootdn action was not correlatable end-to-end through the export pipeline"
+fi
+
+# 19. Bytes that are not UTF-8 reach the log and the accesslog (a client chose
+# them). They must cost no record, whatever locale the operator runs in: BSD awk
+# used to abort, BSD grep to skip the line and Python to die on them. Stub
+# kubectl and get-credentials.sh, the real export script and libraries.
+utf8_locale=C.UTF-8
+if locale -a 2>/dev/null | grep -x 'en_US.UTF-8' >/dev/null; then utf8_locale=en_US.UTF-8; fi
+bytes="${work}/bytes"
+mkdir "$bytes" "${bytes}/bin" "${bytes}/scripts"
+cp "${here}/../export-audit-log.sh" "${bytes}/scripts/"
+cp -R "$lib_dir" "${bytes}/scripts/lib"
+printf '#!/bin/sh\nprintf stub-password\n' >"${bytes}/scripts/get-credentials.sh"
+{
+  printf '# add 1 dc=example,dc=org cn=x IP=1 conn=1\ndn: cn=a,dc=x\n'
+  printf '# add 2 dc=example,dc=org cn=x IP=1 conn=2\ndn: cn=\377,dc=x\n'
+  printf '# add 3 dc=example,dc=org cn=x IP=1 conn=3\ndn: cn=c,dc=x\n'
+  printf 'x do_syncrep2: rid=001 CSN too old, ignoring 20260101000000.000000Z#000000#001#000000 (uid=\377,dc=x)\n'
+} >"${bytes}/log"
+printf 'dn: reqStart=1,cn=accesslog\nreqStart: 20260101000000.000000Z\nreqDN: uid=\377,dc=x\n\ndn: reqStart=2,cn=accesslog\nreqStart: 20260101000001.000000Z\nreqDN: uid=b,dc=x\n' >"${bytes}/accesslog"
+cat >"${bytes}/bin/kubectl" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *' logs '*) cat "$STUB_DIR/log" ;;
+  *cn=accesslog*) cat >/dev/null; cat "$STUB_DIR/accesslog" ;;
+  *' exec '*) cat >/dev/null ;;
+  *spec.replicas*) echo 1 ;;
+  *LDAP_ADMIN_DN*) printf 'cn=admin,dc=example,dc=org' ;;
+esac
+STUB
+chmod +x "${bytes}/bin/kubectl" "${bytes}/scripts/"*.sh
+rc=0
+STUB_DIR="$bytes" PATH="${bytes}/bin:${PATH}" LC_ALL="$utf8_locale" \
+  "${bytes}/scripts/export-audit-log.sh" -n stub -r stub >"${bytes}/out" 2>"${bytes}/err" || rc=$?
+count=$(wc -l <"${bytes}/out" | tr -d ' ')
+if [ "$rc" = 0 ] && [ "$count" = 6 ]; then
+  ok "invalid UTF-8 loses no audit record (${utf8_locale})"
+else
+  bad "invalid UTF-8 under ${utf8_locale}: rc ${rc}, ${count} of 6 records"
+  tail -3 "${bytes}/err" >&2
 fi
 
 if [ "$fail" != 0 ]; then

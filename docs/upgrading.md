@@ -16,7 +16,7 @@ the per-release notes. When the two disagree, the chart README wins.
   `image.tag` and `ui.image.tag` default to the chart version when empty, so upgrading the
   chart upgrades both images.
 - **`appVersion` is a different fact**: the OpenLDAP release compiled into the server
-  image (`2.6.16` in chart 0.3.2). It is never an image tag. The UI reports it, the chart
+  image (`2.6.16` in chart 0.4.0). It is never an image tag. The UI reports it, the chart
   never pulls by it.
 - While the project is on 0.x, a minor release may break compatibility; the release notes
   say so when it does.
@@ -164,7 +164,160 @@ Each section lists only the changes that need an action or break something that 
 before. "No action required" means the CHANGELOG states that the upgrade is an
 image/chart version bump.
 
-### Unreleased
+### 0.1.0 → 0.1.1
+
+No action required. The CHANGELOG states no behaviour or configuration changes.
+
+### 0.1.x → 0.2.0
+
+This is the release with breaking changes. Read the whole
+[0.2.0 entry](../CHANGELOG.md) if you use the HTTP API, machine bearer auth or backups.
+
+**Server and directory**
+
+- **Accesslog operations.** The image refuses to start when the accesslog overlay is
+  enabled and `LDAP_ACCESSLOG_OPS` contains `extended` or `all` (#398): OpenLDAP's
+  accesslog overlay aborts slapd on the first Password Modify. Change it (chart
+  `audit.accessLog.ops`) to `writes reads bind` before upgrading. There is no override.
+- **Password-policy ACL (#399, #400) is bootstrap-only.** New installs stop a user from
+  choosing its own `pwdPolicySubentry` and from writing its own `pwdReset`,
+  `pwdStartTime`, `pwdEndTime` and `pwdAccountLockedTime`. Existing volumes keep their
+  stored `olcAccess` until you add or replace the rule by hand with one `ldapmodify` per
+  node; see [Access control (ACL)](../image/README.md#access-control-acl). Users who relied
+  on writing these attributes on their own entry get Insufficient access (50) once the
+  rule is in place; there is no escape hatch.
+- **Kept config volume, lost data volume** now refuses to start in every mode with a
+  message naming the missing database directory and the recovery: delete both the data
+  and the config claim of that node (#387).
+- **New opt-in settings, off by default:** `LDAP_PAGED_TOTAL_LIMIT`
+  (`ldap.limits.pagedTotal`), `LDAP_REPLICATION_IDENTITY` (`replication.identity`, default
+  `admin`, which changes nothing). If you enable `LDAP_PAGED_TOTAL_LIMIT`, note its
+  rollback step above.
+- **New warning.** In admin replication mode the entrypoint logs a `WARNING:` when
+  `LDAP_REPLICATION_PASSWORD` differs from the admin password: peers reject that bind
+  (rc 49) and replication stalls. If you see it, unset the variable or set
+  `LDAP_REPLICATION_BIND_DN` to a dedicated account.
+  Such an account must read every entry and attribute under the base DN on every peer,
+  `userPassword` included. With the default ACL it cannot read `userPassword`, and a node
+  that copies with it cannot authenticate anyone (the same on earlier releases; since #534 it
+  is logged as a `WARNING` when the peers use `ldaps://`). Entries it cannot read are missing on
+  such a node and can later be removed from the peers: give it full read access, or use
+  `ldaps://` peers so the copy is checked as the admin; see
+  [The first copy of the data](../image/README.md#the-first-copy-of-the-data).
+
+**Web UI and HTTP API**
+
+- **Origin gate (breaking for some non-browser clients).** Every state-changing `/api`
+  request (`POST`/`PUT`/`PATCH`/`DELETE`, login and logout included) that carries an
+  `Origin` header is refused with 403 `origin_mismatch` unless it is the server's own
+  origin. Requests without `Origin` are unaffected. Clients whose HTTP library adds
+  `Origin` must stop sending it. Behind a reverse proxy, keep `Host` and forward the scheme
+  (`X-Forwarded-Proto`); a proxy that rewrites `Host` makes ordinary browser writes fail.
+  There is no switch.
+- **`UI_TRUSTED_PROXIES` with an explicit CIDR list** now trusts only the listed ranges for
+  `X-Forwarded-For`; the implicit trust of loopback, link-local and private networks is
+  gone. If you relied on it, list every proxy CIDR (`private` and `none` are unchanged).
+- **Users and Groups lists** page through the cursor API. Search is server-side and
+  matches only `uid`/`cn`/`mail`/`displayName` (users) and `cn`/`description` (groups);
+  the list no longer shows a total count.
+- **Backup API compatibility.** `states[kind].status` can be `cancelled`; the 409
+  `backup_busy` body gains `active_job_id` and `active_kind`; a failure to record a start
+  or cancel request is now 503 `persistence_unavailable` instead of 422; the
+  `backup_started` log line carries `actor_fp` instead of `actor`. Update clients and log
+  parsers that treat these as closed sets.
+- **`GET /metrics` on the public UI port is a 404** (it used to fall through to
+  `index.html`). Metrics are served only by the opt-in `METRICS_ADDR` listener (chart
+  `ui.metrics.enabled`). Enabling `ui.metrics.enabled` adds a NetworkPolicy that makes the
+  UI pods default-deny for ingress; the HTTP port stays open unless
+  `ui.networkPolicy.httpFrom` narrows it, and `ui.metrics.networkPolicy.from` must not be
+  empty.
+
+**Machine bearer auth (only if you run it)**
+
+- **Re-apply the `W_data` / `W_lock` ACL fragments on every node** (roll back the old
+  fragments first, section 7 of [machine-write-account.md](machine-write-account.md)):
+  `write-lock.ldif` grants `W_lock` only `add` on `pwdAccountLockedTime`, and
+  `write-data.ldif` moves `description` into its own group-only rule.
+  `scripts/check-machine-write-acl.sh` reports the old fragments as a mismatch.
+- **Machine `deleteUser` and modrdn are narrowed** once the v2c LDAP rules are installed:
+  they only reach entries created through `W_data`; anything else is 403 `forbidden`.
+- **Machine `setPassword` (v2c) is opt-in** (`MACHINE_WRITE_CRED_ENABLED`) and requires
+  `LDAP_PASSWORD_MIN_LENGTH>=12` among its premises; see section 8 of
+  [machine-write-account.md](machine-write-account.md).
+
+### 0.2.0 → 0.2.1
+
+No action required. The CHANGELOG states no behaviour or configuration changes.
+
+### 0.2.1 → 0.3.0
+
+No action required: no configuration change. The server image now carries an OpenLDAP
+2.6.15 syncrepl `retry_diff` patch for a multi-provider data-loss race (#432, #434), so its
+binaries are modified upstream code; `appVersion` stays `2.6.15`. Optional:
+`replication.check.divergence.enabled` (default `false`) makes the replication check
+CronJob compare recently changed entries across providers; it needs the check itself
+(`replication.check.enabled`, which requires `replication.identity=dedicated`). See
+[ha-profile.md](ha-profile.md#scheduled-check-helm-cronjob).
+
+### 0.3.0 → 0.3.1
+
+No action required: no configuration change. Optional: `UI_BASE_PATH` (chart
+`ui.basePath`) serves the UI under a context path. If you enable it, the proxy must forward
+the prefix unchanged, the SSO client's redirect URIs must include the prefix, and session
+and SSO cookies are scoped to the prefix
+([troubleshooting.md](troubleshooting.md#ui-login-sso-and-ui_base_path)).
+
+### 0.3.1 → 0.3.2
+
+No action required: no configuration change. OpenLDAP moves from 2.6.15 to 2.6.16
+(`appVersion` `2.6.16`), a patch release inside 2.6.x, which is the upgrade path CI tests
+in place on every run.
+
+### 0.3.2 → 0.3.3
+
+No action required: no configuration change. OpenLDAP stays at 2.6.16; the UI backend and
+exporter are rebuilt with Go 1.27.5 and `golang.org/x/net` v0.64.0 for reachable
+standard-library advisories.
+
+### 0.3.3 → 0.4.0
+
+**Action required.** `appVersion` stays `2.6.16`. Order of work:
+
+1. Back up and verify. On a multi-provider cluster also stop writes and compare the
+   entries of every node ([Before every upgrade](#before-every-upgrade)).
+2. Multi-provider: migrate off the [session log](#replication-session-log-524) **before**
+   the upgrade, with the script from a `v0.4.0` checkout.
+3. With replication identity `prepare` or `dedicated`: look for stored
+   [`authzTo` / `authzFrom`](../image/README.md#stored-authzto--authzfrom-values) values
+   first, because each node restarts during the upgrade. Replace the ACL rule (step 5) on
+   every node before you remove them, or a user can write them again.
+4. Upgrade, then compare the nodes again.
+5. On every existing volume, standalone included, replace the
+   [self-service ACL rule](../image/README.md#access-control-acl) on every node and review
+   what users may already have written. This also works before the upgrade.
+
+#### Backup and evidence files are readable by their owner only
+
+`scripts/backup.sh`, `scripts/export-incident-evidence.sh` and the chart's backup CronJob
+now create owner-only files. Verify, ship and restore them as the same user (uid 999 for
+the CronJob's files) or as root. Files from earlier runs keep their mode: run
+`chmod -R go-rwx` once on the script output you keep.
+
+#### Users can no longer change their own POSIX identity
+
+New installs make `uidNumber`, `gidNumber`, `homeDirectory`, `loginShell` and the
+`shadowAccount` ageing and expiry attributes (not `shadowLastChange`) read-only for
+the entry itself. The ACL is written at bootstrap only, so an
+existing volume stays open until you replace the rule with one `ldapmodify` on
+every node: see [Access control (ACL)](../image/README.md#access-control-acl).
+
+#### Users can no longer write their own `authzTo` / `authzFrom`
+
+New installs make these proxy authorization attributes admin-only. On an existing
+volume, replace the same ACL rule on every node, then search for values already
+stored: with replication identity `prepare` or `dedicated`, one value anywhere
+stops a node at its next start. Commands and recovery:
+[Stored `authzTo` / `authzFrom` values](../image/README.md#stored-authzto--authzfrom-values).
 
 #### `olcSyncrepl` gains `keepalive=10:3:5` (#526)
 
@@ -388,118 +541,3 @@ Docker daemon). Then run `check` and `disable` with `--container <name>` once pe
 As soon as `disable` printed `DONE`, remove the two variables again (or restore the values you
 had) and recreate that one container the same way. Do not leave them in place: if its volume
 is ever empty again, the node would start with the old value without asking its peers.
-
-### 0.1.0 → 0.1.1
-
-No action required. The CHANGELOG states no behaviour or configuration changes.
-
-### 0.1.x → 0.2.0
-
-This is the release with breaking changes. Read the whole
-[0.2.0 entry](../CHANGELOG.md) if you use the HTTP API, machine bearer auth or backups.
-
-**Server and directory**
-
-- **Accesslog operations.** The image refuses to start when the accesslog overlay is
-  enabled and `LDAP_ACCESSLOG_OPS` contains `extended` or `all` (#398): OpenLDAP's
-  accesslog overlay aborts slapd on the first Password Modify. Change it (chart
-  `audit.accessLog.ops`) to `writes reads bind` before upgrading. There is no override.
-- **Password-policy ACL (#399, #400) is bootstrap-only.** New installs stop a user from
-  choosing its own `pwdPolicySubentry` and from writing its own `pwdReset`,
-  `pwdStartTime`, `pwdEndTime` and `pwdAccountLockedTime`. Existing volumes keep their
-  stored `olcAccess` until you add or replace the rule by hand with one `ldapmodify` per
-  node; see [Access control (ACL)](../image/README.md#access-control-acl). Users who relied
-  on writing these attributes on their own entry get Insufficient access (50) once the
-  rule is in place; there is no escape hatch.
-- **Kept config volume, lost data volume** now refuses to start in every mode with a
-  message naming the missing database directory and the recovery: delete both the data
-  and the config claim of that node (#387).
-- **New opt-in settings, off by default:** `LDAP_PAGED_TOTAL_LIMIT`
-  (`ldap.limits.pagedTotal`), `LDAP_REPLICATION_IDENTITY` (`replication.identity`, default
-  `admin`, which changes nothing). If you enable `LDAP_PAGED_TOTAL_LIMIT`, note its
-  rollback step above.
-- **New warning.** In admin replication mode the entrypoint logs a `WARNING:` when
-  `LDAP_REPLICATION_PASSWORD` differs from the admin password: peers reject that bind
-  (rc 49) and replication stalls. If you see it, unset the variable or set
-  `LDAP_REPLICATION_BIND_DN` to a dedicated account.
-  Such an account must read every entry and attribute under the base DN on every peer,
-  `userPassword` included. With the default ACL it cannot read `userPassword`, and a node
-  that copies with it cannot authenticate anyone (the same on earlier releases; since #534 it
-  is logged as a `WARNING` when the peers use `ldaps://`). Entries it cannot read are missing on
-  such a node and can later be removed from the peers: give it full read access, or use
-  `ldaps://` peers so the copy is checked as the admin; see
-  [The first copy of the data](../image/README.md#the-first-copy-of-the-data).
-
-**Web UI and HTTP API**
-
-- **Origin gate (breaking for some non-browser clients).** Every state-changing `/api`
-  request (`POST`/`PUT`/`PATCH`/`DELETE`, login and logout included) that carries an
-  `Origin` header is refused with 403 `origin_mismatch` unless it is the server's own
-  origin. Requests without `Origin` are unaffected. Clients whose HTTP library adds
-  `Origin` must stop sending it. Behind a reverse proxy, keep `Host` and forward the scheme
-  (`X-Forwarded-Proto`); a proxy that rewrites `Host` makes ordinary browser writes fail.
-  There is no switch.
-- **`UI_TRUSTED_PROXIES` with an explicit CIDR list** now trusts only the listed ranges for
-  `X-Forwarded-For`; the implicit trust of loopback, link-local and private networks is
-  gone. If you relied on it, list every proxy CIDR (`private` and `none` are unchanged).
-- **Users and Groups lists** page through the cursor API. Search is server-side and
-  matches only `uid`/`cn`/`mail`/`displayName` (users) and `cn`/`description` (groups);
-  the list no longer shows a total count.
-- **Backup API compatibility.** `states[kind].status` can be `cancelled`; the 409
-  `backup_busy` body gains `active_job_id` and `active_kind`; a failure to record a start
-  or cancel request is now 503 `persistence_unavailable` instead of 422; the
-  `backup_started` log line carries `actor_fp` instead of `actor`. Update clients and log
-  parsers that treat these as closed sets.
-- **`GET /metrics` on the public UI port is a 404** (it used to fall through to
-  `index.html`). Metrics are served only by the opt-in `METRICS_ADDR` listener (chart
-  `ui.metrics.enabled`). Enabling `ui.metrics.enabled` adds a NetworkPolicy that makes the
-  UI pods default-deny for ingress; the HTTP port stays open unless
-  `ui.networkPolicy.httpFrom` narrows it, and `ui.metrics.networkPolicy.from` must not be
-  empty.
-
-**Machine bearer auth (only if you run it)**
-
-- **Re-apply the `W_data` / `W_lock` ACL fragments on every node** (roll back the old
-  fragments first, section 7 of [machine-write-account.md](machine-write-account.md)):
-  `write-lock.ldif` grants `W_lock` only `add` on `pwdAccountLockedTime`, and
-  `write-data.ldif` moves `description` into its own group-only rule.
-  `scripts/check-machine-write-acl.sh` reports the old fragments as a mismatch.
-- **Machine `deleteUser` and modrdn are narrowed** once the v2c LDAP rules are installed:
-  they only reach entries created through `W_data`; anything else is 403 `forbidden`.
-- **Machine `setPassword` (v2c) is opt-in** (`MACHINE_WRITE_CRED_ENABLED`) and requires
-  `LDAP_PASSWORD_MIN_LENGTH>=12` among its premises; see section 8 of
-  [machine-write-account.md](machine-write-account.md).
-
-### 0.2.0 → 0.2.1
-
-No action required. The CHANGELOG states no behaviour or configuration changes.
-
-### 0.2.1 → 0.3.0
-
-No action required: no configuration change. The server image now carries an OpenLDAP
-2.6.15 syncrepl `retry_diff` patch for a multi-provider data-loss race (#432, #434), so its
-binaries are modified upstream code; `appVersion` stays `2.6.15`. Optional:
-`replication.check.divergence.enabled` (default `false`) makes the replication check
-CronJob compare recently changed entries across providers; it needs the check itself
-(`replication.check.enabled`, which requires `replication.identity=dedicated`). See
-[ha-profile.md](ha-profile.md#scheduled-check-helm-cronjob).
-
-### 0.3.0 → 0.3.1
-
-No action required: no configuration change. Optional: `UI_BASE_PATH` (chart
-`ui.basePath`) serves the UI under a context path. If you enable it, the proxy must forward
-the prefix unchanged, the SSO client's redirect URIs must include the prefix, and session
-and SSO cookies are scoped to the prefix
-([troubleshooting.md](troubleshooting.md#ui-login-sso-and-ui_base_path)).
-
-### 0.3.1 → 0.3.2
-
-No action required: no configuration change. OpenLDAP moves from 2.6.15 to 2.6.16
-(`appVersion` `2.6.16`), a patch release inside 2.6.x, which is the upgrade path CI tests
-in place on every run.
-
-### 0.3.2 → 0.3.3
-
-No action required: no configuration change. OpenLDAP stays at 2.6.16; the UI backend and
-exporter are rebuilt with Go 1.27.5 and `golang.org/x/net` v0.64.0 for reachable
-standard-library advisories.

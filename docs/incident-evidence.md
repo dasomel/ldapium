@@ -50,6 +50,9 @@ incident-evidence/
   tls.json               # server cert subject/issuer/notAfter/days-remaining
 ```
 
+`audit-tail.ndjson` inherits the export's limit: it is not proof against forged log
+lines (see [audit-event-schema.md](audit-event-schema.md#known-limit-the-export-is-not-proof-against-forged-lines)).
+
 `manifest.json`:
 
 ```json

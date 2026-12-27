@@ -709,9 +709,27 @@ The `mdb` database ships with a default-deny-to-anonymous ACL (`olcAccess` on
    validity window or lock itself (#400). Only the admin sets them; the
    `ppolicy` overlay's own lock/unlock/reset bookkeeping is internal and is
    not subject to the ACL. There is no per-user escape hatch: self-managed
-   validity windows need an admin identity (D400-1).
+   validity windows need an admin identity (D400-1). The same rule holds the
+   POSIX identity `uidNumber`, `gidNumber`, `homeDirectory` and `loginShell`:
+   SSSD/NSS clients take them as the user's OS identity, so only the admin sets
+   them (no self-service `chsh`; D-SEC3). `memberOf` needs no rule, slapd
+   refuses client writes to it. It also holds the `shadowAccount` ageing and
+   expiry attributes `shadowMin`, `shadowMax`, `shadowWarning`,
+   `shadowInactive`, `shadowExpire` and `shadowFlag`. `shadowLastChange` stays
+   self-writable (rule 1): slapd does not update it on a password change, so a
+   client that enforces shadow ageing writes it as the user. That also means a
+   user can postpone its own shadow ageing without changing the password; use
+   the `ppolicy` password age where that matters. It also holds the proxy
+   authorization attributes `authzTo` and `authzFrom` (aliases `saslAuthzTo`,
+   `saslAuthzFrom`): only the admin sets them, and any stored value stops a node
+   with `prepare`/`dedicated` replication identity from starting.
 4. Everything else: the entry itself may write, any authenticated user may
    read, anonymous gets nothing.
+
+That includes `mail`, `gecos`, `displayName` and the other profile attributes:
+they stay self-writable by design (self service). **An application must not use
+them for authorization** (for example, granting a role by mail domain); use
+group membership, which only the admin changes.
 
 Without this, slapd's built-in default (`to * by * read`) lets anyone who can
 reach port 389 dump the whole tree, `userPassword` included.
@@ -722,7 +740,7 @@ As a matrix — rows are what is being reached for, columns are who is reaching:
 |---|---|---|---|---|
 | `userPassword`, `shadowLastChange` | bind only, never read | none | write | write |
 | `entry`, `uid`, `objectClass` | read — DIT-wide by default, only under `LDAP_ANONYMOUS_READ_BASE` when that is set (see below) | read | read (see below) | write |
-| `pwdPolicySubentry`, `pwdReset`, `pwdStartTime`, `pwdEndTime`, `pwdAccountLockedTime` | none | read | **read** | write |
+| `pwdPolicySubentry`, `pwdReset`, `pwdStartTime`, `pwdEndTime`, `pwdAccountLockedTime`, `uidNumber`, `gidNumber`, `homeDirectory`, `loginShell`, `shadowMin`, `shadowMax`, `shadowWarning`, `shadowInactive`, `shadowExpire`, `shadowFlag`, `authzTo`, `authzFrom` | none | read | **read** | write |
 | every other attribute | none | read | write | write |
 | another user's entry (write or delete) | none | **none** | n/a | write |
 | `cn=config` | none | none | n/a | no — it is a separate database with its own admin identity, `cn=admin,cn=config` |
@@ -744,7 +762,8 @@ replaces rules 2–4 with five:
 1. `dn.subtree="<base>"`, `entry`/`uid`/`objectClass`: anonymous read, users read
 2. `entry`, everywhere: anonymous **search**, users read
 3. `uid`/`objectClass`, everywhere else: users read (anonymous nothing)
-4. `pwdPolicySubentry`: exactly the old rule 3
+4. the self-read attributes of rule 3 above (`pwdPolicySubentry` through
+   `authzFrom`): exactly the old rule 3
 5. everything else: exactly the old rule 4
 
 The load-bearing one is 2. `search` and `read` on the `entry` pseudo-attribute
@@ -791,30 +810,21 @@ goes for add, replace and delete of its own `pwdReset`, `pwdStartTime`,
 `pwdEndTime` and `pwdAccountLockedTime` (#400).
 
 **Existing volumes keep their old ACL.** The rules are written at bootstrap
-only, so a volume created by an image before #399 still lets a user choose its
-own password policy after the upgrade. Insert the rule by hand, directly before
-the catch-all `to * by self write by users read by anonymous none` rule (its
-index `N` is `{2}`, or `{4}` with `LDAP_ANONYMOUS_READ_BASE`, plus any rules
-you prepended, e.g. the machine-account fragments), as `cn=admin,cn=config`:
+only and nothing changes them at start-up, so on a volume created by an image
+before 0.4.0 a user can still write some or all of the attributes of rule 3.
+Set the current rule by hand, on **every node** (`cn=config` is not replicated),
+as `cn=admin,cn=config`. First look at the rules a node has:
 
 ```sh
 ldapsearch -x -H ldap://<host> -D cn=admin,cn=config -W -o ldif-wrap=no \
-  -b 'olcDatabase={1}mdb,cn=config' -s base olcAccess   # find N
-ldapmodify -x -H ldap://<host> -D cn=admin,cn=config -W <<'EOF'
-dn: olcDatabase={1}mdb,cn=config
-changetype: modify
-add: olcAccess
-olcAccess: {N}to attrs=pwdPolicySubentry by self read by * break
-EOF
+  -b 'olcDatabase={1}mdb,cn=config' -s base olcAccess
 ```
 
-Then look for values users may already have set on themselves:
-`ldapsearch -x -H ldap://<host> -D <admin DN> -W -b <root DN> '(pwdPolicySubentry=*)' pwdPolicySubentry modifiersName`.
-
-A volume created with the #399 rule but before #400 still has the short
-`attrs=pwdPolicySubentry` list, so a user can still rewrite its own `pwdReset`,
-`pwdStartTime`, `pwdEndTime` and add `pwdAccountLockedTime`. Replace that one
-rule in place (same index `N`, so nothing shifts), as `cn=admin,cn=config`:
+**If a rule starts with `to attrs=pwdPolicySubentry`** (0.2.0 and later), replace
+it in place. `N` is its index, normally `{2}`, or `{4}` with
+`LDAP_ANONYMOUS_READ_BASE`, one more with replication identity `prepare` or
+`dedicated` (its rule is `{0}`), plus any rules you prepended, e.g. the
+machine-account fragments. Use the index the search showed, not these defaults:
 
 ```sh
 ldapmodify -x -H ldap://<host> -D cn=admin,cn=config -W <<'EOF'
@@ -824,14 +834,71 @@ delete: olcAccess
 olcAccess: {N}
 -
 add: olcAccess
-olcAccess: {N}to attrs=pwdPolicySubentry,pwdReset,pwdStartTime,pwdEndTime,pwdAccountLockedTime by self read by * break
+olcAccess: {N}to attrs=pwdPolicySubentry,pwdReset,pwdStartTime,pwdEndTime,pwdAccountLockedTime,uidNumber,gidNumber,homeDirectory,loginShell,shadowMin,shadowMax,shadowWarning,shadowInactive,shadowExpire,shadowFlag,authzTo,authzFrom by self read by * break
 EOF
 ```
 
-(Verified live on a running node, #400: the old short rule was replaced in place,
-the list kept its order, and a user's add/replace/delete on these attributes then
-returned 50, also after a restart.) Then check what users may already have written:
-`ldapsearch -x -H ldap://<host> -D <admin DN> -W -b <root DN> '(|(pwdReset=*)(pwdStartTime=*)(pwdEndTime=*)(pwdAccountLockedTime=*))' pwdReset pwdStartTime pwdEndTime pwdAccountLockedTime modifiersName`.
+**If there is no such rule** (0.1.x), insert it. `N` is the index of the catch-all
+`to * by self write by users read by anonymous none` rule, which then moves down
+by one. Do not delete anything:
+
+```sh
+ldapmodify -x -H ldap://<host> -D cn=admin,cn=config -W <<'EOF'
+dn: olcDatabase={1}mdb,cn=config
+changetype: modify
+add: olcAccess
+olcAccess: {N}to attrs=pwdPolicySubentry,pwdReset,pwdStartTime,pwdEndTime,pwdAccountLockedTime,uidNumber,gidNumber,homeDirectory,loginShell,shadowMin,shadowMax,shadowWarning,shadowInactive,shadowExpire,shadowFlag,authzTo,authzFrom by self read by * break
+EOF
+```
+
+Run the search again: the rule must list every attribute above and stand directly
+before the catch-all rule. If your own rules already grant someone write on these
+attributes, keep them before this one.
+
+Then review what users may already have changed, for example entries whose last
+writer (`modifiersName`) is the user itself:
+
+```sh
+ldapsearch -x -H ldap://<host> -D <admin DN> -W -b <root DN> \
+  '(|(objectClass=posixAccount)(objectClass=shadowAccount))' \
+  uidNumber gidNumber homeDirectory loginShell shadowExpire shadowMax shadowInactive modifiersName
+ldapsearch -x -H ldap://<host> -D <admin DN> -W -b <root DN> \
+  '(|(pwdPolicySubentry=*)(pwdReset=*)(pwdStartTime=*)(pwdEndTime=*)(pwdAccountLockedTime=*))' \
+  pwdPolicySubentry pwdReset pwdStartTime pwdEndTime pwdAccountLockedTime modifiersName
+```
+
+#### Stored `authzTo` / `authzFrom` values
+
+Replacing the rule does not remove values already stored. List them (this image
+never writes these attributes itself, so review every hit):
+
+```sh
+ldapsearch -x -H ldap://<host> -D <admin DN> -W -b <root DN> \
+  '(|(authzTo=*)(authzFrom=*))' authzTo authzFrom modifiersName
+```
+
+Delete what you did not set, as the admin, with a `delete: authzTo` (or
+`delete: authzFrom`) modify on the entry.
+
+A node with replication identity `prepare` or `dedicated` that finds any such
+value exits at start with `an entry carries authzTo/authzFrom`. A running node
+is not affected until its next restart. To recover:
+
+1. Start the refusing node on the same volumes with
+   `LDAP_REPLICATION_IDENTITY=admin`, without `LDAP_REPLICATION_PASSWORD(_FILE)`
+   (it would be sent with the admin DN and the peers would reject it).
+2. Delete the values **on the node you are recovering**, and repeat the search
+   above there until it returns nothing. Do this even if you already deleted them
+   on another node: do not rely on replication to deliver the delete. Then run the
+   search on every other node and delete what is left there too.
+3. Replace the ACL rule if you have not, then start the node in its previous
+   mode again.
+
+If every node refuses, start each one in `admin` the same way, delete on every
+node that still returns a value, check every node, then switch them back one at a
+time. These steps were run on two containers. The chart equivalent (`replication.identity=admin` with no
+`replication.existingSecret`, which applies to all pods) has not been run on a
+cluster.
 
 This is one ordered multi-valued attribute, not hardcoded logic — replace it
 wholesale for a different policy via `ldapmodify` as `cn=admin,cn=config`
@@ -922,13 +989,17 @@ To change anything not exposed as an env var, edit the policy entry
 directly once the volume is bootstrapped:
 
 ```bash
-docker exec ldap ldapmodify -x -H "ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi" \
-  -D "$LDAP_ADMIN_DN" -w "$LDAP_ADMIN_PASSWORD" <<'EOF'
+cat > policy.ldif <<'EOF'
 dn: cn=default,ou=policies,dc=example,dc=org
 changetype: modify
 replace: pwdInHistory
 pwdInHistory: 10
 EOF
+chmod 644 policy.ldif  # slapd's user (999) must read the copy; it holds no secret
+docker cp policy.ldif ldap:/tmp/policy.ldif
+# -W prompts for the password, keeping it off the command line.
+docker exec -it ldap ldapmodify -x -H "ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi" \
+  -D "$LDAP_ADMIN_DN" -W -f /tmp/policy.ldif
 ```
 
 (This binds as `LDAP_ADMIN_DN`, not `cn=admin,cn=config` — the policy entry
@@ -945,12 +1016,15 @@ an administrator usually wants it gone now.
 Delete **only** `pwdAccountLockedTime`:
 
 ```bash
-docker exec -i ldap ldapmodify -x -H "ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi" \
-  -D "$LDAP_ADMIN_DN" -w "$LDAP_ADMIN_PASSWORD" <<'EOF'
+cat > unlock.ldif <<'EOF'
 dn: uid=alice,ou=people,dc=example,dc=org
 changetype: modify
 delete: pwdAccountLockedTime
 EOF
+chmod 644 unlock.ldif  # slapd's user (999) must read the copy; it holds no secret
+docker cp unlock.ldif ldap:/tmp/unlock.ldif
+docker exec -it ldap ldapmodify -x -H "ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi" \
+  -D "$LDAP_ADMIN_DN" -W -f /tmp/unlock.ldif
 ```
 
 Do not try to clear `pwdFailureTime` in the same operation, or at all — it is
@@ -1049,8 +1123,8 @@ backend is created at bootstrap instead — **`cn=admin,cn=config`**, using the
 same `LDAP_ADMIN_PASSWORD`:
 
 ```bash
-docker exec ldap ldapmodify -x -H "ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi" \
-  -D "cn=admin,cn=config" -w "$LDAP_ADMIN_PASSWORD" -f my-overlay.ldif
+docker exec -it ldap ldapmodify -x -H "ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi" \
+  -D "cn=admin,cn=config" -W -f my-overlay.ldif
 ```
 
 This is a separate, manual step — `LDAP_SEED_DIR` LDIFs are always applied as

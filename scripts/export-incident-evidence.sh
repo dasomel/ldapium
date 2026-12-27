@@ -45,6 +45,8 @@
 #     --audit-log-file fixtures/audit-tail.ndjson \
 #     --fixed-time 2026-09-03T00:00:00Z -o /tmp/out
 set -euo pipefail
+# The bundle is private however the password is supplied, or if none is needed.
+umask 077
 prog=$(basename "$0")
 
 usage() {
@@ -213,7 +215,6 @@ resolve_password() {
   fi
   local password="${!password_env:-}"
   [ -n "$password" ] || return 1
-  umask 077
   pwfile=$(mktemp)
   printf '%s' "$password" > "$pwfile"
   cleanup_pwfile=1
@@ -531,10 +532,15 @@ build_replication() {
   # image/entrypoint.sh) — stripped here, before anything derived from this
   # file is quoted into replication.json, not left to the blanket
   # redact_file pass alone.
-  sed -E 's/(credentials=")[^"]*(")/\1<redacted>\2/' "$raw" > "${raw}.redacted" 2>/dev/null || cp "$raw" "${raw}.redacted"
+  # If that fails, the section is unavailable rather than unredacted.
+  local why="no replication data (no --replication-ldif and no live read succeeded)"
+  LC_ALL=C sed -E -f "$(dirname "$0")/lib/redact-syncrepl.sed" "$raw" > "${raw}.redacted" 2>/dev/null || {
+    why="replication data could not be redacted"
+    : > "$raw"
+  }
 
   if [ ! -s "$raw" ]; then
-    jq -n --arg base "$root_dn" '{status: "unavailable", base: $base, reason: "no replication data (no --replication-ldif and no live read succeeded)"}' \
+    jq -n --arg base "$root_dn" --arg why "$why" '{status: "unavailable", base: $base, reason: $why}' \
       | jq -S . > "$out"
     write_section replication replication.json
     return 0

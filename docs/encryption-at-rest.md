@@ -144,13 +144,17 @@ The password hashing scheme can be configured at bootstrap or modified at runtim
    authenticated as `cn=admin,cn=config` over the local IPC socket:
 
    ```bash
-   docker exec -i ldap ldapmodify -x -H "ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi" \
-     -D "cn=admin,cn=config" -w "$LDAP_ADMIN_PASSWORD" <<'EOF'
+   cat > hash.ldif <<'EOF'
    dn: olcDatabase={0}frontend,cn=config
    changetype: modify
    replace: olcPasswordHash
    olcPasswordHash: {SSHA}
    EOF
+   chmod 644 hash.ldif  # slapd's user (999) must read the copy; it holds no secret
+   docker cp hash.ldif ldap:/tmp/hash.ldif
+   # -W prompts for the password, keeping it off the command line.
+   docker exec -it ldap ldapmodify -x -H "ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi" \
+     -D "cn=admin,cn=config" -W -f /tmp/hash.ldif
    ```
 
    In Kubernetes, execute this command inside the `ldapium-0` pod or apply it offline

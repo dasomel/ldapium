@@ -72,8 +72,7 @@ reconnect by themselves, but a node that was frozen can still stall
 
 ### Compare the nodes
 
-Stop writes first. From a checkout of the `main` branch (needs `python3`; the script is in no
-release yet) this compares every entry and attribute, and prints no values. Use the first
+Stop writes first. From a checkout of `v0.4.0` or later (needs `python3`) this compares every entry and attribute, and prints no values. Use the first
 line on Kubernetes, the second on Docker (name **every** node). All nodes must be up.
 
 ```bash
@@ -737,7 +736,7 @@ messages before writing anything. The usual ones:
 | `prepare replicates as the admin identity; unset LDAP_REPLICATION_PASSWORD ...` | Remove the replication password in `prepare`. |
 | `dedicated requires an explicit LDAP_REPLICATION_PASSWORD ...`; `replication password failed the hygiene check: ...` | Supply the operator-created credential (≥ 32 printable ASCII characters, ≥ 10 distinct, no quote/backslash, different from the admin password). |
 | `dedicated requires LDAP_TLS_ENABLED=true` / `requires LDAP_TLS_CA_FILE ...` / `requires LDAP_REPLICATION_PEERS to be ... ldaps://<host>[:<port>] entries` | Replication must run over verified LDAPS. |
-| `cannot be combined with LDAP_TLS_MUTUAL_AUTH`; `refused: olcTLSVerifyClient is not 'never'`, `olcAuthzRegexp is stored`, `olcAuthIDRewrite is stored`, `olcAuthzPolicy is not 'none'`, `an entry carries authzTo/authzFrom` | Remove the mapping/proxy configuration first; see the preconditions in [migration.md](migration.md#dedicated-replication-identity-transition-opt-in-partial). |
+| `cannot be combined with LDAP_TLS_MUTUAL_AUTH`; `refused: olcTLSVerifyClient is not 'never'`, `olcAuthzRegexp is stored`, `olcAuthIDRewrite is stored`, `olcAuthzPolicy is not 'none'`, `an entry carries authzTo/authzFrom` | Remove the mapping/proxy configuration first; see the preconditions in [migration.md](migration.md#dedicated-replication-identity-transition-opt-in-partial), and for `authzTo`/`authzFrom` the [recovery steps](../image/README.md#stored-authzto--authzfrom-values). |
 | `refused: cn=replicator,... already exists on this node but the identity ACL is not installed` | `scripts/replication-identity.sh retire --yes`, then restart. |
 
 The chart adds its own render-time refusals, for example

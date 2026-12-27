@@ -87,9 +87,9 @@ gh attestation verify oci://ghcr.io/dasomel/ldapium-ui:<version> --repo dasomel/
 게시된 chart를 실제로 설치해 `helm test`까지 수행합니다. 렌더링된 template이 곧 동작하는 릴리스는 아닙니다. `helm test`는 실행 중인 서버에 overlay가 실제로 로드되었는지 확인하는 검사이며, overlay가 빠져도 slapd는 기동합니다.
 
 ```bash
+printf 'auth:\n  adminPassword: "%s"\n' "$(openssl rand -base64 24)" |
 helm install smoke oci://ghcr.io/dasomel/charts/ldapium --version <version> \
-  --namespace smoke --create-namespace \
-  --set auth.adminPassword="$(openssl rand -base64 24)"
+  --namespace smoke --create-namespace -f -
 helm test smoke --namespace smoke --logs
 helm uninstall smoke --namespace smoke && kubectl delete ns smoke
 ```

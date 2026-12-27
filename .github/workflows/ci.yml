@@ -566,6 +566,10 @@ jobs:
       # no cluster needed, see the script's own header for what it does and
       # does not cover.
       - run: ./scripts/test/test-export-audit-log.sh
+      - run: ./scripts/test/test-backup-umask.sh
+      - run: ./scripts/test/test-ldap-password-argv.sh
+      - run: ./scripts/test/test-credential-redaction.sh
+      - run: ./scripts/test/test-keycloak-local.sh
       - run: ./scripts/test/test-ship-audit-log.sh
       # Fixture-based unit test for entry data drift detection (#121).
       - run: ./scripts/test/test-detect-entry-drift.sh

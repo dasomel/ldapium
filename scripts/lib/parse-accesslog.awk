@@ -44,7 +44,15 @@ BEGIN { t=""; session=""; actor=""; dn=""; filt=""; result=""; is_bind=0 }
 # Covers the realistic case (a DN or filter needing base64 for a stray byte,
 # not for holding multiple lines of content) without the complexity of a
 # full multi-line read for a shape reqDN/reqFilter are not expected to take.
+# enc is untrusted log text and ends up inside a shell command line, so
+# anything outside the base64 alphabet is refused (never printed). Decoding
+# in awk itself is avoided on purpose: printf "%c" of a byte above 127 is
+# locale- and implementation-dependent, which would corrupt UTF-8 DNs.
 function b64dec(enc,    cmd, decoded) {
+  if (enc !~ /^[A-Za-z0-9+\/]*=*$/) {
+    print "parse-accesslog.awk: ignoring a value that is not base64" > "/dev/stderr"
+    return ""
+  }
   cmd = "printf %s '" enc "' | base64 -d 2>/dev/null"
   decoded = ""
   cmd | getline decoded

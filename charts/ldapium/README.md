@@ -75,7 +75,8 @@ original password via `auth.existingSecret`/`auth.adminPassword`.
   `dc=example,dc=org` — it sets `ldap.rootDN=dc=example` and then parses
   `dc=org` as a second, unrelated key=value pair (which usually fails to
   parse as a key at all, or silently sets a garbage key). Escape the comma
-  (`--set ldap.rootDN=dc=example\,dc=org`) or, better, put DN-shaped values
+  and quote the argument, or the shell drops the backslash
+  (`--set 'ldap.rootDN=dc=example\,dc=org'`), or, better, put DN-shaped values
   in a `-f values.yaml` file instead of `--set` — this was hit for real and
   put a bad value into a release.
 - **`helm install --wait` hangs on a healthy release when `backup.enabled`
@@ -1002,6 +1003,10 @@ live in [`docs/audit-event-schema.md`](../../docs/audit-event-schema.md);
 `--legacy` reproduces the pre-envelope flat shape for scripts that want it,
 but is not a byte-for-byte compatibility guarantee — see that document
 before relying on it.
+
+The export is not proof against forged lines: its `auditlog` and replication
+records come from the same log stream as slapd's own debug text
+([known limit](../../docs/audit-event-schema.md#known-limit-the-export-is-not-proof-against-forged-lines)).
 
 On a replicated install this iterates every pod for the same reason the
 extraction procedure above does: each provider only has the events it
