@@ -17,6 +17,7 @@ container `ui`.
 - [Server start-up and configuration validation](#server-start-up-and-configuration-validation)
 - [TLS](#tls)
 - [Replication](#replication)
+- [LDAP transactions](#ldap-transactions)
 - [Backup, verify and restore](#backup-verify-and-restore)
 - [UI login, SSO and `UI_BASE_PATH`](#ui-login-sso-and-ui_base_path)
 - [HTTP API errors](#http-api-errors)
@@ -763,6 +764,45 @@ The chart adds its own render-time refusals, for example
 and `replication.existingSecret is dedicated-only; remove it when rolling back identity to
 admin/prepare`. This mode is effective but not yet a supported production mode; read the
 status in [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) before using it.
+
+## LDAP transactions
+
+**A client gets result 53, `backend doesn't support transactions`.**
+
+- Cause: the client sends its changes inside an LDAP transaction (RFC 5805, for
+  example `ldapmodify -E txn=commit`). This image refuses them
+  ([why](../image/README.md#ldap-transactions-are-refused)). Nothing was changed.
+- Fix: send ordinary changes (drop `-E txn=...`, or turn transactions off in the
+  client). They are applied one by one, so the client must handle a failure in the
+  middle of a batch.
+
+**Transactions were used on an image that accepted them** (0.4.1 and older). A failed
+one, or a successful one that mixed several kinds of change, may have left wrong data
+that a restart does not repair.
+
+1. Find out whether they were used, as far back as the server logs go (`TXN START`,
+   `TXN END`):
+   `docker logs <container> 2>&1 | grep ' TXN '` or
+   `kubectl -n <ns> logs <pod> -c openldap | grep ' TXN '`. No match does not prove
+   that none were sent. The audit log shows the changes of a failed transaction as if
+   they had happened, so do not use it to decide what the data should be.
+2. Replicated: stop writes, [compare the nodes](#compare-the-nodes) and
+   [repair](#repair) the differences.
+3. Every setup, **standalone too**: after a failed transaction with deletes or renames,
+   `member`, `owner` or `manager` values may be removed or changed. This lists values
+   that name no entry (set `BASE`; on Kubernetes use
+   `kubectl -n <ns> exec <pod> -c openldap --` instead of `docker exec <container>`):
+
+   ```bash
+   docker exec <container> slapcat -b "$BASE" -o ldif-wrap=no | awk '
+     /^dn: / { dn = substr($0, 5); have[tolower(dn)] = 1; next }
+     /^(member|owner|manager): / { v = substr($0, length($1) + 2); n++; to[n] = tolower(v); line[n] = dn " | " $1 " " v }
+     END { for (i = 1; i <= n; i++) if (!(to[i] in have)) print line[i] }'
+   ```
+
+   Check each line by hand: a value may point outside this directory or differ only in
+   spacing, and base64 values (`::`) are not checked. A **removed** value cannot be seen
+   this way; compare the groups with a backup made before the transaction.
 
 ## Backup, verify and restore
 

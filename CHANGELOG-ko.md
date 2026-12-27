@@ -8,6 +8,18 @@ English | **한국어**
 
 ## [Unreleased]
 
+### 변경
+
+- **호환되지 않는 변경: 서버가 LDAP 트랜잭션을 거부합니다**
+  ([#560](https://github.com/dasomel/ldapium/issues/560)). RFC 5805 트랜잭션 안에서 보낸 변경(예:
+  `ldapmodify -E txn=commit`)은 이제 결과 코드 53을 받고 아무것도 바뀌지 않습니다. 단독 구성과 기존
+  볼륨에도 적용됩니다. 트랜잭션 없이 일반 변경을 보내십시오. 이전에는 실패한 트랜잭션의 변경이 다른
+  노드에 남았고, 단독 서버에서도 그룹 참조가 지워지거나 바뀔 수 있었습니다. root DSE에는 트랜잭션
+  연산이 더 이상 표시되지 않습니다. 이미지에는 네 번째 패치
+  `image/patches/openldap-2.6.16-no-transactions.patch`가 포함됩니다. 이전 이미지를 쓰는 노드는 여전히
+  트랜잭션을 받습니다. 이미 손상된 데이터는 복구하지 않습니다.
+  [LDAP transactions](docs/troubleshooting.md#ldap-transactions)를 참고하십시오.
+
 ## [0.4.1] — 2026-12-28
 
 0.4.0의 데이터 안전 및 보안 업데이트이며 새 설정은 없습니다. `appVersion`은 `2.6.16` 그대로입니다.
