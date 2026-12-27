@@ -130,8 +130,19 @@ strip_noise() {
 # restart (which regenerates the *whole* olcSyncrepl line the same as any
 # other redeploy), not a hand-edit of cn=config, which is the only kind of
 # change this script exists to catch.
+# ldapsearch writes a value that is not ASCII in base64: decoded first, so that
+# a change of the other settings on that line still shows.
 redact_secrets() {
-  LC_ALL=C sed -E -f "$(dirname "$0")/lib/redact-syncrepl.sed"
+  local line plain
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      'olcSyncrepl:: '*)
+        if plain=$(printf '%s' "${line#olcSyncrepl:: }" | base64 -d 2>/dev/null); then
+          line="olcSyncrepl: ${plain//$'\n'/ }"
+        fi ;;
+    esac
+    printf '%s\n' "$line"
+  done | LC_ALL=C sed -E -f "$(dirname "$0")/lib/redact-syncrepl.sed"
 }
 
 # Prints one pod's cn=config, body only: the "# pod:" section marker the
@@ -173,11 +184,12 @@ case "$mode" in
       # Extract just this pod's section from the baseline (bounded by the
       # next "# pod:" marker or EOF) so a multi-pod baseline file compares
       # like-for-like rather than diffing the whole file against one pod.
+      # Redacted as well: a baseline of an earlier version can hold a password.
       baseline_section=$(awk -v marker="# pod: ${pod}" '
         $0 == marker { found=1; next }
         found && /^# pod: / { exit }
         found { print }
-      ' "$baseline_file")
+      ' "$baseline_file" | redact_secrets)
       if [ -z "$baseline_section" ]; then
         echo "::error:: no baseline section found for ${pod} in ${baseline_file}" >&2
         drift=1

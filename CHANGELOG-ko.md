@@ -96,8 +96,8 @@ English | **한국어**
   (macOS에서는 실행이 중간에 중단됐습니다). 이런 바이트는 이제 `\udc80`-`\udcff`로 표시되므로,
   이를 읽는 쪽은 짝 없는 surrogate를 허용하거나 치환해야 합니다.
 - `detect-config-drift.sh`와 `export-incident-evidence.sh`의 출력에 복제 비밀번호가 남을 수 있던 문제를
-  고쳤습니다. 큰따옴표가 있으면 일부가, ASCII가 아닌 문자가 있으면 전체가 남을 수 있었습니다. 이전 버전으로 만든
-  기준 파일과 증적은 공유하기 전에 확인하십시오.
+  고쳤습니다. 큰따옴표가 있으면 일부가, ASCII가 아닌 문자가 있으면 전체가 남을 수 있었습니다. 기준 파일은 새로 만들고
+  예전 것은 지우십시오. 이전 버전으로 만든 증적은 공유하기 전에 확인하십시오.
 - `detect-config-drift.sh`, e2e LDAPS probe, `bench-replication.sh`가 관리자 비밀번호를 명령줄에 넘기지
   않습니다. `detect-config-drift.sh`는 이제 `sh -c` 없이 `kubectl exec -i`를 사용합니다.
 - chart의 백업 CronJob이 파일을 소유자 전용으로 만듭니다. 복원 파드는 같은 uid(999)나 root로 실행되어

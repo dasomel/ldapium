@@ -96,7 +96,8 @@ printf 'ldapsearch %s\n' "$*" >> "$STUB_DIR/argv"
 case " $* " in
   *' -y /dev/stdin '*) cat > "$STUB_DIR/stdin" ;;
 esac
-printf 'dn: cn=config\ncn: config\nentryUUID: %s\nolcSyncrepl: credentials="repl-value"\n' "$RANDOM"
+printf 'dn: cn=config\ncn: config\nentryUUID: %s\n' "$RANDOM"
+cat "$STUB_DIR/syncrepl" 2>/dev/null || printf 'olcSyncrepl: credentials="repl-value"\n'
 STUB
 chmod +x "${drift}/bin/kubectl" "${drift}/pod/ldapsearch" "${drift}/scripts/"*.sh
 drift_run() {
@@ -109,6 +110,40 @@ if drift_run --baseline >"${drift}/baseline" 2>"${drift}/err" \
   ok "detect-config-drift.sh takes a baseline and checks it with a quoted, spaced, UTF-8 password"
 else
   bad "detect-config-drift.sh failed with a quoted, spaced, UTF-8 password"
+fi
+# The stored line can hold the password in a baseline of an earlier version, and
+# --check prints its lines. $1 = line in the baseline, $2 = line on the server.
+syncrepl_check() {
+  printf '%s\n' "$2" > "${drift}/syncrepl"
+  awk -v new="$1" '/^olcSyncrepl/ { print new; next } { print }' "${drift}/baseline" > "${drift}/old"
+  drift_run --check "${drift}/old" >"${drift}/check" 2>&1
+}
+b64() { printf 'olcSyncrepl:: %s' "$(printf '%s' "$1" | base64 | tr -d '\n')"; }
+plain='credentials="OLDMARK" searchbase="dc=x"'
+quote='credentials="OLD"OLDMARK" searchbase="dc=x"'
+utf8='credentials="OLDMARK비" searchbase="dc=x"'
+leak="OLDMARK|비|$(printf '%s' "$utf8" | base64 | cut -c1-20)"
+same() { # name, baseline line, server line
+  if syncrepl_check "$2" "$3" && ! grep -qE "$leak" "${drift}/check"; then ok "old baseline, $1: no drift, nothing printed"
+  else bad "old baseline, $1: drift reported or password printed"; fi
+}
+same "plain password" 'olcSyncrepl: credentials="<redacted>" searchbase="dc=x"' "olcSyncrepl: $plain"
+same "password with a quote" 'olcSyncrepl: credentials="<redacted>"OLDMARK" searchbase="dc=x"' "olcSyncrepl: $quote"
+same "password that is not ASCII" "$(b64 "$utf8")" "$(b64 "$utf8")"
+changed() { # name, baseline line, server line
+  if ! syncrepl_check "$2" "$3" && grep -q 'drift detected' "${drift}/check" \
+     && ! grep -qE "$leak" "${drift}/check"; then ok "$1 is reported without the password"
+  else bad "$1 is missed, or the password is printed"; fi
+}
+changed "a setting inserted behind the password" "olcSyncrepl: $plain" \
+  'olcSyncrepl: credentials="OLDMARK" tls_reqcert="never" searchbase="dc=x"'
+changed "a changed setting on a base64 line" "$(b64 "$utf8")" "$(b64 "${utf8/dc=x/dc=y}")"
+rm "${drift}/syncrepl"
+sed 's/^cn: config$/cn: changed/' "${drift}/baseline" > "${drift}/old"
+if drift_run --check "${drift}/old" >"${drift}/check" 2>&1; then
+  bad "detect-config-drift.sh misses a real change"
+else
+  ok "detect-config-drift.sh still reports a real change"
 fi
 if [ -e "$marker" ]; then
   bad "the password escaped into the pod's shell (marker created)"

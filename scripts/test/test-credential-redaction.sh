@@ -13,9 +13,15 @@ check() { # name, input line, expected output
 head='olcSyncrepl: {0}rid=002 provider=ldap://n2 binddn="cn=a" '
 tail=' searchbase="dc=example,dc=org" type=refreshAndPersist'
 want="${head}credentials=\"<redacted>\"${tail}"
+quoted="${head}credentials=\"<redacted, holds a double quote>\"${tail}"
 check "plain password" "${head}credentials=\"MARK\"${tail}" "$want"
-check "password with a double quote" "${head}credentials=\"MARK\"MARK\"${tail}" "$want"
-check "password that looks like another key" "${head}credentials=\"MARK\" tls=MARK\"${tail}" "$want"
+check "password with a double quote" "${head}credentials=\"MARK\"MARK\"${tail}" "$quoted"
+check "password that looks like another key" "${head}credentials=\"MARK\" tls=MARK\"${tail}" "$quoted"
+check "setting inserted behind the password" "${head}credentials=\"MARK\" tls_reqcert=never searchbase=\"x\"" \
+  "${head}credentials=<redacted>"
+check "quoted setting inserted behind the password" "${head}credentials=\"MARK\" tls_reqcert=\"never\"${tail}" "$quoted"
+check "redacting twice, plain" "$want" "$want"
+check "redacting twice, quote" "$quoted" "$quoted"
 check "password bytes that are not UTF-8" "${head}credentials=\"MARK"$'\xff'"MARK\"${tail}" "$want"
 check "password in the last position" "${head}credentials=\"MARK\"MARK\"" "${head}credentials=<redacted>"
 check "unquoted password" "${head}credentials=MARK" "${head}credentials=<redacted>"

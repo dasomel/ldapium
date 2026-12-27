@@ -532,11 +532,15 @@ build_replication() {
   # image/entrypoint.sh) — stripped here, before anything derived from this
   # file is quoted into replication.json, not left to the blanket
   # redact_file pass alone.
-  # If that fails, nothing is kept rather than the unredacted text.
-  LC_ALL=C sed -E -f "$(dirname "$0")/lib/redact-syncrepl.sed" "$raw" > "${raw}.redacted" 2>/dev/null || : > "${raw}.redacted"
+  # If that fails, the section is unavailable rather than unredacted.
+  local why="no replication data (no --replication-ldif and no live read succeeded)"
+  LC_ALL=C sed -E -f "$(dirname "$0")/lib/redact-syncrepl.sed" "$raw" > "${raw}.redacted" 2>/dev/null || {
+    why="replication data could not be redacted"
+    : > "$raw"
+  }
 
   if [ ! -s "$raw" ]; then
-    jq -n --arg base "$root_dn" '{status: "unavailable", base: $base, reason: "no replication data (no --replication-ldif and no live read succeeded)"}' \
+    jq -n --arg base "$root_dn" --arg why "$why" '{status: "unavailable", base: $base, reason: $why}' \
       | jq -S . > "$out"
     write_section replication replication.json
     return 0

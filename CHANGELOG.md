@@ -106,8 +106,8 @@ Details:
   not UTF-8 (on macOS the run aborted part-way). Each such byte now appears as `\udc80`-`\udcff`;
   consumers must accept or replace lone surrogates.
 - `detect-config-drift.sh` and `export-incident-evidence.sh` could leave a part of the replication
-  password in their output when it contains a double quote, or all of it when it is not ASCII. Check
-  baselines and evidence from earlier versions before you share them.
+  password in their output when it contains a double quote, or all of it when it is not ASCII. Take
+  new baselines and delete the old ones; check evidence from earlier versions before you share it.
 - `detect-config-drift.sh`, the e2e LDAPS probe and `bench-replication.sh` no longer put the admin
   password on a command line; `detect-config-drift.sh` now runs `kubectl exec -i` without `sh -c`.
 - The chart's backup CronJob creates its files owner-only. Restore pods run as the same uid (999)
