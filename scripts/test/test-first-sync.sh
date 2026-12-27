@@ -32,7 +32,7 @@ tpl="${prefix}-tpl-$$"
 ldapi="ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi"
 override=/var/lib/openldap/run/confirm-first-sync
 tmp="$(mktemp -d)"
-all_cells="kill1 stop1 kill2 stop2 clientops noise bounce shortpeer unlisted unseen unnamed older nocsn flapping flapgap restricted twodedicated gate badstate maplimit renamed hidden renamecopy peerglue endlessrename busy pwfile rejectedadmin behindpeer behinddown crowded skew shrink empty2 empty4 lost frozen lag override two atdone restarts legacy legacykill legacyrefuse legacywait standalone dedicated tls grow marker notready"
+all_cells="kill1 stop1 kill2 stop2 clientops noise bounce shortpeer unlisted unseen unnamed older nocsn flapping flapgap restricted twodedicated gate badstate maplimit renamed hidden renamecopy peerglue endlessrename busy pwfile rejectedadmin behindpeer behinddown crowded skew shrink empty2 empty4 lost frozen lag override two atdone restarts legacy legacykill legacyrefuse legacywait standalone dedicated tls grow marker notready earlystop"
 fail=0
 scheme=ldap
 port=389
@@ -52,7 +52,7 @@ cleanup() {
   local c
   # shellcheck disable=SC2030,SC2031 # each cell renames its resources in its own subshell
   for c in $all_cells tpl; do (prefix="${root_prefix}-$c"; reset); done
-  for c in $all_cells; do docker volume rm -f "${root_prefix}-$c-certs-$$" >/dev/null 2>&1 || true; done
+  for c in $all_cells; do docker volume rm -f "${root_prefix}-$c-certs-$$" "${root_prefix}-$c-slow-$$" >/dev/null 2>&1 || true; done
   docker volume rm -f "$tpl" >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
   rm -rf "$tmp"
@@ -1987,6 +1987,40 @@ cell_notready() {
   docker start "$(node 3)" >/dev/null
   serving 3
   if ready_becomes 2 no 30; then ok "every peer answers again: not ready"; else bad "every peer answers again: still ready"; fi
+}
+
+# #552: a temporary slapd that is stopped before it has exec'd. The child then is a copy of
+# the entrypoint's shell, and a TERM that shell catches is gone after the exec: slapd ran on,
+# the entrypoint waited for it for ever and the node stayed closed without a log line. The
+# window is a few milliseconds, so it is widened here: the closed slapd without a consumer
+# (the one that answers while the copy is flushed) starts as a shell of the same name that
+# catches TERM for 8 s before it execs, and `sync` is slow enough for the stop to fall
+# inside. Every peer answers throughout: no request is what hangs.
+cell_earlystop() {
+  local slow="${prefix}-slow-$$"
+  cluster_without 2
+  docker volume create "$slow" >/dev/null
+  docker run --rm -i --user 0 --entrypoint sh -v "$slow:/slow" "$image" -s <<'SLOW'
+cat > /slow/slapd <<'W'
+#!/bin/sh
+case "$*" in
+  *"-F /tmp/"*)
+    if ! grep -qr '^olcSyncrepl' "$2"; then
+      printf 'entrypoint.sh' > /proc/$$/comm
+      trap 'echo "earlystop: a TERM was caught before the exec" >&2' TERM
+      echo "earlystop: slapd start delayed" >&2
+      sleep 8
+    fi ;;
+esac
+exec /usr/local/sbin/slapd "$@"
+W
+printf '#!/bin/sh\nsleep 1\nexec /usr/bin/sync "$@"\n' > /slow/sync
+chmod 755 /slow/slapd /slow/sync
+SLOW
+  start 2 -v "$slow:/slow:ro" -e PATH=/slow:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  if serving 2 150; then ok "a temporary slapd stopped before its exec: the node still opens"; fi
+  occurred 2 "earlystop: slapd start delayed" "the closed slapd was slow to start"
+  occurred 2 "first synchronisation complete" "the first copy finished"
 }
 
 docker network create "$net" >/dev/null
