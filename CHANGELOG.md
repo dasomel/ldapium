@@ -16,8 +16,8 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   complete, without a log line, until its container was restarted (#552). The signal that stops
   a temporary slapd was lost when it arrived within milliseconds of that slapd's start. 0.4.0 is
   affected ([what to do](docs/troubleshooting.md#an-unfinished-first-synchronisation)). In 0.3.3 a
-  container stopped at that moment of its very first start could be killed and then refuse to
-  start again.
+  container with seed files, stopped at that moment of its very first start, could be killed
+  and then refuse to start again.
 
 ## [0.4.0] — 2026-12-27
 
