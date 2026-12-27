@@ -21,9 +21,14 @@ published=keycloak-local-only-pw-1
 
 mkdir "${work}/bin"
 printf '#!/bin/sh\nexit 0\n' > "${work}/bin/curl"
+# Host tools the helper may hand data to: record their arguments too.
+real_jq=$(command -v jq) || { echo "jq is required" >&2; exit 1; }
+# shellcheck disable=SC2016 # $* and $STUB_DIR belong to the generated stub.
+printf '#!/bin/sh\nprintf "jq %%s\\n" "$*" >> "$STUB_DIR/argv"\nexec %s "$@"\n' "$real_jq" > "${work}/bin/jq"
 cat > "${work}/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 s="$STUB_DIR"
+printf 'docker %s\n' "$*" >> "$s/argv"
 case "$1" in
   inspect) case "$*" in *Running*) echo true ;; *) echo 'ldapium-local ' ;; esac; exit 0 ;;
   network) exit 0 ;;
@@ -32,8 +37,10 @@ case "$*" in
   *printenv\ LDAP_ADMIN_PASSWORD) echo admin-pw; exit 0 ;;
   *printenv*) exit 0 ;;
   *kcadm.sh*)
-    printf '%s\n' "$*" >> "$s/kcadm"
+    case "$*" in *'-f -'*) cat >> "$s/kcbody" ;; esac
     case "$*" in
+      *'get components/p1'*)
+        echo '{"id":"p1","name":"ldapium","config":{"editMode":["READ_ONLY"],"bindCredential":["**********"],"custom":["kept"]}}' ;;
       *'get realms/'*) [ -e "$s/realm" ] ;;
       *'create realms'*) : > "$s/realm" ;;
       *'get components'*parent=*) echo '[{"id":"m1","providerId":"group-ldap-mapper"}]' ;;
@@ -78,16 +85,35 @@ if [ "$first" != "$published" ] && [ "${#first}" -ge 24 ]; then
 else
   bad "the bind account password is published or short"
 fi
-if grep -qF "bindCredential=[\"${first}\"]" "$fresh/kcadm"; then
+# given <dir> <password>: Keycloak received it, in a request body.
+given() { [ -f "$1/kcbody" ] && grep -qF "\"$2\"" "$1/kcbody"; }
+# in_argv <dir> <password>
+in_argv() { grep -qF -- "$2" "$1/argv"; }
+if in_argv "$fresh" "$first"; then
+  bad "the first up put the password on a command line"
+else
+  ok "the first up puts the password on no command line"
+fi
+if given "$fresh" "$first"; then
   ok "Keycloak is configured with that password"
 else
   bad "Keycloak was not given the account's password"
 fi
 
-: > "$fresh/kcadm"
+: > "$fresh/kcbody"
 up "$fresh" || { bad "second up failed"; cat "$fresh/out" >&2; }
 second=$(cat "$fresh/svcpw")
-if [ "$second" != "$first" ] && grep -qF "bindCredential=[\"${second}\"]" "$fresh/kcadm"; then
+if in_argv "$fresh" "$second"; then
+  bad "a repeated up put the password on a command line"
+else
+  ok "a repeated up puts the password on no command line"
+fi
+if grep -qF '"kept"' "$fresh/kcbody" && grep -qF '"editMode"' "$fresh/kcbody"; then
+  ok "a repeated up keeps the provider's other settings"
+else
+  bad "a repeated up dropped provider settings"
+fi
+if [ "$second" != "$first" ] && given "$fresh" "$second"; then
   ok "a repeated up rotates the password and updates the existing realm"
 else
   bad "a repeated up left Keycloak and the directory out of step or did not rotate"

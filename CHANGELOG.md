@@ -65,6 +65,8 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ### Security
 
+- The local Keycloak helper sends the bind DN password to `kcadm.sh` in a request body on stdin,
+  not as a command-line argument.
 - The local Keycloak helper gives `cn=keycloak-svc` a new random password on every `up` instead of
   a fixed one from this repository, and replaces that fixed password on an account it created
   earlier. A directory where `up` is not run again keeps it: delete the entry.

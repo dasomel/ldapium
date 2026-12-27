@@ -41,6 +41,9 @@ SVC_DESC="Read-only bind identity for the local Keycloak LDAP federation (dev he
 usage() { echo "usage: $0 up|down|status" >&2; exit 2; }
 die() { echo "ERROR: $*" >&2; exit 1; }
 kca() { docker exec "$KC_CONTAINER" /opt/keycloak/bin/kcadm.sh "$@"; }
+# For request bodies (`-f -`): anything carrying the bind DN password goes this
+# way, never as a `-s` argument that process lists would show.
+kca_stdin() { docker exec -i "$KC_CONTAINER" /opt/keycloak/bin/kcadm.sh "$@"; }
 running() { [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null || true)" = true ]; }
 
 ldap_env() { docker exec "$LDAP_CONTAINER" printenv "$1" 2>/dev/null || true; }
@@ -155,10 +158,14 @@ configure_federation() {
     [ -n "$existing_ldap" ] || die "realm ${REALM} has no LDAP provider"
     existing_groups=$(kca get components -r "$REALM" -q parent="$existing_ldap" --fields id,providerId | jq -r '.[] | select(.providerId == "group-ldap-mapper") | .id')
     [ -n "$existing_groups" ] || die "realm ${REALM} has no LDAP group mapper"
-    kca update "components/${existing_ldap}" -r "$REALM" \
-      -s "config.connectionUrl=[\"ldap://${LDAP_CONTAINER}:389\"]" \
-      -s "config.usersDn=[\"ou=people,${FEDERATION_BASE}\"]" \
-      -s "config.bindCredential=[\"${SVC_PW}\"]" >/dev/null
+    # Send the whole representation back (no --merge): every other setting is
+    # what the server returned. jq takes the password from the environment.
+    local provider
+    provider=$(kca get "components/${existing_ldap}" -r "$REALM")
+    provider=$(printf '%s' "$provider" | SVC_PW="$SVC_PW" \
+      jq --arg url "ldap://${LDAP_CONTAINER}:389" --arg users "ou=people,${FEDERATION_BASE}" \
+        '.config.connectionUrl = [$url] | .config.usersDn = [$users] | .config.bindCredential = [env.SVC_PW]')
+    printf '%s\n' "$provider" | kca_stdin update "components/${existing_ldap}" -r "$REALM" -f - >/dev/null
     kca update "components/${existing_groups}" -r "$REALM" \
       -s "config.\"groups.dn\"=[\"ou=groups,${FEDERATION_BASE}\"]" >/dev/null
     kca create clear-user-cache -r "$REALM" >/dev/null
@@ -168,20 +175,34 @@ configure_federation() {
   fi
   kca create realms -s id="$REALM" -s realm="$REALM" -s enabled=true >/dev/null 2>&1
   local ldap_id cid
-  ldap_id=$(kca create components -r "$REALM" -i \
-    -s name=ldapium -s providerId=ldap \
-    -s providerType=org.keycloak.storage.UserStorageProvider -s parentId="$REALM" \
-    -s 'config.enabled=["true"]' -s 'config.vendor=["other"]' \
-    -s "config.connectionUrl=[\"ldap://${LDAP_CONTAINER}:389\"]" \
-    -s "config.usersDn=[\"ou=people,${FEDERATION_BASE}\"]" \
-    -s 'config.authType=["simple"]' \
-    -s "config.bindDn=[\"${SVC_DN}\"]" -s "config.bindCredential=[\"${SVC_PW}\"]" \
-    -s 'config.editMode=["READ_ONLY"]' \
-    -s 'config.usernameLDAPAttribute=["uid"]' -s 'config.rdnLDAPAttribute=["uid"]' \
-    -s 'config.uuidLDAPAttribute=["entryUUID"]' -s 'config.userObjectClasses=["inetOrgPerson"]' \
-    -s 'config.searchScope=["2"]' -s 'config.pagination=["true"]' \
-    -s 'config.importEnabled=["true"]' -s 'config.syncRegistrations=["false"]' \
-    -s 'config.trustEmail=["true"]')
+  ldap_id=$(kca_stdin create components -r "$REALM" -i -f - <<EOF
+{
+  "name": "ldapium",
+  "providerId": "ldap",
+  "providerType": "org.keycloak.storage.UserStorageProvider",
+  "parentId": "${REALM}",
+  "config": {
+    "enabled": ["true"],
+    "vendor": ["other"],
+    "connectionUrl": ["ldap://${LDAP_CONTAINER}:389"],
+    "usersDn": ["ou=people,${FEDERATION_BASE}"],
+    "authType": ["simple"],
+    "bindDn": ["${SVC_DN}"],
+    "bindCredential": ["${SVC_PW}"],
+    "editMode": ["READ_ONLY"],
+    "usernameLDAPAttribute": ["uid"],
+    "rdnLDAPAttribute": ["uid"],
+    "uuidLDAPAttribute": ["entryUUID"],
+    "userObjectClasses": ["inetOrgPerson"],
+    "searchScope": ["2"],
+    "pagination": ["true"],
+    "importEnabled": ["true"],
+    "syncRegistrations": ["false"],
+    "trustEmail": ["true"]
+  }
+}
+EOF
+  )
   kca create components -r "$REALM" \
     -s name=groups -s providerId=group-ldap-mapper \
     -s providerType=org.keycloak.storage.ldap.mappers.LDAPStorageMapper -s parentId="$ldap_id" \
