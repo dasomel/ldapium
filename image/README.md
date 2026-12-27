@@ -897,16 +897,16 @@ is not affected until its next restart. To recover:
 1. Start the refusing node on the same volumes with
    `LDAP_REPLICATION_IDENTITY=admin`, without `LDAP_REPLICATION_PASSWORD(_FILE)`
    (it would be sent with the admin DN and the peers would reject it).
-2. Delete the values there or on any running node, and wait until the search
-   above returns nothing **on the node you are recovering**. Deleting them on
-   the other nodes is not enough while this node is stopped: it keeps its own
-   copy and refuses again.
+2. Delete the values **on the node you are recovering**, and repeat the search
+   above there until it returns nothing. Do this even if you already deleted them
+   on another node: do not rely on replication to deliver the delete. Then run the
+   search on every other node and delete what is left there too.
 3. Replace the ACL rule if you have not, then start the node in its previous
    mode again.
 
-If every node refuses, start each one in `admin` the same way, delete once, check
-every node, then switch them back one at a time. These steps were run on two
-containers. The chart equivalent (`replication.identity=admin` with no
+If every node refuses, start each one in `admin` the same way, delete on every
+node that still returns a value, check every node, then switch them back one at a
+time. These steps were run on two containers. The chart equivalent (`replication.identity=admin` with no
 `replication.existingSecret`, which applies to all pods) has not been run on a
 cluster.
 
