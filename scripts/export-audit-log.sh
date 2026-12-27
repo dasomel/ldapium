@@ -218,15 +218,15 @@ if [ "$want_writes" = 1 ]; then
     # no `date` binary (pure string reformatting), but epoch-to-calendar does,
     # and this script's own history already flagged GNU-vs-BSD `date` as a
     # portability risk; Python's stdlib sidesteps it entirely.
-    printf '%s\n' "$container_log" | awk -v pod="$pod" -f "${lib_dir}/parse-auditlog.awk"
+    printf '%s\n' "$container_log" | LC_ALL=C awk -v pod="$pod" -f "${lib_dir}/parse-auditlog.awk"
 
     # `CSN too old, ignoring` also marks ordinary relay duplicates, so leave
     # this undeduplicated evidence intact rather than guessing which records
     # lost data. --writes-only owns it because it comes from this exact log
     # fetch; a third selector would imply a certainty the stream cannot offer.
     printf '%s\n' "$container_log" \
-      | grep -E 'do_syncrep2: rid=[0-9]+ CSN too old, ignoring [^ ]+ \(.*\)$' \
-      | awk -v pod="$pod" -f "${lib_dir}/parse-replication-conflict.awk" || true
+      | LC_ALL=C grep -E 'do_syncrep2: rid=[0-9]+ CSN too old, ignoring [^ ]+ \(.*\)$' \
+      | LC_ALL=C awk -v pod="$pod" -f "${lib_dir}/parse-replication-conflict.awk" || true
   done
 fi
 
@@ -262,7 +262,7 @@ if [ "$want_reads" = 1 ]; then
       # the closest thing this overlay has to a request/session id, though
       # it resets across a slapd restart so it is not cross-restart-unique
       # on its own (the correlationId derivation pairs it with reqStart).
-      printf '%s\n' "$out" | awk -v pod="$pod" -f "${lib_dir}/parse-accesslog.awk"
+      printf '%s\n' "$out" | LC_ALL=C awk -v pod="$pod" -f "${lib_dir}/parse-accesslog.awk"
     done
   fi
 fi
@@ -275,6 +275,11 @@ fi
 if [ "$chain" = 1 ]; then
   norm_flags+=(--chain)
 fi
+
+# Log and directory text is client-chosen bytes. The text tools above run with
+# LC_ALL=C and the Python stages take stdin as surrogateescape, so bytes that are
+# not UTF-8 cost no record; valid UTF-8 comes out unchanged.
+export PYTHONIOENCODING=utf-8:surrogateescape
 
 run_export \
   | python3 "${lib_dir}/resolve-conflict-objectid.py" --namespace "$ns" --statefulset "$sts" --replicas "$replicas" --admin-dn "$admin_dn" \

@@ -65,6 +65,8 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ### Security
 
+- `export-audit-log.sh` no longer loses records when the log or the accesslog holds bytes that are
+  not UTF-8 (on macOS the run aborted part-way).
 - `detect-config-drift.sh`, the e2e LDAPS probe and `bench-replication.sh` no longer put the admin
   password on a command line; `detect-config-drift.sh` now runs `kubectl exec -i` without `sh -c`.
 - The chart's backup CronJob creates its files owner-only. Restore pods run as the same uid (999)
