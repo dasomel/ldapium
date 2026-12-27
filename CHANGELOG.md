@@ -65,6 +65,10 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ### Security
 
+- `scripts/backup.sh` and `scripts/export-incident-evidence.sh` now create their output with
+  `umask 077` also when `--password-file` is used (or no password is needed). The files are
+  readable by their owner only: run verification, shipping and restore as that user or root, and
+  run `chmod -R go-rwx` once on output from earlier runs.
 - The audit export parsers now refuse a base64 value containing anything outside the base64
   alphabet before decoding it (`scripts/lib/parse-auditlog.awk`, `parse-accesslog.awk`). Output for
   valid input is unchanged.

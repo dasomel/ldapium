@@ -179,6 +179,10 @@ export LDAP_ADMIN_PASSWORD=...   # 또는 --password-file
 ./scripts/backup.sh -b dc=example,dc=org -o ./backups
 ```
 
+생성 파일은 비밀번호 해시를 담으므로 소유자만 읽을 수 있습니다. `verify-backup.sh`, 백업 반출 작업,
+복원은 같은 사용자나 root로 실행하십시오. 이전 실행이 만든 파일과 디렉터리는 권한이 그대로이므로
+`chmod -R go-rwx ./backups`를 한 번 실행하십시오.
+
 ## 폐쇄망 설치
 
 이미지, chart, SBOM, checksum은 `scripts/offline-bundle.sh`가 만든 하나의 디렉터리로 옮기고 `scripts/offline-install.sh`로 검증·설치합니다. `imagePullPolicy=Never`이므로 아카이브가 없으면 조용히 pull하지 않고 설치가 실패합니다. 절차는 `docs/air-gap.md`를 참고하십시오.

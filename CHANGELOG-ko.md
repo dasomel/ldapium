@@ -57,6 +57,10 @@ English | **한국어**
 
 ### Security
 
+- `scripts/backup.sh`와 `scripts/export-incident-evidence.sh`가 `--password-file`을 쓰거나
+  비밀번호가 필요 없는 경우에도 `umask 077`로 출력을 만듭니다. 생성 파일은 소유자만 읽을 수 있으므로
+  검증·반출·복원은 같은 사용자나 root로 실행하고, 이전 실행의 출력에는 `chmod -R go-rwx`를 한 번
+  실행하십시오.
 - audit export 파서(`scripts/lib/parse-auditlog.awk`, `parse-accesslog.awk`)가 base64 문자 집합을
   벗어난 값을 디코딩 전에 거부합니다. 정상 입력의 출력은 바뀌지 않습니다.
 - `openldap_exporter`를 v2.9.32(이전 v2.9.18)로 올려 서버 이미지의 바이너리에 `golang.org/x/net` v0.64.0

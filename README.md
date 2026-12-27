@@ -282,6 +282,11 @@ Run it from cron or a systemd timer on the host; `./scripts/backup.sh --help`
 covers every option (custom LDAP URL/port, retention, skipping the
 `cn=config` dump or the directory record).
 
+The files are created readable by their owner only (they hold password hashes),
+so run `verify-backup.sh`, shipping jobs and restores as that user or as root.
+Files and directories from earlier runs keep their old mode: tighten them once
+with `chmod -R go-rwx ./backups`.
+
 ## Air-gapped install
 
 Images, chart, SBOMs and checksums travel as one directory built by

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Back up an ldapium directory (data tree + cn=config) over the network.
 set -euo pipefail
+# Everything written here holds directory data or secrets: private however the
+# password is supplied.
+umask 077
 prog=$(basename "$0")
 usage() { cat <<EOF
 Usage: $prog -b ROOT_DN [options]
@@ -51,7 +54,6 @@ if [ -n "$password_file" ]; then
 else
   password="${!password_env:-}"
   [ -n "$password" ] || { echo "no admin password available" >&2; exit 1; }
-  umask 077
   pwfile=$(mktemp)
   printf '%s' "$password" > "$pwfile"
   cleanup_pwfile=1

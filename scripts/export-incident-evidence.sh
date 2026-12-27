@@ -45,6 +45,8 @@
 #     --audit-log-file fixtures/audit-tail.ndjson \
 #     --fixed-time 2026-09-03T00:00:00Z -o /tmp/out
 set -euo pipefail
+# The bundle is private however the password is supplied, or if none is needed.
+umask 077
 prog=$(basename "$0")
 
 usage() {
@@ -213,7 +215,6 @@ resolve_password() {
   fi
   local password="${!password_env:-}"
   [ -n "$password" ] || return 1
-  umask 077
   pwfile=$(mktemp)
   printf '%s' "$password" > "$pwfile"
   cleanup_pwfile=1
