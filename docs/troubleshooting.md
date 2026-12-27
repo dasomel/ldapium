@@ -64,9 +64,11 @@ that node). There is no fix yet.
    without comparing, and the chart has no setting to pause it: keep writes stopped for the
    whole rollout, then compare.
 
-A replication connection can also stall after a restart
+Up to release 0.3.3 a replication connection can also stall after a restart
 ([#526](https://github.com/dasomel/ldapium/issues/526)). That one shows: `contextCSN` differs
-and stays different. Stop writes, restart the node that is behind, then compare.
+and stays different. Stop writes, restart the node that is behind, then compare. Later images
+reconnect by themselves, except after a node was frozen
+([#546](https://github.com/dasomel/ldapium/issues/546)).
 
 ### Compare the nodes
 
