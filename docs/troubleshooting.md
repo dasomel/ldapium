@@ -494,7 +494,7 @@ Image behaviour: [image/README.md#replication](../image/README.md#replication).
 - What it misses: the same number of missing and extra entries on a node; entries whose
   attributes differ; a difference smaller than what is added or deleted within the window
   (10 minutes by default), until such writes pause; and any difference while a provider is
-  down or still behind. It is silent for pods of an older image (no metric). With ten or more
+  down, still behind, or reports no `contextCSN` metric for one of the serverIDs. It is silent for pods of an older image (no metric). With ten or more
   providers, writes of serverIDs 10-15 have no `contextCSN` metric, so a provider that is
   behind only on those may fire it. Silence is not proof that the nodes agree.
 - It fires late by design: about the window plus the hold time (15 minutes by default).
