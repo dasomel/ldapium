@@ -810,55 +810,20 @@ goes for add, replace and delete of its own `pwdReset`, `pwdStartTime`,
 `pwdEndTime` and `pwdAccountLockedTime` (#400).
 
 **Existing volumes keep their old ACL.** The rules are written at bootstrap
-only, so a volume created by an image before #399 still lets a user choose its
-own password policy after the upgrade. Insert the rule by hand, directly before
-the catch-all `to * by self write by users read by anonymous none` rule (its
-index `N` is `{2}`, or `{4}` with `LDAP_ANONYMOUS_READ_BASE`, plus any rules
-you prepended, e.g. the machine-account fragments), as `cn=admin,cn=config`:
+only and nothing changes them at start-up, so on a volume created by an image
+before 0.4.0 a user can still write some or all of the attributes of rule 3.
+Set the current rule by hand, on **every node** (`cn=config` is not replicated),
+as `cn=admin,cn=config`. First look at the rules a node has:
 
 ```sh
 ldapsearch -x -H ldap://<host> -D cn=admin,cn=config -W -o ldif-wrap=no \
-  -b 'olcDatabase={1}mdb,cn=config' -s base olcAccess   # find N
-ldapmodify -x -H ldap://<host> -D cn=admin,cn=config -W <<'EOF'
-dn: olcDatabase={1}mdb,cn=config
-changetype: modify
-add: olcAccess
-olcAccess: {N}to attrs=pwdPolicySubentry by self read by * break
-EOF
+  -b 'olcDatabase={1}mdb,cn=config' -s base olcAccess
 ```
 
-Then look for values users may already have set on themselves:
-`ldapsearch -x -H ldap://<host> -D <admin DN> -W -b <root DN> '(pwdPolicySubentry=*)' pwdPolicySubentry modifiersName`.
-
-A volume created with the #399 rule but before #400 still has the short
-`attrs=pwdPolicySubentry` list, so a user can still rewrite its own `pwdReset`,
-`pwdStartTime`, `pwdEndTime` and add `pwdAccountLockedTime`. Replace that one
-rule in place (same index `N`, so nothing shifts), as `cn=admin,cn=config`:
-
-```sh
-ldapmodify -x -H ldap://<host> -D cn=admin,cn=config -W <<'EOF'
-dn: olcDatabase={1}mdb,cn=config
-changetype: modify
-delete: olcAccess
-olcAccess: {N}
--
-add: olcAccess
-olcAccess: {N}to attrs=pwdPolicySubentry,pwdReset,pwdStartTime,pwdEndTime,pwdAccountLockedTime by self read by * break
-EOF
-```
-
-(Verified live on a running node, #400: the old short rule was replaced in place,
-the list kept its order, and a user's add/replace/delete on these attributes then
-returned 50, also after a restart.) Then check what users may already have written:
-`ldapsearch -x -H ldap://<host> -D <admin DN> -W -b <root DN> '(|(pwdReset=*)(pwdStartTime=*)(pwdEndTime=*)(pwdAccountLockedTime=*))' pwdReset pwdStartTime pwdEndTime pwdAccountLockedTime modifiersName`.
-
-A volume created before the POSIX identity and proxy authorization attributes
-joined that rule still lets a user write its own `uidNumber`, `gidNumber`,
-`homeDirectory`, `loginShell`, `shadow*` ageing and expiry values, `authzTo` and
-`authzFrom`, and nothing changes it at start-up. On **every node** (`cn=config`
-is not replicated), replace the rule in place, keeping its index `N`, as
-`cn=admin,cn=config`. A volume older than #399 has no such rule yet: add this one
-with `add: olcAccess` as shown above instead.
+**If a rule starts with `to attrs=pwdPolicySubentry`** (0.2.0 and later), replace
+it in place. `N` is its index, normally `{2}`, or `{4}` with
+`LDAP_ANONYMOUS_READ_BASE`, plus any rules you prepended, e.g. the
+machine-account fragments:
 
 ```sh
 ldapmodify -x -H ldap://<host> -D cn=admin,cn=config -W <<'EOF'
@@ -872,10 +837,34 @@ olcAccess: {N}to attrs=pwdPolicySubentry,pwdReset,pwdStartTime,pwdEndTime,pwdAcc
 EOF
 ```
 
-If your own rules already grant someone write on these attributes, keep them
-before this one. Then review what users may already have changed, for example
-entries whose last writer is the user itself:
-`ldapsearch -x -H ldap://<host> -D <admin DN> -W -b <root DN> '(|(objectClass=posixAccount)(objectClass=shadowAccount))' uidNumber gidNumber homeDirectory loginShell shadowExpire shadowMax shadowInactive modifiersName`.
+**If there is no such rule** (0.1.x), insert it. `N` is the index of the catch-all
+`to * by self write by users read by anonymous none` rule, which then moves down
+by one. Do not delete anything:
+
+```sh
+ldapmodify -x -H ldap://<host> -D cn=admin,cn=config -W <<'EOF'
+dn: olcDatabase={1}mdb,cn=config
+changetype: modify
+add: olcAccess
+olcAccess: {N}to attrs=pwdPolicySubentry,pwdReset,pwdStartTime,pwdEndTime,pwdAccountLockedTime,uidNumber,gidNumber,homeDirectory,loginShell,shadowMin,shadowMax,shadowWarning,shadowInactive,shadowExpire,shadowFlag,authzTo,authzFrom by self read by * break
+EOF
+```
+
+Run the search again: the rule must list every attribute above and stand directly
+before the catch-all rule. If your own rules already grant someone write on these
+attributes, keep them before this one.
+
+Then review what users may already have changed, for example entries whose last
+writer (`modifiersName`) is the user itself:
+
+```sh
+ldapsearch -x -H ldap://<host> -D <admin DN> -W -b <root DN> \
+  '(|(objectClass=posixAccount)(objectClass=shadowAccount))' \
+  uidNumber gidNumber homeDirectory loginShell shadowExpire shadowMax shadowInactive modifiersName
+ldapsearch -x -H ldap://<host> -D <admin DN> -W -b <root DN> \
+  '(|(pwdPolicySubentry=*)(pwdReset=*)(pwdStartTime=*)(pwdEndTime=*)(pwdAccountLockedTime=*))' \
+  pwdPolicySubentry pwdReset pwdStartTime pwdEndTime pwdAccountLockedTime modifiersName
+```
 
 #### Stored `authzTo` / `authzFrom` values
 

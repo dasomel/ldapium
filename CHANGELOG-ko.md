@@ -81,6 +81,9 @@ English | **한국어**
   재시작할 때까지 변경을 받지 못할 수 있습니다([#546](https://github.com/dasomel/ldapium/issues/546)).
   한 노드에서 항목을 삭제하는 동시에 다른 노드에서 같은 항목을 바꾸면 노드 간 내용이 영구히 달라질 수
   있습니다([#548](https://github.com/dasomel/ldapium/issues/548)).
+- replication identity가 `admin`(기본값)인 멀티 프로바이더 클러스터: 관리자 비밀번호에 큰따옴표(`"`)가
+  있으면 복제 설정에 잘못 기록되어, 노드가 복사본을 받지 못하거나 시작하지 않습니다. `"`가 없는 비밀번호를
+  사용하십시오. 0.3.3도 같습니다.
 
 ### Security
 

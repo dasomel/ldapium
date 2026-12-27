@@ -90,6 +90,9 @@ Details:
   ([#546](https://github.com/dasomel/ldapium/issues/546)); deleting an entry on one node while
   another node changes it can leave the nodes different for good
   ([#548](https://github.com/dasomel/ldapium/issues/548)).
+- Multi-provider clusters with replication identity `admin` (the default): an admin password that
+  contains a double quote (`"`) is written wrongly into the replication settings, so a node gets no
+  copy or does not start. Use a password without `"`. Also in 0.3.3.
 
 ### Security
 
