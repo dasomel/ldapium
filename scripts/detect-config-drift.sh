@@ -141,8 +141,11 @@ redact_secrets() {
 # extracted).
 dump_pod_config() {
   pod="$1"
-  kubectl -n "$ns" exec "$pod" -c openldap -- sh -c \
-    "ldapsearch -x -o ldif-wrap=no -H ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi -D 'cn=admin,cn=config' -w '${password}' -b cn=config -s sub '(objectClass=*)' '*' '+'" \
+  # The password goes over stdin, never into argv or a shell string; -y reads
+  # it whole, so no newline.
+  printf '%s' "$password" | kubectl -n "$ns" exec -i "$pod" -c openldap -- \
+    ldapsearch -x -o ldif-wrap=no -H ldapi://%2Fvar%2Flib%2Fopenldap%2Frun%2Fldapi \
+    -D cn=admin,cn=config -y /dev/stdin -b cn=config -s sub '(objectClass=*)' '*' '+' \
     2>/dev/null | strip_noise | redact_secrets
 }
 

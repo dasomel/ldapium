@@ -55,10 +55,11 @@ spec:
         - -c
         - |
           while [ ! -f /tmp/stop ]; do
-            if LDAPTLS_REQCERT=demand LDAPTLS_CACERT=/etc/openldap/tls/ca.crt \\
+            if printf %s "\$LDAP_ADMIN_PASSWORD" |
+              LDAPTLS_REQCERT=demand LDAPTLS_CACERT=/etc/openldap/tls/ca.crt \\
               ldapwhoami -x -o nettimeout=2 \\
               -H "${ldaps_url}" \\
-              -D "\$LDAP_ADMIN_DN" -w "\$LDAP_ADMIN_PASSWORD" >/dev/null 2>&1; then
+              -D "\$LDAP_ADMIN_DN" -y /dev/stdin >/dev/null 2>&1; then
               echo OK
             else
               echo FAIL

@@ -93,12 +93,14 @@ echo "installing a 3-replica release in namespace ${ns}..." >&2
 # to dc=example (verified: --set ldap.rootDN=dc=example,dc=org renders
 # LDAP_ROOT_DN=dc=example, and slapd then refuses to boot because the
 # admin/base entries in the bootstrap LDIFs still say dc=example,dc=org).
+# The admin password goes in a values file on stdin, not in a --set argument.
+printf 'auth:\n  adminPassword: "%s"\n' "$password" |
 helm upgrade --install "$release" "$(dirname "$0")/../charts/ldapium" \
+  -f - \
   --namespace "$ns" --create-namespace \
   --set image.repository="$image_repo" --set image.tag="$image_tag" \
   --set image.pullPolicy=Never \
   --set ui.enabled=false \
-  --set auth.adminPassword="$password" \
   --set ldap.rootDN="${base//,/\\,}" \
   --set replicaCount=3 \
   --set replication.enabled=true \
