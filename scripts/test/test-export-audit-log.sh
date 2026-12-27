@@ -378,6 +378,34 @@ else
   fi
 fi
 
+# 17b. A "attr:: <base64>" value comes from log/LDIF text, so it must never be
+# able to run anything: a quote in it used to end the shell string the awk
+# parsers built around `base64 -d`. The command only creates a marker file in
+# this test's own temp directory.
+marker="${work}/b64-injected"
+printf '# add 1 dc=example,dc=org cn=x IP=1 conn=1\ndn:: %s\n' "';touch ${marker};'" > "${work}/inject-audit.log"
+printf 'dn: reqStart=1,cn=accesslog\nreqStart: 1\nreqDN:: %s\n' "';touch ${marker}.access;'" > "${work}/inject-access.ldif"
+awk -v pod=test-pod-0 -f "${lib_dir}/parse-auditlog.awk" "${work}/inject-audit.log" >"${work}/inject-audit.ndjson" 2>/dev/null
+awk -v pod=test-pod-0 -f "${lib_dir}/parse-accesslog.awk" "${work}/inject-access.ldif" >"${work}/inject-access.ndjson" 2>/dev/null
+if [ -e "$marker" ]; then bad "parse-auditlog.awk ran a command taken from a dn:: line"
+else ok "parse-auditlog.awk runs nothing from a dn:: line"; fi
+if [ -e "${marker}.access" ]; then bad "parse-accesslog.awk ran a command taken from a reqDN:: line"
+else ok "parse-accesslog.awk runs nothing from a reqDN:: line"; fi
+
+# Valid base64 still decodes: UTF-8, and only the first line of a multi-line
+# value (the parsers' long-standing behaviour).
+utf8_b64=$(printf 'uid=\355\231\215\352\270\270\353\217\231,dc=example,dc=org' | base64 | tr -d '\n')
+multi_b64=$(printf 'uid=a+b/c,dc=x\nsecond line' | base64 | tr -d '\n')
+printf '# add 1 dc=example,dc=org cn=x IP=1 conn=1\ndn:: %s\n# add 2 dc=example,dc=org cn=x IP=1 conn=2\ndn:: %s\n' \
+  "$utf8_b64" "$multi_b64" > "${work}/valid-b64.log"
+awk -v pod=test-pod-0 -f "${lib_dir}/parse-auditlog.awk" "${work}/valid-b64.log" >"${work}/valid-b64.ndjson"
+printf '"entryDn":"uid=\355\231\215\352\270\270\353\217\231,dc=example,dc=org"\n"entryDn":"uid=a+b/c,dc=x"\n' >"${work}/valid-b64.expected"
+if grep -o '"entryDn":"[^"]*"' "${work}/valid-b64.ndjson" | diff -u "${work}/valid-b64.expected" - >&2; then
+  ok "valid base64 DNs (UTF-8, multi-line) decode as before"
+else
+  bad "valid base64 DNs no longer decode as before"
+fi
+
 # 18. End-to-end privileged-action correlation (issue #161's in-bounds audit
 # slice; the break-glass workflow half of #161 is out of scope per
 # docs/product-boundary.md's D1 — see AGENTS.md/PR description). This is not

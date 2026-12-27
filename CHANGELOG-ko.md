@@ -57,6 +57,8 @@ English | **한국어**
 
 ### Security
 
+- audit export 파서(`scripts/lib/parse-auditlog.awk`, `parse-accesslog.awk`)가 base64 문자 집합을
+  벗어난 값을 디코딩 전에 거부합니다. 정상 입력의 출력은 바뀌지 않습니다.
 - `openldap_exporter`를 v2.9.32(이전 v2.9.18)로 올려 서버 이미지의 바이너리에 `golang.org/x/net` v0.64.0
   (이전 v0.57.0)과 `golang.org/x/crypto` v0.60.0(이전 v0.56.0)이 포함됩니다. 2026-12-17 Trivy 스캔은 이전
   x/net에서 CVE-2026-97047, CVE-2026-97044, CVE-2026-78661, CVE-2026-78669(HIGH) 등을 보고했습니다(#514).

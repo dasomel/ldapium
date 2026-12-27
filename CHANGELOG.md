@@ -65,6 +65,9 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ### Security
 
+- The audit export parsers now refuse a base64 value containing anything outside the base64
+  alphabet before decoding it (`scripts/lib/parse-auditlog.awk`, `parse-accesslog.awk`). Output for
+  valid input is unchanged.
 - `openldap_exporter` v2.9.32 (was v2.9.18), so the binary in the server image carries
   `golang.org/x/net` v0.64.0 (was v0.57.0) and `golang.org/x/crypto` v0.60.0 (was v0.56.0):
   the 2026-12-17 Trivy scan reported CVE-2026-97047, CVE-2026-97044, CVE-2026-78661 and
