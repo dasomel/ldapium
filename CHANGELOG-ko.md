@@ -57,6 +57,8 @@ English | **한국어**
 
 ### Security
 
+- `detect-config-drift.sh`, e2e LDAPS probe, `bench-replication.sh`가 관리자 비밀번호를 명령줄에 넘기지
+  않습니다. `detect-config-drift.sh`는 이제 `sh -c` 없이 `kubectl exec -i`를 사용합니다.
 - chart의 백업 CronJob이 파일을 소유자 전용으로 만듭니다. 복원 파드는 같은 uid(999)나 root로 실행되어
   그대로 동작하지만, 다른 uid로 실행하는 자체 복사 작업은 읽을 수 없습니다. 볼륨에 이미 있는 파일의
   권한은 바뀌지 않습니다.

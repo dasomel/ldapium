@@ -65,6 +65,8 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ### Security
 
+- `detect-config-drift.sh`, the e2e LDAPS probe and `bench-replication.sh` no longer put the admin
+  password on a command line; `detect-config-drift.sh` now runs `kubectl exec -i` without `sh -c`.
 - The chart's backup CronJob creates its files owner-only. Restore pods run as the same uid (999)
   or root and keep working; a copy job of your own running as another uid does not. Files already on
   the volume keep their mode.
