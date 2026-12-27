@@ -8,6 +8,16 @@ English | **한국어**
 
 ## [Unreleased]
 
+### 추가
+
+- 알림 `LDAPiumReplicationEntryCountDivergence`(복제 설치, `metrics.prometheusRule.enabled`):
+  provider들의 `contextCSN`은 같은데 항목 수가 다를 때 알립니다. 새 이미지와 새 chart가 모두
+  필요합니다. 개수만 비교하며 불일치를 막지는 않습니다
+  ([#536](https://github.com/dasomel/ldapium/issues/536),
+  [놓치는 경우](docs/troubleshooting.md#replication)).
+- 이미지의 metrics exporter가 `openldap_mdb_entries{context}`를 내보냅니다.
+  `openldap_exporter` v2.9.32에 패치를 적용합니다.
+
 ### 변경
 
 - **호환되지 않는 변경: 서버가 LDAP 트랜잭션을 거부합니다**

@@ -27,6 +27,11 @@ metrics:
     # LDAPiumReplicationPeerUnreachable fires. Keep it above the failure span of a
     # rolling restart plus 3m.
     replicationPeerUnreachableFor: 10m
+    # LDAPiumReplicationEntryCountDivergence: two providers have had no entry count in
+    # common for the window (with matching contextCSN), then for the hold time. Keep the
+    # window well above the scrape intervals and the usual replication delay.
+    replicationEntryDivergenceWindow: 10m
+    replicationEntryDivergenceFor: 5m
     exporterDownFor: 5m
     connectionSaturationPercent: 80
     backupMaxAgeSeconds: 93600

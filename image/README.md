@@ -384,10 +384,11 @@ before the real, PID-1 `slapd` takes over.
 
 ## Carried patches
 
-The image compiles upstream OpenLDAP 2.6.16 plus the patches in `image/patches/`
+The image compiles upstream OpenLDAP 2.6.16 plus the `openldap-2.6.16-*` patches in `image/patches/`
 (applied with `patch -p1 --fuzz=0`, so a version bump fails the build instead of
-patching shifted code). Each is also installed at `/usr/share/doc/openldap/patches/`,
-and the `io.ldapium.openldap.patches` label names them.
+patching shifted code). The `io.ldapium.openldap.patches` label names them. The metrics
+exporter has one patch of its own, listed last. All these patch files, the exporter's too, are
+installed at `/usr/share/doc/openldap/patches/`.
 
 - `openldap-2.6.16-its-retry-diff.patch` (#432, #434): syncrepl's `retry_diff`
   reran the diff on a partial modlist, so two providers writing the same entry
@@ -427,6 +428,10 @@ and the `io.ldapium.openldap.patches` label names them.
   the overlays' work when a transaction is rolled back.
   `scripts/test/test-transactions-refused.sh` fails on an image built with
   `--build-arg APPLY_NO_TRANSACTIONS_PATCH=false`.
+- `openldap-exporter-2.9.32-mdb-entries.patch` (#536): `openldap_exporter` (MIT, not
+  OpenLDAP) also exports `olmMDBEntries` as `openldap_mdb_entries{context}`, which
+  `LDAPiumReplicationEntryCountDivergence` compares between providers. A new exporter version
+  whose `main.go` no longer matches fails the build: rebase the patch.
 
 ## LDAP transactions are refused
 
@@ -457,7 +462,9 @@ growing a StatefulSet's replica count converges on the next restart of each
 pod without a manual `cn=config` edit.
 
 > **Restarting a node while others are written to can silently lose entries or bring
-> deleted ones back**, with equal `contextCSN` and no alert
+> deleted ones back**, with equal `contextCSN`. Up to 0.4.1 there is no alert; releases after
+> 0.4.1 have one for different entry counts (new image and chart, PrometheusRule on), and its
+> silence proves nothing
 > ([#545](https://github.com/dasomel/ldapium/issues/545),
 > [#536](https://github.com/dasomel/ldapium/issues/536); no complete fix, see
 > [Carried patches](#carried-patches)). Read
