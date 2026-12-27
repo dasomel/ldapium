@@ -23,6 +23,13 @@ the per-release notes. When the two disagree, the chart README wins.
 
 ## Before every upgrade
 
+> **Multi-provider clusters: a rolling restart or upgrade under writes can silently lose
+> entries or bring deleted ones back, with equal `contextCSN` and no alert** (#545, #536; no
+> fix yet). Stop writes and compare all nodes:
+> [Before you restart a replicated node](troubleshooting.md#before-you-restart-a-replicated-node).
+> `helm upgrade` moves from pod to pod without comparing them and the chart cannot pause it,
+> so keep writes stopped for the whole rollout.
+
 `.github/workflows/upgrade-e2e.yml` runs these steps as gates, in this order
 ([Preflight](../charts/ldapium/README.md#preflight)):
 

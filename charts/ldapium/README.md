@@ -101,6 +101,21 @@ See [docs/ha-profile.md](../../docs/ha-profile.md) for the binding HA topology
 profile (D11–D13), failure modes and recovery matrix, reference RPO/RTO SLAs, and
 observability boundaries.
 
+> **Read before any restart or upgrade of a replicated release.** A pod that restarts (also
+> by crash, upgrade or eviction) while others are written to can silently lose acknowledged
+> entries on some or all pods ([#545](https://github.com/dasomel/ldapium/issues/545)) or
+> bring deleted entries back ([#536](https://github.com/dasomel/ldapium/issues/536)).
+> `contextCSN` ends up equal and no alert fires. There is no fix yet. #545 was tested on
+> 0.3.3; #536 on 0.3.3 is inferred.
+>
+> Prevention: take a backup and keep it safe, stop writes (including logins that write
+> password-policy state), and restart only while the network between pods is healthy.
+> `helm upgrade` replaces pod after pod without comparing them and the chart cannot pause it,
+> so keep writes stopped for the whole rollout. Afterwards compare all pods
+> (`scripts/replication-sessionlog.sh check -n <ns> -r <release>` from a `main` checkout).
+> An entry lost on all pods shows only against a backup. Commands and repair:
+> [troubleshooting](../../docs/troubleshooting.md#before-you-restart-a-replicated-node).
+
 ### New clusters and empty volumes
 
 `ordinal 0` (serverID 1) creates a new directory only when every other pod has answered
@@ -798,6 +813,9 @@ live: the reconcile removes `olcPPolicyCheckModule` from the ppolicy overlay and
 then started healthy on the same volume.
 
 ### What a rolling upgrade costs
+
+On a replicated release, stop writes first: a rolling restart under writes can silently
+lose entries ([details](../../docs/troubleshooting.md#before-you-restart-a-replicated-node)).
 
 `replicaCount > 1` upgrades one pod at a time behind the PodDisruptionBudget,
 so the Service keeps a writable endpoint throughout. The upgrade job measures

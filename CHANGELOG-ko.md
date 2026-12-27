@@ -8,6 +8,14 @@ English | **한국어**
 
 ## [Unreleased]
 
+### 알려진 문제
+
+- 멀티 프로바이더 클러스터: 다른 노드에 쓰기가 들어오는 중에 노드를 재시작하면 성공한 항목이
+  조용히 사라지거나([#545](https://github.com/dasomel/ldapium/issues/545)) 삭제한 항목이 되살아날 수
+  있습니다([#536](https://github.com/dasomel/ldapium/issues/536)). `contextCSN`은 같고 경보도 없습니다.
+  아직 수정되지 않았습니다(#545는 0.3.3에서 확인, #536의 0.3.3 해당은 추정).
+  [재시작 전 확인 사항](docs/troubleshooting.md#before-you-restart-a-replicated-node)을 보십시오.
+
 ### 업그레이드 시 필요한 조치
 
 - **멀티 프로바이더 복제의 데이터 유실(#524): 기존 클러스터는 모두 전환해야 합니다.** 0.3.3까지의

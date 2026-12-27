@@ -36,6 +36,22 @@ replicaCount: 3
 
 replication을 강제로 켜거나 끄려면 `replication.enabled`를 명시할 수 있습니다.
 
+> **복제 구성의 재시작·업그레이드 전에 읽으십시오.** 다른 노드에 쓰기가 들어오는 중에 한 노드가
+> 재시작(장애, 업그레이드, eviction 포함)되면, 성공 응답을 받은 항목이 일부 또는 모든 노드에서 조용히
+> 사라지거나([#545](https://github.com/dasomel/ldapium/issues/545)) 삭제한 항목이 되살아날 수
+> 있습니다([#536](https://github.com/dasomel/ldapium/issues/536)). `contextCSN`은 모든 노드에서 같아지고
+> 경보도 울리지 않습니다. 아직 수정되지 않았습니다. #545는 0.3.3에서 확인했고, #536이 0.3.3에도 있다는
+> 것은 추정입니다.
+>
+> 예방: 백업을 만들어 안전한 곳에 보관하고, 쓰기(비밀번호 정책 상태를 기록하는 로그인 포함)를 멈추고,
+> 노드 사이 네트워크가 정상일 때만 재시작하십시오. `helm upgrade`는 비교 없이 pod를 차례로 교체하며
+> 차트에는 이를 멈추는 설정이 없으므로, rollout이 끝날 때까지 쓰기를 멈춘 뒤 모든 노드를 비교하십시오.
+> 비교(main 브랜치 checkout, `python3` 필요):
+> `scripts/replication-sessionlog.sh check -n <namespace> -r <release>`.
+> 모든 노드에서 사라진 항목은 노드 비교로는 보이지 않으므로 백업이나 기대 목록과 대조해야 합니다.
+> 스크립트 없이 비교하는 명령과 복구 방법:
+> [troubleshooting.md](../../docs/troubleshooting.md#before-you-restart-a-replicated-node)(영문).
+
 ## 주요 값
 
 | 값 | 기본값 | 설명 |
