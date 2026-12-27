@@ -174,6 +174,14 @@ the entry itself. The ACL is written at bootstrap only, so an
 existing volume stays open until you replace the rule with one `ldapmodify` on
 every node: see [Access control (ACL)](../image/README.md#access-control-acl).
 
+#### Users can no longer write their own `authzTo` / `authzFrom`
+
+New installs make these proxy authorization attributes admin-only. On an existing
+volume, replace the same ACL rule on every node, then search for values already
+stored: with replication identity `prepare` or `dedicated`, one value anywhere
+stops a node at its next start. Commands and recovery:
+[Stored `authzTo` / `authzFrom` values](../image/README.md#stored-authzto--authzfrom-values).
+
 #### `olcSyncrepl` gains `keepalive=10:3:5` (#526)
 
 No action required; stored values are rewritten at each node's next start. A

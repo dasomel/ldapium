@@ -65,6 +65,10 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ### Security
 
+- A user can no longer write its own `authzTo` or `authzFrom`. Such a value also stopped a node with
+  replication identity `prepare` or `dedicated` from starting. **Upgrade:** replace the ACL rule on
+  every node and check for stored values
+  ([guide](image/README.md#stored-authzto--authzfrom-values)).
 - `export-audit-log.sh` no longer loses records when the log or the accesslog holds bytes that are
   not UTF-8 (on macOS the run aborted part-way).
 - `detect-config-drift.sh`, the e2e LDAPS probe and `bench-replication.sh` no longer put the admin

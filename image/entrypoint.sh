@@ -2830,9 +2830,12 @@ d}" "$cn_config"
   # userPassword rule: nothing on the server maintains it, so a client that
   # enforces ageing has to write it as the user after a password change. Cost:
   # a user can still postpone its own ageing by rewriting that one value.
+  # authzTo/authzFrom (alias saslAuthzTo/saslAuthzFrom) are proxy authorization
+  # rules, the admin's to set. Any stored value also makes a `dedicated` node
+  # refuse to start (D61/D64 below), so self must not be able to write one.
   # Bootstrap only, like the rest of this block: an existing volume keeps its
   # stored olcAccess (image/README.md, "Access control").
-  self_read_attrs=pwdPolicySubentry,pwdReset,pwdStartTime,pwdEndTime,pwdAccountLockedTime,uidNumber,gidNumber,homeDirectory,loginShell,shadowMin,shadowMax,shadowWarning,shadowInactive,shadowExpire,shadowFlag
+  self_read_attrs=pwdPolicySubentry,pwdReset,pwdStartTime,pwdEndTime,pwdAccountLockedTime,uidNumber,gidNumber,homeDirectory,loginShell,shadowMin,shadowMax,shadowWarning,shadowInactive,shadowExpire,shadowFlag,authzTo,authzFrom
   anon_read_access="${work}/anon-read-access.ldif"
   if [ -n "$LDAP_ANONYMOUS_READ_BASE" ]; then
     {

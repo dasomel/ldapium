@@ -3,7 +3,7 @@
 # gidNumber, homeDirectory and loginShell are read-only for self in both ACL
 # branches (memberOf already is, by its schema), while ordinary self service
 # keeps working. The same holds for the shadowAccount ageing and expiry
-# attributes, except shadowLastChange.
+# attributes, except shadowLastChange, and for authzTo/authzFrom.
 #
 # Needs Docker and an ldapium image; not part of `make check`.
 #
@@ -98,6 +98,21 @@ LDIF
     refused "${attr} replace" "replace: ${attr}\n${attr}: ${spec#* }"
     refused "${attr} delete" "delete: ${attr}"
   done
+
+  # Proxy authorization attributes, saslAuthzTo being the alias of authzTo. They
+  # also make a node with dedicated replication refuse to start.
+  # Distinct values, so a write that got through cannot hide the next one.
+  for spec in "authzTo ${eve}" "saslAuthzTo ${admin}" "authzFrom ${eve}"; do
+    attr=${spec% *}
+    refused "${attr} add" "add: ${attr}\n${attr}: dn:${spec#* }"
+  done
+  if modify "$admin" "$pw" "$bob" "replace: authzTo\nauthzTo: dn:${eve}\n-\nreplace: authzFrom\nauthzFrom: dn:${eve}" >/dev/null; then
+    ok "[$branch] the admin still sets authzTo and authzFrom"
+  else
+    bad "[$branch] the admin can no longer set authzTo/authzFrom"
+  fi
+  refused "authzTo delete" "delete: authzTo"
+  refused "authzFrom delete" "delete: authzFrom"
 
   rc=0
   modify "$bob" "$upw" "$bob" "add: memberOf\nmemberOf: cn=admins,${base}" >/dev/null || rc=$?

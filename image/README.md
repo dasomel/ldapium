@@ -719,7 +719,10 @@ The `mdb` database ships with a default-deny-to-anonymous ACL (`olcAccess` on
    self-writable (rule 1): slapd does not update it on a password change, so a
    client that enforces shadow ageing writes it as the user. That also means a
    user can postpone its own shadow ageing without changing the password; use
-   the `ppolicy` password age where that matters.
+   the `ppolicy` password age where that matters. It also holds the proxy
+   authorization attributes `authzTo` and `authzFrom` (aliases `saslAuthzTo`,
+   `saslAuthzFrom`): only the admin sets them, and any stored value stops a node
+   with `prepare`/`dedicated` replication identity from starting.
 4. Everything else: the entry itself may write, any authenticated user may
    read, anonymous gets nothing.
 
@@ -732,7 +735,7 @@ As a matrix — rows are what is being reached for, columns are who is reaching:
 |---|---|---|---|---|
 | `userPassword`, `shadowLastChange` | bind only, never read | none | write | write |
 | `entry`, `uid`, `objectClass` | read — DIT-wide by default, only under `LDAP_ANONYMOUS_READ_BASE` when that is set (see below) | read | read (see below) | write |
-| `pwdPolicySubentry`, `pwdReset`, `pwdStartTime`, `pwdEndTime`, `pwdAccountLockedTime`, `uidNumber`, `gidNumber`, `homeDirectory`, `loginShell`, `shadowMin`, `shadowMax`, `shadowWarning`, `shadowInactive`, `shadowExpire`, `shadowFlag` | none | read | **read** | write |
+| `pwdPolicySubentry`, `pwdReset`, `pwdStartTime`, `pwdEndTime`, `pwdAccountLockedTime`, `uidNumber`, `gidNumber`, `homeDirectory`, `loginShell`, `shadowMin`, `shadowMax`, `shadowWarning`, `shadowInactive`, `shadowExpire`, `shadowFlag`, `authzTo`, `authzFrom` | none | read | **read** | write |
 | every other attribute | none | read | write | write |
 | another user's entry (write or delete) | none | **none** | n/a | write |
 | `cn=config` | none | none | n/a | no — it is a separate database with its own admin identity, `cn=admin,cn=config` |
@@ -754,7 +757,8 @@ replaces rules 2–4 with five:
 1. `dn.subtree="<base>"`, `entry`/`uid`/`objectClass`: anonymous read, users read
 2. `entry`, everywhere: anonymous **search**, users read
 3. `uid`/`objectClass`, everywhere else: users read (anonymous nothing)
-4. `pwdPolicySubentry`: exactly the old rule 3
+4. the self-read attributes of rule 3 above (`pwdPolicySubentry` through
+   `authzFrom`): exactly the old rule 3
 5. everything else: exactly the old rule 4
 
 The load-bearing one is 2. `search` and `read` on the `entry` pseudo-attribute
@@ -843,9 +847,10 @@ the list kept its order, and a user's add/replace/delete on these attributes the
 returned 50, also after a restart.) Then check what users may already have written:
 `ldapsearch -x -H ldap://<host> -D <admin DN> -W -b <root DN> '(|(pwdReset=*)(pwdStartTime=*)(pwdEndTime=*)(pwdAccountLockedTime=*))' pwdReset pwdStartTime pwdEndTime pwdAccountLockedTime modifiersName`.
 
-A volume created before the POSIX identity attributes joined that rule still
-lets a user rewrite its own `uidNumber`, `gidNumber`, `homeDirectory`,
-`loginShell` and `shadow*` ageing and expiry values, and nothing changes it at start-up. On **every node** (`cn=config`
+A volume created before the POSIX identity and proxy authorization attributes
+joined that rule still lets a user write its own `uidNumber`, `gidNumber`,
+`homeDirectory`, `loginShell`, `shadow*` ageing and expiry values, `authzTo` and
+`authzFrom`, and nothing changes it at start-up. On **every node** (`cn=config`
 is not replicated), replace the rule in place, keeping its index `N`, as
 `cn=admin,cn=config`. A volume older than #399 has no such rule yet: add this one
 with `add: olcAccess` as shown above instead.
@@ -858,7 +863,7 @@ delete: olcAccess
 olcAccess: {N}
 -
 add: olcAccess
-olcAccess: {N}to attrs=pwdPolicySubentry,pwdReset,pwdStartTime,pwdEndTime,pwdAccountLockedTime,uidNumber,gidNumber,homeDirectory,loginShell,shadowMin,shadowMax,shadowWarning,shadowInactive,shadowExpire,shadowFlag by self read by * break
+olcAccess: {N}to attrs=pwdPolicySubentry,pwdReset,pwdStartTime,pwdEndTime,pwdAccountLockedTime,uidNumber,gidNumber,homeDirectory,loginShell,shadowMin,shadowMax,shadowWarning,shadowInactive,shadowExpire,shadowFlag,authzTo,authzFrom by self read by * break
 EOF
 ```
 
@@ -866,6 +871,39 @@ If your own rules already grant someone write on these attributes, keep them
 before this one. Then review what users may already have changed, for example
 entries whose last writer is the user itself:
 `ldapsearch -x -H ldap://<host> -D <admin DN> -W -b <root DN> '(|(objectClass=posixAccount)(objectClass=shadowAccount))' uidNumber gidNumber homeDirectory loginShell shadowExpire shadowMax shadowInactive modifiersName`.
+
+#### Stored `authzTo` / `authzFrom` values
+
+Replacing the rule does not remove values already stored. List them (this image
+never writes these attributes itself, so review every hit):
+
+```sh
+ldapsearch -x -H ldap://<host> -D <admin DN> -W -b <root DN> \
+  '(|(authzTo=*)(authzFrom=*))' authzTo authzFrom modifiersName
+```
+
+Delete what you did not set, as the admin, with a `delete: authzTo` (or
+`delete: authzFrom`) modify on the entry.
+
+A node with replication identity `prepare` or `dedicated` that finds any such
+value exits at start with `an entry carries authzTo/authzFrom`. A running node
+is not affected until its next restart. To recover:
+
+1. Start the refusing node on the same volumes with
+   `LDAP_REPLICATION_IDENTITY=admin`, without `LDAP_REPLICATION_PASSWORD(_FILE)`
+   (it would be sent with the admin DN and the peers would reject it).
+2. Delete the values there or on any running node, and wait until the search
+   above returns nothing **on the node you are recovering**. Deleting them on
+   the other nodes is not enough while this node is stopped: it keeps its own
+   copy and refuses again.
+3. Replace the ACL rule if you have not, then start the node in its previous
+   mode again.
+
+If every node refuses, start each one in `admin` the same way, delete once, check
+every node, then switch them back one at a time. These steps were run on two
+containers. The chart equivalent (`replication.identity=admin` with no
+`replication.existingSecret`, which applies to all pods) has not been run on a
+cluster.
 
 This is one ordered multi-valued attribute, not hardcoded logic — replace it
 wholesale for a different policy via `ldapmodify` as `cn=admin,cn=config`
