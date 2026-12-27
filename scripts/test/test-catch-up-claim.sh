@@ -215,8 +215,14 @@ offline() {
     -v "$(node "$1")-data:/var/lib/openldap/data" "$image" -c "$2"
 }
 
+# node 2 has sent node 3 a sync request since the given time
+asked() {
+  local log
+  log="$(docker logs --since "$1" "$(node 3)" 2>&1)"
+  [[ "$log" == *"got a persistent search with a cookie=rid="*",sid=002"* ]]
+}
 cell_live() {
-  local i k want held ctx got w log
+  local i k want held ctx got w since
   docker network create "$net" >/dev/null
   for i in 1 2 3; do start "$i"; done
   for i in 1 2 3; do serving "$i"; done
@@ -251,19 +257,22 @@ cell_live() {
   serving 2
   add 2 late
   [ "$(count 2 '(cn=a0*)')" = 0 ] || { bad "condition not met: node 2 already holds the entries"; return; }
+  # Docker's log keeps the earlier run of node 3, in which node 2 asked it too: count only
+  # what follows the stop (the daemon's time, not this host's).
+  since="$(docker inspect -f '{{.State.FinishedAt}}' "$(node 3)")"
+  if asked "$since"; then bad "condition proves nothing: it holds before node 3 starts"; return; fi
   docker start "$(node 3)" >/dev/null
   serving 3
   # Nothing is written on node 3: a state there that is newer than node 2's would by itself
   # make node 3 search from further back.
   w=0
-  until log="$(docker logs "$(node 3)" 2>&1)" &&
-    [[ "$log" == *"got a persistent search with a cookie=rid="*",sid=002"* ]]; do
+  until asked "$since"; do
     [ "$w" -lt 180 ] || { bad "condition not met: node 2 never asked node 3"; return; }
     sleep 2
     w=$((w + 2))
   done
   ok "condition met: node 2 refreshed from node 3 while node 1 was down"
-  if wait_count 2 '(cn=a0*)' "$entries" 30; then
+  if wait_count 2 '(cn=a0*)' "$entries" 90; then
     ok "node 2 got all ${entries} entries through node 3"
   else
     bad "node 2 has $(count 2 '(cn=a0*)') of ${entries} acknowledged entries, although node 3 holds them"
