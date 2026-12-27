@@ -526,7 +526,8 @@ taking its first copy of the data ([#534](https://github.com/dasomel/ldapium/iss
 [An unfinished first synchronisation](#an-unfinished-first-synchronisation).
 Meanwhile it refuses user binds with 49 and writes with 53
 ([all answers](../image/README.md#the-first-copy-of-the-data)): the other nodes' logs show
-this until it opens, and it needs no action.
+this until it opens, and it needs no action unless it is the 0.4.0 hang
+described there.
 
 **Pod 0 is Ready but every bind fails with `49`; the log says `WAITING: not creating a new
 directory`.** serverID 1 is on an empty volume and not every peer is proven empty
@@ -613,6 +614,21 @@ kubectl -n <ns> delete pod <pod>
 ```
 
 `kubectl exec` works on a pod that is not Ready, also for the confirmation below.
+
+**0.4.0 only:** a node can hang after a complete copy
+([#552](https://github.com/dasomel/ldapium/issues/552), rare, fixed after 0.4.0). If a node
+stays closed and its log has neither `first synchronisation complete` nor `starting slapd`,
+read its state:
+
+```bash
+kubectl -n <ns> exec <pod> -- cat /var/lib/openldap/data/.first-sync
+```
+
+- `done`, and the node is still closed a minute later: this is the hang. Restart the container
+  or delete the pod, but not its claims; the copy is kept.
+- `pending`: it is still copying or comparing, which can take long without a log line. Do not
+  restart it for this: it would begin the copy again.
+- Anything else (`unknown`, no such file): not this hang, go by the log lines below.
 
 By log line:
 
