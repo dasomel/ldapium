@@ -131,7 +131,7 @@ strip_noise() {
 # other redeploy), not a hand-edit of cn=config, which is the only kind of
 # change this script exists to catch.
 redact_secrets() {
-  sed -E 's/(credentials=")[^"]*(")/\1<redacted>\2/'
+  LC_ALL=C sed -E -f "$(dirname "$0")/lib/redact-syncrepl.sed"
 }
 
 # Prints one pod's cn=config, body only: the "# pod:" section marker the

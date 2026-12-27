@@ -822,8 +822,9 @@ ldapsearch -x -H ldap://<host> -D cn=admin,cn=config -W -o ldif-wrap=no \
 
 **If a rule starts with `to attrs=pwdPolicySubentry`** (0.2.0 and later), replace
 it in place. `N` is its index, normally `{2}`, or `{4}` with
-`LDAP_ANONYMOUS_READ_BASE`, plus any rules you prepended, e.g. the
-machine-account fragments:
+`LDAP_ANONYMOUS_READ_BASE`, one more with replication identity `prepare` or
+`dedicated` (its rule is `{0}`), plus any rules you prepended, e.g. the
+machine-account fragments. Use the index the search showed, not these defaults:
 
 ```sh
 ldapmodify -x -H ldap://<host> -D cn=admin,cn=config -W <<'EOF'

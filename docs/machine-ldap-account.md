@@ -166,7 +166,8 @@ olcAccess: {1}to dn.subtree="dc=example,dc=org" by dn.exact="uid=machine,ou=syst
 olcAccess: {2}to * by dn.exact="uid=machine,ou=system,dc=example,dc=org" none by * break
 olcAccess: {3}to attrs=userPassword,shadowLastChange by self write by anonymous auth by * none
 olcAccess: {4}to attrs=entry,uid,objectClass by anonymous read by users read
-olcAccess: {5}to * by self write by users read by anonymous none
+olcAccess: {5}to attrs=pwdPolicySubentry,pwdReset,pwdStartTime,pwdEndTime,pwdAccountLockedTime,uidNumber,gidNumber,homeDirectory,loginShell,shadowMin,shadowMax,shadowWarning,shadowInactive,shadowExpire,shadowFlag,authzTo,authzFrom by self read by * break
+olcAccess: {6}to * by self write by users read by anonymous none
 ```
 
 운영자가 먼저 추가한 allow 규칙이나 `LDAP_ANONYMOUS_READ_BASE` 규칙(`{1}`–`{4}`)이 있어도 같다: 머신 규칙이 `{0}`–`{2}`,

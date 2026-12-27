@@ -23,7 +23,7 @@ printf 'auth:\n  adminPassword: "%s"\n' "$(openssl rand -base64 24)" |
 helm install directory oci://ghcr.io/dasomel/charts/ldapium \
   --version 0.4.0 \
   --namespace directory --create-namespace \
-  --set ldap.rootDN='dc=example,dc=org' \
+  --set 'ldap.rootDN=dc=example\,dc=org' \
   -f -
 ```
 

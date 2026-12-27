@@ -70,6 +70,7 @@ hostile="pw ' ; : > ${marker} ; ' 비밀 end"
 drift="${work}/drift"
 mkdir "$drift" "${drift}/bin" "${drift}/pod" "${drift}/scripts"
 cp "${here}/../detect-config-drift.sh" "${drift}/scripts/"
+cp -R "${here}/../lib" "${drift}/scripts/lib"
 printf '%s' "$hostile" > "${drift}/password"
 printf '#!/bin/sh\ncat "%s"\n' "${drift}/password" > "${drift}/scripts/get-credentials.sh"
 cat > "${drift}/bin/kubectl" <<'STUB'

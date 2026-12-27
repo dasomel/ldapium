@@ -75,7 +75,8 @@ original password via `auth.existingSecret`/`auth.adminPassword`.
   `dc=example,dc=org` — it sets `ldap.rootDN=dc=example` and then parses
   `dc=org` as a second, unrelated key=value pair (which usually fails to
   parse as a key at all, or silently sets a garbage key). Escape the comma
-  (`--set ldap.rootDN=dc=example\,dc=org`) or, better, put DN-shaped values
+  and quote the argument, or the shell drops the backslash
+  (`--set 'ldap.rootDN=dc=example\,dc=org'`), or, better, put DN-shaped values
   in a `-f values.yaml` file instead of `--set` — this was hit for real and
   put a bad value into a release.
 - **`helm install --wait` hangs on a healthy release when `backup.enabled`

@@ -532,7 +532,8 @@ build_replication() {
   # image/entrypoint.sh) — stripped here, before anything derived from this
   # file is quoted into replication.json, not left to the blanket
   # redact_file pass alone.
-  sed -E 's/(credentials=")[^"]*(")/\1<redacted>\2/' "$raw" > "${raw}.redacted" 2>/dev/null || cp "$raw" "${raw}.redacted"
+  # If that fails, nothing is kept rather than the unredacted text.
+  LC_ALL=C sed -E -f "$(dirname "$0")/lib/redact-syncrepl.sed" "$raw" > "${raw}.redacted" 2>/dev/null || : > "${raw}.redacted"
 
   if [ ! -s "$raw" ]; then
     jq -n --arg base "$root_dn" '{status: "unavailable", base: $base, reason: "no replication data (no --replication-ldif and no live read succeeded)"}' \

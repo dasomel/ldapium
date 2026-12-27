@@ -289,7 +289,8 @@ standard-library advisories.
    the upgrade, with the script from a `v0.4.0` checkout.
 3. With replication identity `prepare` or `dedicated`: look for stored
    [`authzTo` / `authzFrom`](../image/README.md#stored-authzto--authzfrom-values) values
-   first, because each node restarts during the upgrade.
+   first, because each node restarts during the upgrade. Replace the ACL rule (step 5) on
+   every node before you remove them, or a user can write them again.
 4. Upgrade, then compare the nodes again.
 5. On every existing volume, standalone included, replace the
    [self-service ACL rule](../image/README.md#access-control-acl) on every node and review

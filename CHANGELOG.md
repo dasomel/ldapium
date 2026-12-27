@@ -23,8 +23,8 @@ In short, from 0.3.3 ([full steps](https://github.com/dasomel/ldapium/blob/v0.4.
 2. Multi-provider: stop writes and compare every node's entries (#545, #536, #534). Keep
    writes stopped until step 5 is done.
 3. Multi-provider: migrate off the session log **before** the upgrade (#524, below).
-4. Replication identity `prepare` or `dedicated`: remove unexpected `authzTo`/`authzFrom`
-   values before the nodes restart.
+4. Replication identity `prepare` or `dedicated`: do step 6 now, then remove unexpected
+   `authzTo`/`authzFrom` values, both before the nodes restart.
 5. Upgrade, then compare the nodes again.
 6. Every existing volume, standalone included: replace the
    [self-service ACL rule](https://github.com/dasomel/ldapium/blob/v0.4.0/image/README.md#access-control-acl) on every node and review
@@ -90,9 +90,9 @@ Details:
   ([#546](https://github.com/dasomel/ldapium/issues/546)); deleting an entry on one node while
   another node changes it can leave the nodes different for good
   ([#548](https://github.com/dasomel/ldapium/issues/548)).
-- Multi-provider clusters with replication identity `admin` (the default): an admin password that
-  contains a double quote (`"`) is written wrongly into the replication settings, so a node gets no
-  copy or does not start. Use a password without `"`. Also in 0.3.3.
+- Multi-provider clusters with replication identity `admin` (the default) or `prepare`: an admin or
+  replication password that contains a double quote (`"`) is written wrongly into the replication
+  settings, so a node gets no copy or does not start. Use a password without `"`. Also in 0.3.3.
 
 ### Security
 
@@ -105,6 +105,9 @@ Details:
 - `export-audit-log.sh` no longer loses records when the log or the accesslog holds bytes that are
   not UTF-8 (on macOS the run aborted part-way). Each such byte now appears as `\udc80`-`\udcff`;
   consumers must accept or replace lone surrogates.
+- `detect-config-drift.sh` and `export-incident-evidence.sh` could leave a part of the replication
+  password in their output when it contains a double quote, or all of it when it is not ASCII. Check
+  baselines and evidence from earlier versions before you share them.
 - `detect-config-drift.sh`, the e2e LDAPS probe and `bench-replication.sh` no longer put the admin
   password on a command line; `detect-config-drift.sh` now runs `kubectl exec -i` without `sh -c`.
 - The chart's backup CronJob creates its files owner-only. Restore pods run as the same uid (999)

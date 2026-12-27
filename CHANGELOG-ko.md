@@ -21,8 +21,8 @@ English | **한국어**
 2. 멀티 프로바이더: 쓰기를 멈추고 모든 노드의 항목을 비교합니다(#545, #536, #534). 5번이
    끝날 때까지 쓰기를 멈춘 상태로 둡니다.
 3. 멀티 프로바이더: 업그레이드 **전에** 세션 로그를 끕니다(#524, 아래).
-4. replication identity가 `prepare`나 `dedicated`이면 노드가 재시작되기 전에 예상하지 않은
-   `authzTo`/`authzFrom` 값을 삭제합니다.
+4. replication identity가 `prepare`나 `dedicated`이면 6번을 지금 먼저 하고, 예상하지 않은
+   `authzTo`/`authzFrom` 값을 삭제합니다. 둘 다 노드가 재시작되기 전에 끝냅니다.
 5. 업그레이드한 뒤 노드를 다시 비교합니다.
 6. 단일 노드를 포함한 모든 기존 볼륨: 모든 노드에서
    [본인 수정 ACL 규칙](https://github.com/dasomel/ldapium/blob/v0.4.0/image/README.md#access-control-acl)을 교체하고 저장된 값을 확인합니다(아래
@@ -81,8 +81,8 @@ English | **한국어**
   재시작할 때까지 변경을 받지 못할 수 있습니다([#546](https://github.com/dasomel/ldapium/issues/546)).
   한 노드에서 항목을 삭제하는 동시에 다른 노드에서 같은 항목을 바꾸면 노드 간 내용이 영구히 달라질 수
   있습니다([#548](https://github.com/dasomel/ldapium/issues/548)).
-- replication identity가 `admin`(기본값)인 멀티 프로바이더 클러스터: 관리자 비밀번호에 큰따옴표(`"`)가
-  있으면 복제 설정에 잘못 기록되어, 노드가 복사본을 받지 못하거나 시작하지 않습니다. `"`가 없는 비밀번호를
+- replication identity가 `admin`(기본값)이나 `prepare`인 멀티 프로바이더 클러스터: 관리자 비밀번호나 복제
+  비밀번호에 큰따옴표(`"`)가 있으면 복제 설정에 잘못 기록되어, 노드가 복사본을 받지 못하거나 시작하지 않습니다. `"`가 없는 비밀번호를
   사용하십시오. 0.3.3도 같습니다.
 
 ### Security
@@ -95,6 +95,9 @@ English | **한국어**
 - 로그나 accesslog에 UTF-8이 아닌 바이트가 있어도 `export-audit-log.sh`가 레코드를 잃지 않습니다
   (macOS에서는 실행이 중간에 중단됐습니다). 이런 바이트는 이제 `\udc80`-`\udcff`로 표시되므로,
   이를 읽는 쪽은 짝 없는 surrogate를 허용하거나 치환해야 합니다.
+- `detect-config-drift.sh`와 `export-incident-evidence.sh`의 출력에 복제 비밀번호가 남을 수 있던 문제를
+  고쳤습니다. 큰따옴표가 있으면 일부가, ASCII가 아닌 문자가 있으면 전체가 남을 수 있었습니다. 이전 버전으로 만든
+  기준 파일과 증적은 공유하기 전에 확인하십시오.
 - `detect-config-drift.sh`, e2e LDAPS probe, `bench-replication.sh`가 관리자 비밀번호를 명령줄에 넘기지
   않습니다. `detect-config-drift.sh`는 이제 `sh -c` 없이 `kubectl exec -i`를 사용합니다.
 - chart의 백업 CronJob이 파일을 소유자 전용으로 만듭니다. 복원 파드는 같은 uid(999)나 root로 실행되어
