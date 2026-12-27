@@ -70,8 +70,8 @@ not every one is replayed (see [Limits](#limits)).
   10, 4, 10 entries), unpatched in 4 of 4 (10 each). Without a log: 0 of 2 runs in both.
 - A provider with `syncprov-nopresent` and no log is not covered; this image does not
   configure that.
-- An error of the new search is ignored (no path to one is known other than a database
-  read error; failing the refresh would change the answer for a base that does not exist).
+- An error of the new search is ignored; no path to one is known other than a database
+  read error.
 - The patch closes one cause. It does not prove that no other sequence loses entries, so
   the [restart procedure](../../troubleshooting.md#before-you-restart-a-replicated-node)
   stays.
