@@ -26,7 +26,10 @@ LDAP_CONTAINER=my-ldap KC_PORT=8280 make keycloak-up
 ```
 
 스크립트는 LDAP의 실제 루트 DN을 읽습니다. 위 DN은 기본 로컬 환경의 예시입니다.
-없는 `ou=people`, `ou=groups`, 서비스 계정만 생성하며 기존 계정은 수정하지 않습니다.
+없는 `ou=people`, `ou=groups`, 서비스 계정만 생성합니다. 서비스 계정 비밀번호는 `up`을 실행할 때마다
+무작위로 새로 만들어 계정과 Keycloak에 함께 설정합니다(이전 버전의 고정 비밀번호도 교체). 스크립트가
+만들지 않은 같은 DN의 항목은 수정하지 않고 중단합니다. 예전에 `up`을 실행한 디렉터리를 다시 `up`하지
+않는다면 `cn=keycloak-svc` 항목을 삭제하십시오.
 Keycloak은 루프백에만 공개되고, 서비스 계정은 일반 인증 사용자 ACL로 읽으며
 `userPassword`를 읽거나 디렉터리를 관리할 권한을 받지 않습니다.
 
@@ -42,7 +45,7 @@ Keycloak은 루프백에만 공개되고, 서비스 계정은 일반 인증 사�
 UI의 테스트 데이터는 `ou=ldapium-testdata` 아래에 있으므로 기본 연동 검색 범위에는
 포함되지 않습니다. 해당 데이터를 검증하려면 LDAP Provider의 Users DN과 그룹
 Mapper의 Groups DN을 각각 그 컨테이너 안의 `ou=people`, `ou=groups`로 변경하고
-전체 동기화합니다. 기존 Realm이 있으면 `keycloak-up`은 설정을 덮어쓰지 않습니다.
+전체 동기화합니다. 기존 Realm이 있으면 `keycloak-up`은 LDAP 주소, 검색 DN, bind 비밀번호를 다시 설정합니다.
 
 ## 자동 검증
 

@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# The local Keycloak helper creates a bind account in the developer's running
+# directory, so its password must not be one published in this repository.
+#
+# No Docker or Keycloak involved: docker and curl are stubs that keep just
+# enough state (the bind entry's password, whether the realm exists).
+#
+# Run: ./scripts/test/test-keycloak-local.sh
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+fail=0
+ok() { printf 'PASS: %s\n' "$1"; }
+bad() { printf 'FAIL: %s\n' "$1" >&2; fail=1; }
+
+# The constant earlier versions of the helper set on the account.
+published=keycloak-local-only-pw-1
+
+mkdir "${work}/bin"
+printf '#!/bin/sh\nexit 0\n' > "${work}/bin/curl"
+cat > "${work}/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+s="$STUB_DIR"
+case "$1" in
+  inspect) case "$*" in *Running*) echo true ;; *) echo 'ldapium-local ' ;; esac; exit 0 ;;
+  network) exit 0 ;;
+esac
+case "$*" in
+  *printenv\ LDAP_ADMIN_PASSWORD) echo admin-pw; exit 0 ;;
+  *printenv*) exit 0 ;;
+  *kcadm.sh*)
+    printf '%s\n' "$*" >> "$s/kcadm"
+    case "$*" in
+      *'get realms/'*) [ -e "$s/realm" ] ;;
+      *'create realms'*) : > "$s/realm" ;;
+      *'get components'*parent=*) echo '[{"id":"m1","providerId":"group-ldap-mapper"}]' ;;
+      *'get components'*) echo p1 ;;
+      *) echo id1 ;;
+    esac
+    exit ;;
+esac
+# ldap_as: docker exec -i CONTAINER sh -c SNIPPET sh TOOL ARGS...
+while [ "$1" != sh ] || [ "$2" = -c ]; do shift; done
+shift
+tool="$1"
+IFS= read -r pw
+ldif=$(cat)
+new=$(printf '%s\n' "$ldif" | sed -n 's/^userPassword: //p')
+case "$tool" in
+  ldapsearch)
+    case "$*" in
+      *cn=keycloak-svc*)
+        [ -e "$s/svcpw" ] && printf 'dn: cn=keycloak-svc,dc=example,dc=org\ndescription: %s\n' "$(cat "$s/desc")" ;;
+      *) echo 'dn: ou=x' ;;
+    esac ;;
+  ldapadd)
+    printf '%s' "$new" > "$s/svcpw"
+    printf '%s\n' "$ldif" | sed -n 's/^description: //p' > "$s/desc" ;;
+  ldapmodify) printf '%s' "$new" > "$s/svcpw" ;;
+  ldapwhoami) [ "$pw" = "$(cat "$s/svcpw")" ] ;;
+esac
+STUB
+chmod +x "${work}/bin/"*
+
+up() { # up <state dir>
+  STUB_DIR="$1" PATH="${work}/bin:${PATH}" LDAP_ROOT_DN=dc=example,dc=org \
+    KC_LDAP_BASE_DN=dc=example,dc=org bash "${here}/../dev/keycloak-local.sh" up >"$1/out" 2>&1
+}
+
+fresh="${work}/fresh"; mkdir "$fresh"
+up "$fresh" || { bad "first up failed"; cat "$fresh/out" >&2; }
+first=$(cat "$fresh/svcpw")
+if [ "$first" != "$published" ] && [ "${#first}" -ge 24 ]; then
+  ok "the bind account gets a generated password"
+else
+  bad "the bind account password is published or short"
+fi
+if grep -qF "bindCredential=[\"${first}\"]" "$fresh/kcadm"; then
+  ok "Keycloak is configured with that password"
+else
+  bad "Keycloak was not given the account's password"
+fi
+
+: > "$fresh/kcadm"
+up "$fresh" || { bad "second up failed"; cat "$fresh/out" >&2; }
+second=$(cat "$fresh/svcpw")
+if [ "$second" != "$first" ] && grep -qF "bindCredential=[\"${second}\"]" "$fresh/kcadm"; then
+  ok "a repeated up rotates the password and updates the existing realm"
+else
+  bad "a repeated up left Keycloak and the directory out of step or did not rotate"
+fi
+
+old="${work}/old"; mkdir "$old"
+cp "$fresh/desc" "$old/desc"
+printf '%s' "$published" > "$old/svcpw"
+up "$old" || { bad "up on an account from an earlier version failed"; cat "$old/out" >&2; }
+if [ "$(cat "$old/svcpw")" != "$published" ]; then
+  ok "up replaces the published password on an existing account"
+else
+  bad "an existing account keeps the published password"
+fi
+
+foreign="${work}/foreign"; mkdir "$foreign"
+echo "someone else's account" > "$foreign/desc"
+printf 'theirs' > "$foreign/svcpw"
+if ! up "$foreign" && [ "$(cat "$foreign/svcpw")" = theirs ]; then
+  ok "an account the helper did not create is left alone"
+else
+  bad "the helper changed an account it did not create"
+fi
+
+exit "$fail"

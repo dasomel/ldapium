@@ -57,6 +57,9 @@ English | **한국어**
 
 ### Security
 
+- 로컬 Keycloak 도우미가 저장소에 공개된 고정 비밀번호 대신 `up`마다 `cn=keycloak-svc`의 비밀번호를
+  무작위로 새로 만들며, 이전에 만든 계정의 고정 비밀번호도 교체합니다. `up`을 다시 실행하지 않는
+  디렉터리에는 고정 비밀번호가 남으므로 항목을 삭제하십시오.
 - `export-audit-log.sh`(충돌 `objectId` 조회 포함), `bench-replication.sh`,
   `scripts/dev/keycloak-local.sh`가 LDAP 비밀번호를 `-w`로 명령줄에 넘기지 않고 stdin으로 전달합니다.
   `export-audit-log.sh`는 이제 `kubectl exec -i`를 사용합니다.
