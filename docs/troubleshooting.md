@@ -30,7 +30,7 @@ container `ui`.
 lose acknowledged entries** on one node or on all of them
 ([#545](https://github.com/dasomel/ldapium/issues/545)), **or bring deleted entries back**
 ([#536](https://github.com/dasomel/ldapium/issues/536); a returned account can log in on
-that node). **There is no complete fix.** Releases up to and including 0.4.0 have none. Later images carry
+that node). **There is no complete fix.** Releases up to and including 0.4.0 have none. 0.4.1 and later carry
 a patch against one cause of #545 ([what it does not cover](changes/issue-545/CHANGE.md#limits)):
 it must be on every node, repairs nothing that is already lost, and does not address #536.
 Restart such a cluster the same way; the upgrade to it still runs unpatched nodes.
@@ -69,7 +69,7 @@ Restart such a cluster the same way; the upgrade to it still runs unpatched node
 
 Up to release 0.3.3 a replication connection can also stall after a restart
 ([#526](https://github.com/dasomel/ldapium/issues/526)). That one shows: `contextCSN` differs
-and stays different. Stop writes, restart the node that is behind, then compare. Later images
+and stays different. Stop writes, restart the node that is behind, then compare. 0.4.0 and later
 reconnect by themselves, but a node that was frozen can still stall
 ([#546](https://github.com/dasomel/ldapium/issues/546)).
 
@@ -619,7 +619,7 @@ kubectl -n <ns> delete pod <pod>
 `kubectl exec` works on a pod that is not Ready, also for the confirmation below.
 
 **0.4.0 only:** a node can hang after a complete copy
-([#552](https://github.com/dasomel/ldapium/issues/552), rare, fixed after 0.4.0). If a node
+([#552](https://github.com/dasomel/ldapium/issues/552), rare, fixed in 0.4.1). If a node
 stays closed and its log has neither `first synchronisation complete` nor `starting slapd`,
 read its state:
 

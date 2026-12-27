@@ -10,6 +10,42 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ## [Unreleased]
 
+## [0.4.1] — 2026-12-28
+
+Data-safety and security update of 0.4.0, no new settings. `appVersion` stays `2.6.16`.
+
+- **From 0.4.0:** multi-provider clusters stop writes for the whole rollout and compare the
+  nodes before and after it, because 0.4.0 nodes are not protected yet
+  ([steps](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/upgrading.md#040--041)). Standalone: no action.
+- **From 0.3.3 or older:** the
+  [actions for 0.4.0](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/upgrading.md#033--040) are required.
+
+### Known issues
+
+- Multi-provider clusters: restarting a node while others are written to can still bring
+  deleted entries back ([#536](https://github.com/dasomel/ldapium/issues/536)) and can still lose
+  entries ([#545](https://github.com/dasomel/ldapium/issues/545); one cause is fixed, see
+  below), with equal `contextCSN` and no alert. Follow
+  [Before you restart a replicated node](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/troubleshooting.md#before-you-restart-a-replicated-node).
+- With a session log, deletes from a node that is catching up may not reach a peer
+  ([#557](https://github.com/dasomel/ldapium/issues/557)): remove it
+  ([guide](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/upgrading.md#replication-session-log-524)).
+- slapd can crash when it is stopped while still starting; no data loss is known
+  ([#554](https://github.com/dasomel/ldapium/issues/554)).
+- Multi-provider clusters, open in this and earlier releases:
+  - After the clock of the node with the lowest serverID is set back, its new writes may not
+    reach the peers, with equal `contextCSN` ([#541](https://github.com/dasomel/ldapium/issues/541)).
+    Keep clocks slewed, never stepped back.
+  - Renaming a parent entry with many children while a node restarts can leave children
+    missing on a node ([#542](https://github.com/dasomel/ldapium/issues/542)). Avoid it, and
+    compare the nodes afterwards.
+  - A node that was frozen can stop receiving changes
+    ([#546](https://github.com/dasomel/ldapium/issues/546)).
+  - A delete and a change of the same entry on two nodes at the same time can leave the nodes
+    different ([#548](https://github.com/dasomel/ldapium/issues/548)).
+  - With replication identity `admin` (default) or `prepare`, an admin or replication password
+    that contains a double quote is written wrongly: use one without.
+
 ### Fixed
 
 - **A node that is still catching up no longer tells a peer it is up to date about entries
@@ -17,15 +53,15 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   stays open). The image carries a third patch,
   `image/patches/openldap-2.6.16-catch-up-claim.patch`. Every node needs the new image, and
   the upgrade itself still runs unpatched nodes: stop writes and compare the nodes as
-  [before](docs/troubleshooting.md#before-you-restart-a-replicated-node). Entries already
+  [before](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/troubleshooting.md#before-you-restart-a-replicated-node). Entries already
   lost are not repaired; a node restored from an older volume can still miss entries;
   deleted entries can still come back (#536), in two cases also where they did not before;
   a consumer with a size limit may now get error 4. All limits:
-  [change record](docs/changes/issue-545/CHANGE.md#limits). No change on disk or on the wire.
+  [change record](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/changes/issue-545/CHANGE.md#limits). No change on disk or on the wire.
 - A new or rebuilt node of a multi-provider cluster could stay closed after its first copy was
   complete, without a log line, until its container was restarted (#552). The signal that stops
   a temporary slapd was lost when it arrived within milliseconds of that slapd's start. 0.4.0 is
-  affected ([what to do](docs/troubleshooting.md#an-unfinished-first-synchronisation)). In 0.3.3 a
+  affected ([what to do](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/troubleshooting.md#an-unfinished-first-synchronisation)). In 0.3.3 a
   container with seed files, stopped at that moment of its very first start, could be killed
   and then refuse to start again.
 
@@ -35,7 +71,7 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   brings the fixes for glibc (CVE-2026-136270), zstd (CVE-2026-124851) and shadow
   (CVE-2026-150246), none known to be reachable from ldapium (#515).
 - Security updates of dependencies and base images no longer wait seven days
-  ([policy](docs/dependency-policy.md#cooling-window)).
+  ([policy](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/dependency-policy.md#cooling-window)).
 
 ## [0.4.0] — 2026-12-27
 
@@ -1193,6 +1229,7 @@ rather than assumed.
   live directory and its failure modes verified, but the CI wiring around it
   is new.
 
+[0.4.1]: https://github.com/dasomel/ldapium/releases/tag/v0.4.1
 [0.4.0]: https://github.com/dasomel/ldapium/releases/tag/v0.4.0
 [0.3.3]: https://github.com/dasomel/ldapium/releases/tag/v0.3.3
 [0.3.2]: https://github.com/dasomel/ldapium/releases/tag/v0.3.2

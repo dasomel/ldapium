@@ -3,7 +3,7 @@
 - Change class: `D` (replication semantics / data safety)
 - Related issue: [#545](https://github.com/dasomel/ldapium/issues/545) (not closing: see
   [Limits](#limits))
-- Status: `Implemented on branch fix/catch-up-claim; independent review passed`
+- Status: `Released in 0.4.1 (#556); independent review passed`
 - Affected: releases up to and including 0.4.0. #545 itself was measured on 0.3.3 and on
   images built from `main`; 0.4.0 has the same replication code (inferred, not measured).
 
