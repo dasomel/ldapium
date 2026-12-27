@@ -53,6 +53,25 @@ out=$(render --set replicaCount=3 --namespace other-directory --set metrics.prom
   { echo "FAIL: unreachable, namespace and hold time: $out" >&2; exit 1; }
 echo "PASS: unreachable, namespace and hold time follow the release"
 
+# #536: the entry count rule, only with replication, and for the main suffix only.
+entries() {
+  local name="$1" want="$2" out got
+  shift 2
+  out=$(render "$@")
+  got=$(grep -c 'alert: LDAPiumReplicationEntryCountDivergence' <<<"$out" || true)
+  [[ "$got" == "$want" ]] || { echo "FAIL: entry count, $name: want $want rules, got $got" >&2; exit 1; }
+  echo "PASS: entry count, $name ($got)"
+}
+entries "single replica" 0 --set replicaCount=1
+entries "replication disabled" 0 --set replicaCount=3 --set replication.enabled=false
+entries "three providers" 1 --set replicaCount=3
+out=$(render --set replicaCount=3 --set-string 'ldap.rootDN=dc=my\,  dc=org' \
+  --set metrics.prometheusRule.replicationEntryDivergenceWindow=1m --set metrics.prometheusRule.replicationEntryDivergenceFor=30s |
+  grep -A30 'alert: LDAPiumReplicationEntryCountDivergence')
+[[ "$out" == *'context=~"(?i)dc=my,dc=org"'* && "$out" == *'[1m]'* && "$out" != *'[10m]'* && "$out" == *'for: 30s'* ]] ||
+  { echo "FAIL: entry count, suffix, window and hold time: $out" >&2; exit 1; }
+echo "PASS: entry count, the suffix, window and hold time follow the values"
+
 # The metrics container and the pod volumes of the StatefulSet, as JSON.
 sidecar() {
   helm template alerts "${repo_root}/charts/ldapium" --namespace directory \

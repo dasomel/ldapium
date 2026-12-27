@@ -479,10 +479,30 @@ Image behaviour: [image/README.md#replication](../image/README.md#replication).
   ([stop writes first](#before-you-restart-a-replicated-node)). Equal `contextCSN` is not
   enough: [compare the nodes](#compare-the-nodes).
 
+**`LDAPiumReplicationEntryCountDivergence` fires.**
+
+- Cause: two providers hold a different number of entries under the main suffix although their
+  `contextCSN` values match, so replication considers them in step and will not repair it
+  (#524, #536, #545). Entries are missing on one, or deleted entries came back on one.
+- Check: stop writes first, then [compare the nodes](#compare-the-nodes). The counts are
+  `openldap_mdb_entries{context="<base DN>"}` per pod; they say which pod differs, not which
+  copy is right.
+- Fix: decide per entry which copy is correct and rewrite or delete it on that basis. Do not
+  restart or rebuild nodes before the comparison: the good copy may exist on one node only.
+- What it misses: the same number of missing and extra entries on a node; entries whose
+  attributes differ; a difference smaller than what is added or deleted within the window
+  (10 minutes by default), until such writes pause; and any difference while a provider is
+  down or still behind. It is silent for pods of an older image (no metric). With ten or more
+  providers, writes of serverIDs 10-15 have no `contextCSN` metric, so a provider that is
+  behind only on those may fire it. Silence is not proof that the nodes agree.
+- It fires late by design: about the window plus the hold time (15 minutes by default).
+
 **A provider that was down or restarted lacks changes, with equal `contextCSN`.**
 
 - Cause: the syncprov session log (`olcSpSessionlog`, set by releases up to 0.3.3) replays a
-  delete before older changes, which are then ignored (#524). No alert can see it.
+  delete before older changes, which are then ignored (#524). Missing entries change the
+  entry count, which `LDAPiumReplicationEntryCountDivergence` compares; missed attribute
+  changes raise no alert.
 - Check: `scripts/replication-sessionlog.sh status` and `check`
   ([upgrading.md](upgrading.md#replication-session-log-524)); compare entries, not
   `contextCSN`.

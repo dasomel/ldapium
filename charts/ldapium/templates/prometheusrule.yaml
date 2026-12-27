@@ -105,6 +105,45 @@ spec:
           annotations:
             summary: "LDAPium replication peer is unreachable"
             description: "{{ "{{ $labels.pod }}" }}: the exporter has kept failing to connect or bind to an LDAP server for {{ $unreachableFor }}, so its replication deltas may be stale. Neither the counters nor the exporter log name the server: test each peer from this pod."
+
+        {{- /* #536: providers can hold different entries with equal contextCSN, so compare the entry
+        count of the main suffix. Ranges over a window, not instants: each pod is scraped at its own
+        time and contextCSN has whole seconds, so instant counts differ under writes. Fire only when
+        two providers' count ranges do not overlap (no common count in the window) while their
+        contextCSN ranges do (a provider that is behind has an old one). The last clause is for a
+        provider with no contextCSN of a serverID yet, as in its first copy. */}}
+        {{- $window := .Values.metrics.prometheusRule.replicationEntryDivergenceWindow | default "10m" }}
+        {{- $job := printf "namespace=%q,service=\"%s-metrics\"" .Release.Namespace (include "ldapium.fullname" .) }}
+        {{- /* namingContexts is the suffix as slapd normalises it: no spaces, maybe other case. */}}
+        {{- $suffix := printf "(?i)%s" (regexQuoteMeta (regexReplaceAll "\\s*,\\s*" .Values.ldap.rootDN ",")) }}
+        {{- $entries := printf "openldap_mdb_entries{%s,context=~%q}" $job $suffix }}
+        {{- $csn := printf "openldap_monitor_replication{%s,type=\"gt\"}" $job }}
+        - alert: LDAPiumReplicationEntryCountDivergence
+          expr: |
+            (
+              max by (namespace, service) (min_over_time({{ $entries }}[{{ $window }}]))
+              >
+              min by (namespace, service) (max_over_time({{ $entries }}[{{ $window }}]))
+            )
+            unless on (namespace, service)
+            (
+              max by (namespace, service, id) (min_over_time({{ $csn }}[{{ $window }}]))
+              >
+              min by (namespace, service, id) (max_over_time({{ $csn }}[{{ $window }}]))
+            )
+            unless on (namespace, service)
+            (
+              count by (namespace, service, id) ({{ $csn }} and on (namespace, service, pod) {{ $entries }})
+              < on (namespace, service) group_left
+              count by (namespace, service) ({{ $entries }})
+            )
+          for: {{ .Values.metrics.prometheusRule.replicationEntryDivergenceFor | default "5m" }}
+          labels:
+            severity: critical
+            release: {{ .Release.Name }}
+          annotations:
+            summary: "LDAPium providers hold different numbers of entries"
+            description: "Two providers have had no entry count in common for {{ $window }} although their contextCSN values match, so replication will not repair it by itself. Stop writes and compare the nodes (docs/troubleshooting.md)."
         {{- end }}
 
         - alert: LDAPiumConnectionSaturation
