@@ -1,0 +1,176 @@
+Multi-provider replication can silently lose acknowledged entries: ldapium issue #545.
+
+What: a provider that is itself catching up holds entries that its contextCSN
+does not cover yet. In a refresh it searched for changes only from the oldest
+CSN in which the consumer's cookie and its own contextCSN differ (or, with a
+session log, replayed the log and searched from there), so such an entry below
+that CSN was not sent. The new cookie it sends later covers the entry, so the
+consumer never asks for it again.
+Why entries are lost on every node: the node that skipped the entry now claims
+it, so a peer that refreshes from it takes the missing entry for a deleted one.
+
+Fix: for a persistent search, lower the CSN from which changes are sent to the
+oldest entry that the consumer's cookie does not cover either. The present
+phase already reads every entry, so the minimum is taken there. With a session
+log (or an accesslog as log) the same search runs after the log replay and
+sends nothing itself.
+
+Stores nothing and changes no format on disk or on the wire. It protects only
+where the node that passes the entries on has it.
+
+The session log's own loss (ldapium issue #524) is not touched. It drops changes
+older than a replayed delete; a log replays only deletes the provider's
+contextCSN covers, so the entries this patch adds are newer than all of them
+for their serverID.
+
+Remove when: the OpenLDAP release compiled here does not let a provider send a
+cookie that covers entries it did not send.
+
+--- a/servers/slapd/overlays/syncprov.c	2026-12-27 15:04:46
++++ b/servers/slapd/overlays/syncprov.c	2026-12-27 15:04:46
+@@ -595,11 +595,15 @@
+  * 3: during a refresh phase, we search for all entries with CSN <= the cookie
+  * CSN, and generate Present records for them. We always collect this result
+  * in SyncID sets, even if there's only one match.
++ *
++ * FIND_PRESENT, and FIND_MINCSN which sends nothing, also lower the CSN from
++ * which a persistent search sends changes, see findpres_mincsn().
+  */
+ typedef enum find_csn_t {
+ 	FIND_MAXCSN	= 1,
+ 	FIND_CSN	= 2,
+-	FIND_PRESENT	= 3
++	FIND_PRESENT	= 3,
++	FIND_MINCSN	= 4
+ } find_csn_t;
+ 
+ static int
+@@ -642,8 +646,36 @@
+ 	int num;
+ 	BerVarray uuids;
+ 	char *last;
++	struct berval *mincsn;
+ } fpres_cookie;
+ 
++/* We may hold entries that our contextCSN does not cover yet: we are catching up
++ * ourselves. If the consumer's cookie does not cover such an entry either, it must be
++ * sent, else a later new cookie would claim an entry the consumer never got.
++ * Lower mincsn (the start of the search for changes) as far as needed.
++ */
++static void
++findpres_mincsn( Operation *op, Attribute *a, struct berval *mincsn )
++{
++	struct sync_cookie *sc =
++		&((sync_control *)op->o_controls[slap_cids.sc_LDAPsync])->sr_state;
++	int i, sid;
++
++	if ( !a || ber_bvcmp( &a->a_nvals[0], mincsn ) >= 0 )
++		return;
++	sid = slap_parse_csn_sid( &a->a_nvals[0] );
++	if ( sid <= 0 )		/* not from a multi-provider node */
++		return;
++	for ( i=0; i<sc->numcsns; i++ ) {
++		if ( sid == sc->sids[i] &&
++			ber_bvcmp( &a->a_nvals[0], &sc->ctxcsn[i] ) <= 0 )
++			return;
++	}
++	/* never longer than the old value, see ber_bvcmp */
++	mincsn->bv_len = a->a_nvals[0].bv_len;
++	strcpy( mincsn->bv_val, a->a_nvals[0].bv_val );
++}
++
+ static int
+ findpres_cb( Operation *op, SlapReply *rs )
+ {
+@@ -654,6 +686,11 @@
+ 
+ 	switch ( rs->sr_type ) {
+ 	case REP_SEARCH:
++		if ( pc->mincsn )
++			findpres_mincsn( op, attr_find( rs->sr_entry->e_attrs,
++				slap_schema.si_ad_entryCSN ), pc->mincsn );
++		if ( !pc->uuids )	/* FIND_MINCSN */
++			return LDAP_SUCCESS;
+ 		a = attr_find( rs->sr_entry->e_attrs, slap_schema.si_ad_entryUUID );
+ 		if ( a ) {
+ 			pc->uuids[pc->num].bv_val = pc->last;
+@@ -713,7 +750,9 @@
+ 			"FIND_MAXCSN" :
+ 			mode == FIND_CSN ?
+ 				"FIND_CSN" :
+-				"FIND_PRESENT",
++				mode == FIND_PRESENT ?
++					"FIND_PRESENT" :
++					"FIND_MINCSN",
+ 		csn ? csn->bv_val : "" );
+ 
+ again:
+@@ -796,6 +835,7 @@
+ 		cb.sc_response = findcsn_cb;
+ 		break;
+ 	case FIND_PRESENT:
++	case FIND_MINCSN:
+ 		fop.ors_filter = op->ors_filter;
+ 		fop.ors_filterstr = op->ors_filterstr;
+ 		fop.ors_attrsonly = 0;
+@@ -804,6 +844,10 @@
+ 		cb.sc_private = &pcookie;
+ 		cb.sc_response = findpres_cb;
+ 		pcookie.num = 0;
++		pcookie.mincsn = csn;
++		pcookie.uuids = NULL;
++		if ( mode == FIND_MINCSN )
++			break;
+ 
+ 		/* preallocate storage for a full set */
+ 		pcookie.uuids = op->o_tmpalloc( (SLAP_SYNCUUID_SET_SIZE+1) *
+@@ -852,6 +896,8 @@
+ 		break;
+ 	case FIND_PRESENT:
+ 		op->o_tmpfree( pcookie.uuids, op->o_tmpmemctx );
++		break;
++	case FIND_MINCSN:
+ 		break;
+ 	}
+ 
+@@ -3179,6 +3225,7 @@
+ 	BerVarray ctxcsn;
+ 	int i, *sids, numcsns;
+ 	struct berval mincsn, maxcsn;
++	char minbuf[LDAP_PVT_CSNSTR_BUFSIZE];
+ 	int minsid, maxsid;
+ 	int dirty = 1;		/* ITS#10026: assume context is always dirty */
+ 
+@@ -3516,6 +3563,15 @@
+ 		 */
+ 		if ( !do_present ) {
+ 			gotstate = 1;
++			/* The log was replayed: it only names what to delete */
++			if ( sop && ( si->si_logs || !BER_BVISNULL( &si->si_logbase ) ) ) {
++				strcpy( minbuf, mincsn.bv_val );
++				mincsn.bv_val = minbuf;
++				syncprov_findcsn( op, FIND_MINCSN, &mincsn );
++				Debug( LDAP_DEBUG_SYNC, "%s syncprov_op_search: "
++					"sending changes from csn=%s\n",
++					op->o_log_prefix, mincsn.bv_val );
++			}
+ 		} else if ( syncprov_findcsn( op, FIND_CSN, &mincsn ) != LDAP_SUCCESS ) {
+ 			/* No, so a reload is required */
+ 			/* the 2.2 consumer doesn't send this hint */
+@@ -3539,8 +3595,15 @@
+ 		} else {
+ 			gotstate = 1;
+ 			/* If changed and doing Present lookup, send Present UUIDs */
+-			if ( syncprov_findcsn( op, FIND_PRESENT, 0 ) != LDAP_SUCCESS )
++			if ( sop ) {
++				strcpy( minbuf, mincsn.bv_val );
++				mincsn.bv_val = minbuf;
++			}
++			if ( syncprov_findcsn( op, FIND_PRESENT, sop ? &mincsn : NULL ) != LDAP_SUCCESS )
+ 				goto bailout;
++			Debug( LDAP_DEBUG_SYNC, "%s syncprov_op_search: "
++				"sending changes from csn=%s\n",
++				op->o_log_prefix, mincsn.bv_val );
+ 		}
+ 	} else {
+ 		/* The consumer knows nothing, we know nothing. OK. */

@@ -1,6 +1,6 @@
 # ldapium Helm chart
 
-`image/`의 OpenLDAP 2.6.16 서버(패치 2건 포함, #432, #539)를 StatefulSet으로 배포하고, 선택적으로 관리 UI(`ui/`)를 함께 배포합니다.
+`image/`의 OpenLDAP 2.6.16 서버(패치 3건 포함, #432, #539, #545)를 StatefulSet으로 배포하고, 선택적으로 관리 UI(`ui/`)를 함께 배포합니다.
 
 English | **한국어**
 
@@ -50,8 +50,9 @@ replication을 강제로 켜거나 끄려면 `replication.enabled`를 명시할 
 > 재시작(장애, 업그레이드, eviction 포함)되면, 성공 응답을 받은 항목이 일부 또는 모든 노드에서 조용히
 > 사라지거나([#545](https://github.com/dasomel/ldapium/issues/545)) 삭제한 항목이 되살아날 수
 > 있습니다([#536](https://github.com/dasomel/ldapium/issues/536)). `contextCSN`은 모든 노드에서 같아지고
-> 경보도 울리지 않습니다. 아직 수정되지 않았습니다. #545는 0.3.3에서 확인했고, #536이 0.3.3에도 있다는
-> 것은 추정입니다.
+> 경보도 울리지 않습니다. 완전한 수정은 없습니다. 0.4.0을 포함한 이전 릴리스에는 수정이 없고, 이후 이미지는
+> #545의 원인 하나만 패치했으며([한계](../../docs/changes/issue-545/CHANGE.md#limits)) #536은 다루지
+> 않습니다. #545는 0.3.3에서 확인했고, #536이 0.3.3에도 있다는 것은 추정입니다.
 >
 > 예방: 백업을 만들어 안전한 곳에 보관하고, 쓰기(비밀번호 정책 상태를 기록하는 로그인 포함)를 멈추고,
 > 노드 사이 네트워크가 정상일 때만 재시작하십시오. `helm upgrade`는 비교 없이 pod를 차례로 교체하며
@@ -110,6 +111,7 @@ replication을 강제로 켜거나 끄려면 `replication.enabled`를 명시할 
 업그레이드만으로는 바뀌지 않습니다. `replication.sessionlog`(기본 미설정 = 0)와
 `replication.sessionlogPeerCheck`(기본 `true`)는 노드가 overlay를 **만들 때만** 적용됩니다. 복제가 별도
 bind DN/비밀번호를 `ldap://`로 쓰면 `replication.sessionlog: 0`을 명시해야 새 pod가 시작합니다.
+세션 로그를 쓰면 따라잡는 중인 provider가 받은 삭제가 peer에 남을 수 있습니다([#545 한계](../../docs/changes/issue-545/CHANGE.md#limits)).
 새 pod가 시작을 거부하면 `helm upgrade`나 rolling restart를 하지 말고
 [이 절차](../../docs/upgrading.md#a-node-that-refuses-to-start)를 따르십시오.
 

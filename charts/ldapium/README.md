@@ -106,7 +106,9 @@ observability boundaries.
 > by crash, upgrade or eviction) while others are written to can silently lose acknowledged
 > entries on some or all pods ([#545](https://github.com/dasomel/ldapium/issues/545)) or
 > bring deleted entries back ([#536](https://github.com/dasomel/ldapium/issues/536)).
-> `contextCSN` ends up equal and no alert fires. There is no fix yet. #545 was tested on
+> `contextCSN` ends up equal and no alert fires. There is no complete fix: releases up to and
+> including 0.4.0 have none, later images patch one cause of #545
+> ([limits](../../docs/changes/issue-545/CHANGE.md#limits)) and not #536. #545 was tested on
 > 0.3.3; #536 on 0.3.3 is inferred.
 >
 > Prevention: take a backup and keep it safe, stop writes (including logins that write
@@ -166,7 +168,7 @@ version or the replication configuration changes.
 
 | Layer | Supported / verified combination | Evidence |
 |---|---|---|
-| OpenLDAP | 2.6.16, compiled from the upstream source tarball plus two carried patches (#432, #539) | `image/Dockerfile`; the chart's image E2E workflows build that source before install. |
+| OpenLDAP | 2.6.16, compiled from the upstream source tarball plus three carried patches (#432, #539, #545) | `image/Dockerfile`; the chart's image E2E workflows build that source before install. |
 | Database backend | `back-mdb` for the directory data and the optional accesslog database; `auditlog` is an overlay that writes a file, not a database | `image/ldifs/01-cn-config.ldif`; backup/restore preserves MDB operational attributes. |
 | Standalone | One StatefulSet provider with replication disabled | `helm test` and the standalone TLS scenario in `.github/workflows/e2e.yml`. |
 | HA topology | Three in-cluster StatefulSet providers, N-way multi-provider `syncrepl` with `refreshAndPersist`; every provider accepts writes and same-entry conflicts use OpenLDAP's CSN last-writer-wins behavior (D11) | `.github/workflows/replication-chaos-e2e.yml` verifies failure, partition healing, same-entry conflict observation, and convergence. |
@@ -347,7 +349,7 @@ served certificate, the `cn=config` TLS attributes, and the rotation samples:
 | `replication.clusterDomain` | `cluster.local` | Used to build peer FQDNs and the UI's default `LDAP_URL`. |
 | `replication.retry` | `5 10 30 +` | → `LDAP_REPLICATION_RETRY`. |
 | `replication.interval` | `00:00:00:10` | → `LDAP_REPLICATION_INTERVAL`. |
-| `replication.sessionlog` | unset (image: `0`, none) | → `LDAP_REPLICATION_SESSIONLOG`, rendered only when set. A session log can lose changes (#524). Never changes an existing overlay: migrate existing clusters ([guide](../../docs/upgrading.md#replication-session-log-524)). Set `0` explicitly when replication uses its own bind DN/password over `ldap://`, or new, rebuilt and added pods refuse to start. If a pod refuses, do not `helm upgrade`: [procedure](../../docs/upgrading.md#a-node-that-refuses-to-start). |
+| `replication.sessionlog` | unset (image: `0`, none) | → `LDAP_REPLICATION_SESSIONLOG`, rendered only when set. A session log can lose changes (#524), and deletes a catching-up provider accepted can stay on a peer ([#545 limits](../../docs/changes/issue-545/CHANGE.md#limits)). Never changes an existing overlay: migrate existing clusters ([guide](../../docs/upgrading.md#replication-session-log-524)). Set `0` explicitly when replication uses its own bind DN/password over `ldap://`, or new, rebuilt and added pods refuse to start. If a pod refuses, do not `helm upgrade`: [procedure](../../docs/upgrading.md#a-node-that-refuses-to-start). |
 | `replication.sessionlogPeerCheck` | unset (image: `true`) | → `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK`. `false` skips the peer queries (the one for a new overlay sends the admin password to every `ldaps://` peer, also with a `dedicated` identity); only after checking every node. |
 | `replication.bindDN` | `""` | → `LDAP_REPLICATION_BIND_DN` (defaults to the admin DN in the image — see design contract D3). |
 | `replication.existingSecret` / `existingSecretKey` | `""` / `replication-password` | Dedicated-only: the caller-owned Secret with the operator-created replication credential (required when `replication.identity=dedicated`, refused otherwise). |

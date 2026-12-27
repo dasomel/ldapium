@@ -8,8 +8,16 @@ English | **한국어**
 
 ## [Unreleased]
 
-### Fixed
+### 수정
 
+- **아직 따라잡는 중인 노드가 보내지 않은 항목까지 최신이라고 peer에게 알리지 않습니다**(#545의 성공
+  응답을 받은 항목이 조용히 사라지는 원인 중 하나이며, #545는 계속 열려 있습니다). 이미지에 세 번째 패치
+  `image/patches/openldap-2.6.16-catch-up-claim.patch`를 포함합니다. 모든 노드에 새 이미지가 필요하고,
+  업그레이드 중에는 여전히 패치 전 노드가 돌고 있으므로 [이전과 같이](docs/troubleshooting.md#before-you-restart-a-replicated-node)
+  쓰기를 멈추고 노드를 비교하십시오. 이미 사라진 항목은 복구되지 않고, 오래된 volume에서 복원한 노드는
+  여전히 항목이 빠질 수 있으며, 삭제한 항목은 여전히 되살아날 수 있고(#536) 두 경우에는 이전에 되살아나지
+  않던 항목도 되살아납니다. 크기 제한이 있는 consumer는 error 4를 받을 수 있습니다. 전체 한계:
+  [변경 기록](docs/changes/issue-545/CHANGE.md#limits). 디스크와 wire 형식은 바뀌지 않습니다.
 - 다중 제공자 클러스터에서 새로 만들거나 다시 만든 노드가 첫 복사를 마치고도 로그 없이 닫힌 채로 남아,
   컨테이너를 재시작해야 열리는 경우가 있었습니다(#552). 임시 slapd를 시작한 지 몇 밀리초 안에 보낸 종료
   신호가 사라지는 것이 원인입니다. 0.4.0이 해당합니다([조치 방법](docs/troubleshooting.md#an-unfinished-first-synchronisation)).
