@@ -43,7 +43,8 @@ Data-safety and security update of 0.4.0, no new settings. `appVersion` stays `2
     ([#546](https://github.com/dasomel/ldapium/issues/546)).
   - A delete and a change of the same entry on two nodes at the same time can leave the nodes
     different ([#548](https://github.com/dasomel/ldapium/issues/548)).
-  - A replication password that contains a double quote is written wrongly: use one without.
+  - With replication identity `admin` (default) or `prepare`, an admin or replication password
+    that contains a double quote is written wrongly: use one without.
 
 ### Fixed
 

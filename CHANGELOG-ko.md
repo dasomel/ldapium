@@ -36,7 +36,8 @@ English | **한국어**
   - 멈췄던(frozen) 노드가 변경을 더 받지 못할 수 있습니다([#546](https://github.com/dasomel/ldapium/issues/546)).
   - 같은 항목을 두 노드에서 동시에 삭제하고 수정하면 노드가 서로 달라질 수 있습니다
     ([#548](https://github.com/dasomel/ldapium/issues/548)).
-  - 큰따옴표가 든 복제 비밀번호는 잘못 기록됩니다. 큰따옴표가 없는 비밀번호를 쓰십시오.
+  - 복제 identity가 `admin`(기본) 또는 `prepare`일 때, 큰따옴표가 든 admin 또는 복제 비밀번호는 잘못
+    기록됩니다. 큰따옴표가 없는 비밀번호를 쓰십시오.
 
 ### 수정
 
