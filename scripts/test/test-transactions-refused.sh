@@ -141,6 +141,29 @@ refused() {
   done
 }
 
+# Password Modify takes no transaction control (12, with or without the patch).
+password_change() { # author peer
+  local a="$1" p="$2" u="cn=pw,${base}" out n
+  person pw "$base" | modify "$a" >/dev/null
+  docker exec "$(node "$a")" ldappasswd -x -H "$ldapi" -D "$admin" -w "$pw" -s oldUserPw1 "$u" >/dev/null
+  # ldappasswd exits 1 for every error: the result code is in its output, without passwords
+  out="$(docker exec "$(node "$a")" ldappasswd -x -H "$ldapi" -D "$admin" -w "$pw" -s newUserPw2 \
+    -e '!1.3.6.1.1.21.2=' "$u" 2>&1)" || true
+  if [[ "$out" == *"(12)"* ]]; then
+    ok "password change in a transaction: refused with 12"
+  else
+    bad "password change in a transaction: want 12, got: ${out}"
+  fi
+  if [ -n "$p" ]; then mark "$a" "$p" || return; fi
+  for n in "$a" $p; do
+    if docker exec "$(node "$n")" ldapwhoami -x -H "$ldapi" -D "$u" -w oldUserPw1 >/dev/null 2>&1; then
+      ok "password change in a transaction: old password still works on ${n}"
+    else
+      bad "password change in a transaction: old password fails on ${n}"
+    fi
+  done
+}
+
 # The peer is "" on a standalone node.
 transactions() { # author peer
   local a="$1" p="$2" dse
@@ -159,6 +182,7 @@ transactions() { # author peer
   refused "$a" "$p" "commit, continuing on errors" 53 0 -c -E txn=commit
   # a transaction control the client did not mark critical: protocol error
   refused "$a" "$p" "non-critical control" 2 0 -e 1.3.6.1.1.21.2=
+  password_change "$a" "$p"
 }
 
 # An ordinary change still works, and the group references follow it.

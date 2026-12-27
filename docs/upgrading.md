@@ -30,6 +30,12 @@ the per-release notes. When the two disagree, the chart README wins.
 > `helm upgrade` moves from pod to pod without comparing them and the chart cannot pause it,
 > so keep writes stopped for the whole rollout.
 
+> **If LDAP transactions may have been used on 0.4.1 or older** (standalone too): before you
+> upgrade, restart or replace a node, check the logs, back up, compare the nodes and repair
+> ([steps](troubleshooting.md#ldap-transactions)). Replacing a node can copy the changes of a
+> failed transaction over the last good entries, so `0 differences` afterwards does not
+> prove that nothing was damaged.
+
 `.github/workflows/upgrade-e2e.yml` runs these steps as gates, in this order
 ([Preflight](../charts/ldapium/README.md#preflight)):
 

@@ -767,6 +767,52 @@ status in [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) before using it.
 
 ## LDAP transactions
 
+> **If transactions may have been used on 0.4.1 or older, check for damage before you
+> upgrade, restart or replace a node.** Replacing a node can destroy the only good copy.
+> Measured after a failed transaction (one run each: 0.4.0 to the new image, 0.4.0 to
+> 0.4.0, an unpatched build to the new image): two nodes differed in 12 lines, and the node
+> the transaction was sent to still had the good entries. After `docker rm -f` of that node
+> and a new container on the same volumes, the failed transaction's changes had arrived
+> there too: 0 differences, and the good copy was gone. After a `docker restart` the 12
+> differences stayed. A graceful stop followed by a replacement was not measured. So
+> **`0 differences` after an upgrade or a replacement does not prove that nothing was
+> damaged.**
+
+A failed transaction, or a successful one that mixed several kinds of change, may have left
+wrong data that a restart does not repair. In this order:
+
+1. **Save the logs of every node, then search them**: a new container starts without the
+   old log. `docker logs <container> > <container>.log 2>&1` or
+   `kubectl -n <ns> logs <pod> -c openldap > <pod>.log`, then `grep ' TXN ' *.log`
+   (`TXN START`, `TXN END`). No match does not prove that none were sent. The audit log shows the changes of a failed
+   transaction as if they had happened, so do not use it to decide what the data should be.
+2. **Stop writes and back up every node.** Keep the copy out of reach of the backup
+   retention (the commands under [Repair](#repair) use the node list of
+   [Compare the nodes](#compare-the-nodes)).
+3. **Replicated: [compare the nodes](#compare-the-nodes) and [repair](#repair)** the
+   differences. After a failed transaction the good entries are on the node it was sent to,
+   except for the group references of step 4.
+4. **Every setup, standalone too:** after a failed transaction with deletes or renames,
+   `member`, `owner` or `manager` values may be removed or changed. This lists values that
+   name no entry (set `BASE`; on Kubernetes use
+   `kubectl -n <ns> exec <pod> -c openldap --` instead of `docker exec <container>`):
+
+   ```bash
+   docker exec <container> slapcat -b "$BASE" -o ldif-wrap=no | awk '
+     function val(   cmd, v) {   # "name:: ..." is base64
+       if ($1 !~ /::$/) return substr($0, length($1) + 2)
+       cmd = "echo " $2 " | base64 -d"; cmd | getline v; close(cmd); return v }
+     /^dn::? / { dn = val(); have[tolower(dn)] = 1; next }
+     /^(member|owner|manager)::? / { a = $1; sub(/:+$/, "", a); v = val(); n++; to[n] = tolower(v); line[n] = dn " | " a ": " v }
+     END { for (i = 1; i <= n; i++) if (!(to[i] in have)) print line[i] }'
+   ```
+
+   Check each line by hand: a value may point outside this directory, or name an existing
+   entry written in another form (other escaping, or other case in non-English letters). A
+   **removed** value cannot be seen this way; compare the groups with a backup made before
+   the transaction.
+5. Only then upgrade, restart or replace nodes.
+
 **A client gets result 53, `backend doesn't support transactions`.**
 
 - Cause: the client sends its changes inside an LDAP transaction (RFC 5805, for
@@ -775,34 +821,6 @@ status in [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) before using it.
 - Fix: send ordinary changes (drop `-E txn=...`, or turn transactions off in the
   client). They are applied one by one, so the client must handle a failure in the
   middle of a batch.
-
-**Transactions were used on an image that accepted them** (0.4.1 and older). A failed
-one, or a successful one that mixed several kinds of change, may have left wrong data
-that a restart does not repair.
-
-1. Find out whether they were used, as far back as the server logs go (`TXN START`,
-   `TXN END`):
-   `docker logs <container> 2>&1 | grep ' TXN '` or
-   `kubectl -n <ns> logs <pod> -c openldap | grep ' TXN '`. No match does not prove
-   that none were sent. The audit log shows the changes of a failed transaction as if
-   they had happened, so do not use it to decide what the data should be.
-2. Replicated: stop writes, [compare the nodes](#compare-the-nodes) and
-   [repair](#repair) the differences.
-3. Every setup, **standalone too**: after a failed transaction with deletes or renames,
-   `member`, `owner` or `manager` values may be removed or changed. This lists values
-   that name no entry (set `BASE`; on Kubernetes use
-   `kubectl -n <ns> exec <pod> -c openldap --` instead of `docker exec <container>`):
-
-   ```bash
-   docker exec <container> slapcat -b "$BASE" -o ldif-wrap=no | awk '
-     /^dn: / { dn = substr($0, 5); have[tolower(dn)] = 1; next }
-     /^(member|owner|manager): / { v = substr($0, length($1) + 2); n++; to[n] = tolower(v); line[n] = dn " | " $1 " " v }
-     END { for (i = 1; i <= n; i++) if (!(to[i] in have)) print line[i] }'
-   ```
-
-   Check each line by hand: a value may point outside this directory or differ only in
-   spacing, and base64 values (`::`) are not checked. A **removed** value cannot be seen
-   this way; compare the groups with a backup made before the transaction.
 
 ## Backup, verify and restore
 

@@ -431,15 +431,18 @@ and the `io.ldapium.openldap.patches` label names them.
 ## LDAP transactions are refused
 
 The server does not support LDAP transactions (RFC 5805), standalone or
-replicated, on new and existing volumes. The first add, modify, rename, delete or
-password change sent inside one gets result 53 (`unwillingToPerform`, "backend
-doesn't support transactions") and nothing is changed. Ordinary changes are not
-affected. The reason: a failed transaction left its changes on the other nodes and
-damaged group references ([#560](../docs/changes/issue-560/CHANGE.md)).
+replicated, on new and existing volumes. The first add, modify, rename or delete
+sent inside one gets result 53 (`unwillingToPerform`, "backend doesn't support
+transactions") and nothing is changed. A Password Modify extended operation
+inside one gets 12 (`unavailableCriticalExtension`), with or without the patch,
+and the password stays. Ordinary changes are not affected. The reason: a failed
+transaction left its changes on the other nodes and damaged group references ([#560](../docs/changes/issue-560/CHANGE.md)).
 
 - Start Transaction itself still succeeds, on purpose: `ldapmodify -E txn=commit`
   applies its changes without a transaction when only the Start is refused.
 - A client that ignores the 53 and ends the transaction gets no commit of anything.
+- Other databases answer differently, always without a change: `cn=config` and
+  `cn=Monitor` 12, `cn=accesslog` 53, a transaction that mixes databases 71.
 - The root DSE `supportedExtension` no longer lists `1.3.6.1.1.21.1` and
   `1.3.6.1.1.21.3`.
 

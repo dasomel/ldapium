@@ -3,7 +3,7 @@
 - Change class: `D` (LDAP operation semantics / data safety). **Incompatible** for clients
   that use LDAP transactions (RFC 5805).
 - Related issue: [#560](https://github.com/dasomel/ldapium/issues/560)
-- Status: `Implemented, unreleased; independent review pending`
+- Status: `Implemented, unreleased; independent review of the code passed`
 - Affected: releases up to and including 0.4.1. Measured on 0.3.3, 0.4.0 and images built
   from `main`.
 
@@ -34,7 +34,8 @@ A standalone server is affected too: after a failed transaction with deletes or 
 **D560-1 - refuse transactions.** A carried patch
 (`image/patches/openldap-2.6.16-no-transactions.patch`, on by default,
 `APPLY_NO_TRANSACTIONS_PATCH`): `back-mdb` does not set `SLAP_BFLAG_TXNS`, so the first
-operation of a transaction gets 53 (`unwillingToPerform`) and nothing is changed. Start
+add, modify, rename or delete of a transaction gets 53 (`unwillingToPerform`) and nothing is
+changed (a Password Modify inside one gets 12, with or without the patch). Start
 and End Transaction are marked hidden in `servers/slapd/extended.c`, so the root DSE
 `supportedExtension` no longer lists them (the transaction control was never listed).
 
@@ -51,17 +52,22 @@ Start Transaction is deliberately **not** refused: when only the Start fails,
 Nothing. In the 2.6.16 source `SLAP_BFLAG_TXNS` / `SLAP_TXNS` appear only in `slap.h`,
 `back-mdb/init.c` and `txn.c` (`txn_preop`). `bi_op_txn` is called only from
 `txn_end_extop`. `txn_preop` is reached only by a request that carries the transaction
-control (`add.c`, `modify.c`, `delete.c`, `modrdn.c`, `passwd.c`). Replication, the
-overlays and the offline tools do not use LDAP transactions.
+control (`add.c`, `modify.c`, `delete.c`, `modrdn.c`, and `back-wt`, which this image does
+not load). The call in `passwd.c` is not reachable: the control check refuses the extended
+operation first (12). Replication, the overlays and the offline tools do not use LDAP
+transactions.
 
 ## Limits
 
-- **Every node needs the new image.** A node on an older image accepts transactions, and
-  its failed ones leave changes on the patched nodes too (inferred, not measured).
+- **Every node needs the new image.** A node on an older image accepts transactions. In a
+  mixed cluster, the adds, changes, renames and deletes of a transaction that failed on a
+  0.4.0 node stayed on the patched node (the reviewer's measurement, one run).
+- **Replacing a node can destroy the good copy** of damaged data, so check before the
+  upgrade ([measured](../../troubleshooting.md#ldap-transactions)).
 - **Damage already done is not repaired**
   ([how to check](../../troubleshooting.md#ldap-transactions)).
-- A client that sends End Transaction with commit after the refusals gets an error
-  (nothing is left to commit), not 53 (from the source; `ldapmodify` does not do this).
+- A client that sends End Transaction with commit after the refusals gets 1
+  (`operationsError`, nothing is left to commit), not 53; `ldapmodify` does not do this.
 - A client that applies its changes without a transaction after any failure does so at its
   own choice; the server cannot prevent it.
 
@@ -70,8 +76,15 @@ overlays and the offline tools do not use LDAP transactions.
 `scripts/test/test-transactions-refused.sh`, one standalone node and two replicated nodes:
 `txn=commit`, `txn=abort`, their critical forms, a batch that fails, `-c`, and a control
 not marked critical; after each, the entries including group references are unchanged on
-every node; ordinary changes apply and replicate. Patched image: 40 of 40 checks, 3 of 3
-runs. Built with `APPLY_NO_TRANSACTIONS_PATCH=false`: 26 of 40 fail, 2 of 2 runs.
+every node; a password change with the transaction control gets 12 and the old password
+still works; ordinary changes apply and replicate. Patched image: 45 of 45 checks, 1 run
+(before the password step: 40 of 40, 3 of 3 runs). Built with
+`APPLY_NO_TRANSACTIONS_PATCH=false`: 26 of 45 fail, 1 run (before the password step: 26 of
+40, 2 of 2 runs).
+
+The reviewer's measurements with a raw LDAP client (not part of the test): after the
+refusals End Transaction with commit gives 1 and with abort 0, later ordinary changes work,
+and 21,000 refusals caused no growth in memory or file descriptors.
 
 ## Rollback
 
