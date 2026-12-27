@@ -57,6 +57,9 @@ English | **한국어**
 
 ### Security
 
+- chart의 백업 CronJob이 파일을 소유자 전용으로 만듭니다. 복원 파드는 같은 uid(999)나 root로 실행되어
+  그대로 동작하지만, 다른 uid로 실행하는 자체 복사 작업은 읽을 수 없습니다. 볼륨에 이미 있는 파일의
+  권한은 바뀌지 않습니다.
 - 로컬 Keycloak 도우미가 bind DN 비밀번호를 명령줄 인자가 아니라 stdin 요청 본문으로
   `kcadm.sh`에 전달합니다.
 - 로컬 Keycloak 도우미가 저장소에 공개된 고정 비밀번호 대신 `up`마다 `cn=keycloak-svc`의 비밀번호를

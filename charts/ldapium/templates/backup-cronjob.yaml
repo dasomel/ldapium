@@ -59,6 +59,9 @@ spec:
               args:
                 - |
                   set -eu
+                  # Dumps hold password hashes and cn=config secrets: owner only.
+                  # Readers of this volume (restore) run as the same uid or root.
+                  umask 077
 
                   ts=$(date -u +%Y%m%dT%H%M%SZ)
                   backup_dir=/backup

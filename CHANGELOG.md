@@ -65,6 +65,9 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ### Security
 
+- The chart's backup CronJob creates its files owner-only. Restore pods run as the same uid (999)
+  or root and keep working; a copy job of your own running as another uid does not. Files already on
+  the volume keep their mode.
 - The local Keycloak helper sends the bind DN password to `kcadm.sh` in a request body on stdin,
   not as a command-line argument.
 - The local Keycloak helper gives `cn=keycloak-svc` a new random password on every `up` instead of
