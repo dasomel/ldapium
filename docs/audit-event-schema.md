@@ -24,6 +24,15 @@ does not change that (it protects records after export). Confirm a record that
 matters against the directory itself or an independent source. `accesslog`
 records are read from `cn=accesslog`, not from the log.
 
+## Bytes that are not UTF-8
+
+Log and directory text can contain bytes that are not UTF-8. The export keeps the
+record and writes each such byte `0xNN` as the lone surrogate `\udcNN`
+(`\udc80`-`\udcff`, Python's `surrogateescape`). Consumers must accept lone
+surrogates or replace them; a parser that insists on well-formed Unicode can
+reject the line. With `--chain`, verify hashes before replacing anything: the
+hash covers the escaped form.
+
 ## Format history
 
 This envelope **replaces** the flat per-source shape `export-audit-log.sh`
