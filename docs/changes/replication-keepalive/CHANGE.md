@@ -30,7 +30,9 @@ shipped here: 0 of 10 runs.
 it catches up under writes (#536). Removing it was part of this change and was taken out: in
 tests close to an ordinary restart, silent loss (#545) appeared only without `interval=`
 (5 of 37 runs, against 0 of 38 with it; several tests pooled afterwards, so an indication and
-no proof that `interval=` is safe: with a broken link the loss happens with it too). It will be removed together with the fix for #545.
+no proof that `interval=` is safe: a stalled run can hide a loss, 9 runs in each group
+stalled, and with a broken link the loss happens with it too). It will be removed together
+with a solution for #545.
 
 ## Acceptance
 
