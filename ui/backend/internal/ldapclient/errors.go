@@ -50,8 +50,9 @@ func mapErr(op string, err error) error {
 
 		case ldap.LDAPResultBusy:
 			// Nothing was carried out; the clock guard (#541) refuses writes
-			// this way. The diagnostic is kept for the log only.
-			return fmt.Errorf("%w: %s", domain.ErrDirectoryBusy, le.Err)
+			// this way. The server's answer stays in the chain, for its result
+			// code; its text reaches the log only.
+			return fmt.Errorf("%w: %w", domain.ErrDirectoryBusy, le)
 		case ldap.LDAPResultSizeLimitExceeded:
 			// The directory's own size limit (olcSizeLimit, counted over the
 			// TOTAL of a paged search). Mapped so it stops falling through to

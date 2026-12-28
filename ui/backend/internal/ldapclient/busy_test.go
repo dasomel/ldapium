@@ -23,5 +23,9 @@ func TestMapErr_BusyIsDirectoryBusy(t *testing.T) {
 		if !errors.Is(err, domain.ErrDirectoryBusy) {
 			t.Errorf("%s: err = %v, want ErrDirectoryBusy", name, err)
 		}
+		var le *ldap.Error
+		if !errors.As(err, &le) || le.ResultCode != ldap.LDAPResultBusy {
+			t.Errorf("%s: err = %v lost the LDAP result code", name, err)
+		}
 	}
 }
