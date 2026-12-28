@@ -36,6 +36,11 @@ a patch against one cause of #545 ([what it does not cover](changes/issue-545/CH
 it must be on every node, repairs nothing that is already lost, and does not address #536.
 Restart such a cluster the same way; the upgrade to it still runs unpatched nodes.
 
+Deleted or renamed entries can rarely come back **without any restart** too, when many entries
+are changed, renamed and deleted on several nodes at once (#536; seen in 1 of 4 runs on a loaded
+test machine). Send bulk deletes and renames to one node, let the others catch up before the next
+bulk change, and [compare the nodes](#compare-the-nodes) afterwards.
+
 - **Before a restart:** go to [Restarting safely](#restarting-safely).
 - **Nodes already differ, or may differ:** stop writes, copy your backups somewhere the backup
   retention cannot delete them, then [compare the nodes](#compare-the-nodes) and
@@ -488,7 +493,9 @@ Image behaviour: [image/README.md#replication](../image/README.md#replication).
 
 - Cause: two providers hold a different number of entries under the main suffix although their
   `contextCSN` values match, so replication considers them in step and will not repair it
-  (#524, #536, #545). Entries are missing on one, or deleted entries came back on one.
+  (#524, #536, #545). Entries are missing on one, or deleted entries came back on one. #536 can
+  also happen without a restart, under heavy concurrent writes: after bulk deletes or renames (on
+  one node, one batch at a time) compare the nodes.
 - Check: stop writes first, then [compare the nodes](#compare-the-nodes). The counts are
   `openldap_mdb_entries{context="<base DN>"}` per pod; they say which pod differs, not which
   copy is right.

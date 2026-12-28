@@ -75,7 +75,8 @@ Data-safety and security update of 0.4.0, no new settings. `appVersion` stays `2
 
 ### Known issues
 
-- Multi-provider clusters: restarting a node while others are written to can still bring
+- Multi-provider clusters: restarting a node while others are written to, and rarely also
+  heavy concurrent writes without any restart, can still bring
   deleted entries back ([#536](https://github.com/dasomel/ldapium/issues/536)) and can still lose
   entries ([#545](https://github.com/dasomel/ldapium/issues/545); one cause is fixed, see
   below), with equal `contextCSN` and no alert. Follow

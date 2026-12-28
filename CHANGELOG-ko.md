@@ -64,7 +64,7 @@ English | **한국어**
 
 ### 알려진 문제
 
-- 다중 제공자 클러스터: 다른 노드에 쓰는 동안 노드를 재시작하면 삭제한 항목이 여전히 되살아날 수 있고
+- 다중 제공자 클러스터: 다른 노드에 쓰는 동안 노드를 재시작하면(드물게는 재시작 없이 동시 쓰기가 많을 때도) 삭제한 항목이 여전히 되살아날 수 있고
   ([#536](https://github.com/dasomel/ldapium/issues/536)), 항목이 여전히 사라질 수 있습니다
   ([#545](https://github.com/dasomel/ldapium/issues/545). 원인 하나만 수정, 아래 참고). 이때도 `contextCSN`은 같고 경보가 울리지 않습니다.
   [재시작 전 절차](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/troubleshooting.md#before-you-restart-a-replicated-node)를 따르십시오.
