@@ -755,9 +755,12 @@ clock that was ahead was corrected, or a virtual machine was resumed or restored
   everywhere and the write succeeded. After a restart they can be gone from that node too.
 - Do: stop writes. Check the clock of every node and correct the wrong one by slewing. If a
   fast clock has to be stepped back, do that only while writes are stopped; the waiting rule
-  below still applies. [Compare the nodes](#compare-the-nodes) and save their state. [Repair](#repair) only after real time has passed the newest `contextCSN` of
-  every node, or the repair can be lost in the same way. A clock that was an hour ahead means
-  waiting about an hour.
+  below still applies. [Compare the nodes](#compare-the-nodes) and save their state.
+  [Repair](#repair) only after real time has passed the newest `contextCSN` of every node, or
+  the repair can be lost in the same way. A clock that was an hour ahead means waiting about
+  an hour.
+- Allow writes again only when all of this is true: the clocks agree, real time has passed the
+  newest `contextCSN` of every node, and the comparison shows no differences.
 - Do not: restart or rebuild nodes before the comparison (a restart can delete the entries from
   the only node that has them), step a clock back while writes are allowed, or allow writes
   because the alert resolved. Resolved means the clock has caught up, not that anything was recovered.
@@ -768,7 +771,9 @@ clock that was ahead was corrected, or a virtual machine was resumed or restored
   `replicationClockBehindThreshold` takes a positive number of seconds,
   `replicationClockBehindWindow` a Prometheus duration (`15m`, `1h`); neither is validated.
 - What it misses: a step after which the clock is still ahead of every `contextCSN` the node
-  holds (nothing is lost until a newer one arrives); differences below the threshold; a state
+  holds (nothing is lost until a newer one arrives); differences below the threshold, although
+  [2 s are enough](ha-profile.md#required-synchronized-clocks) to lose a change of an entry that
+  was just changed on another node; a state
   shorter than the exporter's 30 s read, or than the scrape interval if that is longer;
   standalone servers (not affected); and pods of an older image (no metric).
 - While a pod's exporter cannot read its server it keeps the last value: a problem that starts

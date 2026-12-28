@@ -6,6 +6,27 @@ and failover/health observability boundaries for ldapium.
 
 ---
 
+## Required: Synchronized Clocks
+
+Replication orders changes by the clock of the node that took them. A node whose clock is
+behind can lose writes that it has acknowledged
+([#541](https://github.com/dasomel/ldapium/issues/541), open).
+
+- Synchronize the clocks of all nodes that run a provider (NTP or PTP), and alert on their
+  offset in your host monitoring. The smaller the offset, the smaller the risk.
+- **A difference of 2 s is enough.** Measured: an entry was changed on a node that is 2 s
+  ahead, and 0.4 s later on a node with the right time. The second change was acknowledged,
+  but only that node kept it, in 15 of 15 rounds. A password change is a change like any other:
+  the new password then works on one node only.
+- Send writes for the same entry to the same node where the client allows it.
+- Correct clocks by slewing. Never step one back while writes are allowed, and check the time
+  of a resumed or restored virtual machine before its node takes writes. If it has happened:
+  [a clock was set back](troubleshooting.md#a-clock-was-set-back).
+- `LDAPiumClockBehindContextCSN` fires only above 5 s by default. It does not replace
+  monitoring the offset.
+
+Standalone servers are not affected.
+
 ## Binding Maintainer Decisions (D11–D13)
 
 These decisions record binding project policy, established by the project
