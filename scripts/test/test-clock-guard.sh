@@ -22,11 +22,15 @@
 # login    password policy and last login on an entry that is ahead: nobody waits or is turned away
 # normal   clocks right, or 20 ms apart: no write is refused
 # crash    killed right after a delete: the node still knows its newest change number
+# burst    killed after two deletes of the same second, clock 0.3 s behind the second one:
+#          refused; a restart with a right clock refuses nothing and moves no change number
+# wrong    one wrong password while the clock is ahead: writes are refused until that time passed
+# restore  data put back from an older copy, peers up: the newest own number is learned from them
 # off      LDAP_REPLICATION_CLOCK_GUARD=false: old behaviour, with a warning
 # single   a node without peers is not affected
 #
 # Built with --build-arg APPLY_CLOCK_GUARD_PATCH=false the cells back, step, arrive, noaccess and login
-# (their last checks) and crash fail; the others guard against side effects of the patch.
+# (their last checks), crash, burst, wrong and restore fail; the others guard against side effects.
 set -euo pipefail
 # Never pipe into `grep -q` (SIGPIPE + pipefail): match captured variables.
 
@@ -51,7 +55,7 @@ node() { printf '%s-n%s-%s' "$prefix" "$1" "$$"; }
 
 remove_nodes() {
   local i
-  for i in 1 2 wrong; do docker rm -fv "$(node "$i")" >/dev/null 2>&1 || true; done
+  for i in 1 2 wrong vol; do docker rm -fv "$(node "$i")" >/dev/null 2>&1 || true; done
 }
 cleanup() {
   rm -rf "$work"
@@ -305,6 +309,106 @@ cell_crash() {
   got "add after SIGKILL, alone, clock corrected" 51 "$(add d2 | write 1)"
 }
 
+# the newest contextCSN of serverID 1 that a node holds
+csn1() { search "$1" -b "$base" -s base contextCSN | sed -n 's/^contextCSN: \(.*#001#.*\)$/\1/p'; }
+kill_n1() { docker kill -s KILL "$(node 1)" >/dev/null && docker start "$(node 1)" >/dev/null && wait_for 120 serving 1; }
+
+cell_burst() {
+  local stored last
+  cluster
+  { add d1; add d2; } | write 1 >/dev/null
+  wait_for 60 has 2 d2 || die "d2 did not arrive"
+  # both deletes within one second, 0.6 s apart: only the first one stores contextCSN
+  docker exec -e A="$(delete d1)" -e B="$(delete d2)" "$(node 1)" bash -c \
+    "while [ \$(date +%-N) -gt 100000000 ]; do sleep 0.01; done
+     { printf '%s\n\n' \"\$A\"; sleep 0.6; printf '%s\n\n' \"\$B\"; } | ldapmodify -x -H '$ldapi' -D '$admin' -w '$pw'" >/dev/null
+  gone() { ! has 2 d2; }
+  wait_for 30 gone || die "the deletes did not arrive"
+  last=$(csn1 2)
+  docker stop -t 20 "$(node 2)" >/dev/null
+  kill_n1 || die "node 1 does not serve after the kill"
+  stored=$(csn1 1)
+  # without the guard nothing stores a delete at once, and the condition cannot be set up
+  [ "${stored:0:14}" = "${last:0:14}" ] || { bad "condition not met: stored $stored, last delete $last"; return 0; }
+  printf 'stored after SIGKILL %s, last delete %s\n' "$stored" "$last"
+  # slapd's clock 0.3 s before the last delete, later than the stored number
+  in_node 1 "t=\$(date -u -d '${last:0:4}-${last:4:2}-${last:6:2} ${last:8:2}:${last:10:2}:${last:12:2}.${last:15:6}' +%s.%N)
+    awk -v t=\$t -v n=\$(date +%s.%N) 'BEGIN { printf \"%.6f\\n\", t - n - 0.3 }' >/tmp/.o && mv /tmp/.o /tmp/clock-offset"
+  got "add 0.3 s before the last delete, alone after SIGKILL" 51 "$(add d3 | write 1)"
+  offset 1 0
+  docker start "$(node 2)" >/dev/null
+  wait_for 120 serving 2 || die "node 2 is not serving"
+  got "the same add with the clock right" "" "$(add d3 | write 1)"
+  equal "after the burst"
+  # restarts move nothing and, more than a second after the last change, refuse nothing
+  stored=$(csn1 1)
+  for _ in 1 2; do kill_n1 || die "node 1 does not serve after the kills"; done
+  docker restart -t 20 "$(node 1)" >/dev/null
+  wait_for 120 serving 1 || die "node 1 does not serve after the restart"
+  got "the newest number after two kills and a restart, idle" "$stored" "$(csn1 1)"
+  got "add right after them" "" "$(add d4 | write 1)"
+  equal "after the restarts"
+}
+
+cell_wrong() {
+  local rc=0 t
+  cluster
+  user u1 | write 1 >/dev/null
+  wait_for 60 has 2 u1 || die "u1 did not arrive"
+  offset 1 20
+  t=$SECONDS
+  docker exec "$(node 1)" ldapwhoami -x -H "$ldapi" -D "cn=u1,$base" -w wrongpassword >/dev/null 2>&1 || rc=$?
+  got "a wrong password, clock 20 s ahead" 49 "$rc"
+  offset 1 0
+  got "add on that node after the correction" 51 "$(add w1 | write 1)"
+  got "add on the other node" "" "$(add w2 | write 2)"
+  accepted() { [ -z "$(add w1 | write 1)" ]; }
+  if wait_for 90 accepted; then ok "accepted again after $((SECONDS - t)) s"; else bad "still refused after 90 s"; fi
+  equal "after the wrong password"
+}
+
+# run a shell command on node 1's data while that node is stopped
+on_data() {
+  docker run --rm --name "$(node vol)" --network none --volumes-from "$(node 1)" --entrypoint sh "$image" \
+    -c "cd /var/lib/openldap/data && $1"
+}
+
+cell_restore() {
+  local rc newest
+  cluster
+  add r1 | write 1 >/dev/null
+  wait_for 60 has 2 r1 || die "r1 did not arrive"
+  docker stop -t 20 "$(node 1)" >/dev/null
+  on_data 'cp -a mdb .backup'
+  docker start "$(node 1)" >/dev/null
+  wait_for 120 serving 1 || die "node 1 does not serve"
+  # its newest changes after the copy, 5 minutes ahead, are an add and a delete of the same entry: the
+  # restored node is sent no entry for them and can learn that number only from the contextCSN of its peer
+  offset 1 300
+  got "add and delete after the copy, clock 5 minutes ahead" "" "$({ add gone1; delete gone1; } | write 1)"
+  newest=$(csn1 1)
+  sent() { [ "$(csn1 2)" = "$newest" ]; }
+  wait_for 30 sent || die "node 2 did not get the delete"
+  offset 1 0
+  docker stop -t 20 "$(node 1)" >/dev/null
+  on_data 'rm -f mdb/*.mdb && cp -a .backup/. mdb/'
+  # A newer change of node 2 makes node 2's number the one the restored node records the whole
+  # catch-up under; without it, node 1's own number would be noted on that path as well
+  offset 2 600
+  got "a later change on node 2, clock 10 minutes ahead" "" "$(add ahead2 | write 2)"
+  offset 2 0
+  docker start "$(node 1)" >/dev/null
+  wait_for 120 serving 1 || die "node 1 does not serve after the restore"
+  caught_up() { [ "$(csn1 1)" = "$newest" ]; }
+  wait_for 60 caught_up || die "node 1 did not catch up"
+  wait_for 30 has 1 ahead2 || die "node 1 did not get the change of node 2"
+  rc=$(add r2 | write 1)
+  got "add on the restored node, behind its own number held by the peer" 51 "$rc"
+  if [ -z "$rc" ]; then
+    wait_for 30 has 2 r2 || bad "the accepted add is LOST on node 2"
+  fi
+}
+
 cell_off() {
   local out
   cluster -e LDAP_REPLICATION_CLOCK_GUARD=0
@@ -341,7 +445,7 @@ tar --no-xattrs -C "${repo_root}/scripts/test/fixtures/clockshift" -cf - clocksh
 chmod 644 "$work/clockshift.so"
 
 docker network create "$net" >/dev/null
-for c in ${CELLS:-back step arrive noaccess failed login normal crash off single}; do
+for c in ${CELLS:-back step arrive noaccess failed login normal crash burst wrong restore off single}; do
   printf '== cell %s\n' "$c"
   : >"$work/write.log"
   "cell_$c"

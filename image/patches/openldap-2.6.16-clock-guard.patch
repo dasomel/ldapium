@@ -11,7 +11,18 @@ the entryCSN. Up to 50 ms behind (clocks kept by NTP) it uses the next CSN after
 newer one. Further behind it answers busy (51), stores nothing and logs at most one
 line a minute. A failed or last login that slapd notes itself is then stored on this
 node only. Replicated writes, other databases and single providers are not touched.
-After a client's delete syncprov stores contextCSN at once, for a crash after it.
+
+Note that with password policy or last bind, one wrong password (or a login) while
+the clock is ahead is a stored, replicated write: after the clock is corrected the
+node refuses writes until that time has passed.
+
+Deletes leave no entry behind, so syncprov stores contextCSN before it answers the
+first client delete of a second, and at start counts the whole stored second as used.
+The second part costs one commit per second of deleting instead of one per delete.
+A restart within the second of the last change can refuse writes for less than 1 s.
+Adds and changes made since the last checkpoint of contextCSN are still not known
+after a crash until a peer is reached.
+
 LDAP_REPLICATION_CLOCK_GUARD=false in slapd's environment turns all of it off.
 
 Changes no format on disk. For this image only, not for OpenLDAP upstream.
@@ -175,11 +186,10 @@ Remove when: the OpenLDAP release compiled here does not lose such a write.
  #include <ac/socket.h>
  
  #include "lutil.h"
-@@ -215,4 +217,161 @@
- 		slap_queue_csn( op, csn );
+@@ -216,3 +218,160 @@
  
  	return LDAP_SUCCESS;
-+}
+ }
 +
 +/* LDAPium #541: with several providers a change is lost on the others if its CSN is not
 + * newer than the newest one they hold of our serverID, or than the entryCSN of the entry
@@ -336,10 +346,18 @@ Remove when: the OpenLDAP release compiled here does not lose such a write.
 +		"%s clock guard: %d write(s) refused since the last such line; "
 +		"\"%s\" can be written in %ld s: %s\n",
 +		op->o_log_prefix, refused, op->o_req_dn.bv_val, secs, why );
- }
++}
 --- a/servers/slapd/overlays/syncprov.c
 +++ b/servers/slapd/overlays/syncprov.c
-@@ -2509,6 +2509,7 @@
+@@ -167,6 +167,7 @@
+ 						 * have been made without updating the csn. */
+ #endif
+ 	time_t	si_chklast;	/* time of last checkpoint */
++	char	si_delsec[15];	/* second of the newest CSN stored for a delete */
+ 	Avlnode	*si_mods;	/* entries being modified */
+ 	sessionlog	*si_logs;
+ 	ldap_pvt_thread_rdwr_t	si_csn_rwlock;
+@@ -2509,6 +2510,7 @@
  
  	for ( i=0; i<numvals; i++ ) {
  		sid = slap_parse_csn_sid( &vals[i] );
@@ -347,7 +365,7 @@ Remove when: the OpenLDAP release compiled here does not lose such a write.
  		for ( j=0; j<si->si_numcsns; j++ ) {
  			if ( sid < si->si_sids[j] )
  				break;
-@@ -2574,6 +2575,8 @@
+@@ -2574,6 +2576,8 @@
  		maxcsn.bv_len = sizeof(cbuf);
  		ldap_pvt_thread_rdwr_wlock( &si->si_csn_rwlock );
  
@@ -356,20 +374,24 @@ Remove when: the OpenLDAP release compiled here does not lose such a write.
  		slap_get_commit_csn( op, &maxcsn, &foundit );
  		if ( BER_BVISEMPTY( &maxcsn ) && SLAP_GLUE_SUBORDINATE( op->o_bd )) {
  			/* syncrepl queues the CSN values in the db where
-@@ -2672,6 +2675,12 @@
+@@ -2672,6 +2676,16 @@
  				}
  			}
  		}
 +		/* LDAPium #541: no entry is left to show the CSN of a delete after a crash, so
-+		 * store it before a peer can learn it, see slap_guard_csn().
++		 * store contextCSN before a delete is answered, once per second of its CSN:
++		 * syncprov_db_open() counts the whole stored second as used.
 +		 */
 +		if ( op->o_tag == LDAP_REQ_DELETE && csn_changed && slap_csn_guarded( op ) &&
-+			!dn_match( &op->o_req_ndn, &si->si_contextdn ))
++			!dn_match( &op->o_req_ndn, &si->si_contextdn ) &&
++			strncmp( op->o_csn.bv_val, si->si_delsec, STRLENOF("YYYYmmddHHMMSS") ) > 0 ) {
++			strncpy( si->si_delsec, maxcsn.bv_val, STRLENOF("YYYYmmddHHMMSS") );
 +			do_check = 1;
++		}
  #ifdef USE_SI_DIRTY
  		si->si_dirty = !csn_changed;
  #endif
-@@ -4106,7 +4115,7 @@
+@@ -4106,7 +4120,7 @@
  	Operation *op;
  	Entry *e = NULL;
  	Attribute *a;
@@ -378,16 +400,37 @@ Remove when: the OpenLDAP release compiled here does not lose such a write.
  	void *thrctx = NULL;
  
  	if ( !SLAP_LASTMOD( be )) {
-@@ -4207,6 +4216,9 @@
- 		/* make sure we do a checkpoint on close */
+@@ -4153,6 +4167,20 @@
+ 			si->si_numcsns = a->a_numvals;
+ 			si->si_sids = slap_parse_csn_sids( si->si_ctxcsn, a->a_numvals, NULL );
+ 			slap_sort_csn_sids( si->si_ctxcsn, si->si_sids, si->si_numcsns, NULL );
++			/* LDAPium #541: later deletes of the stored second may not be stored, and
++			 * back-mdb does not tell a crash from a stop: count that second as used.
++			 */
++			for ( i = 0; i < si->si_numcsns; i++ ) {
++				char end[LDAP_PVT_CSNSTR_BUFSIZE];
++				struct berval csn = { si->si_ctxcsn[i].bv_len, end };
++
++				if ( csn.bv_len >= sizeof( end ) ||
++					csn.bv_len < STRLENOF("YYYYmmddHHMMSS.uuuuuuZ") )
++					continue;
++				strcpy( end, si->si_ctxcsn[i].bv_val );
++				memcpy( end + STRLENOF("YYYYmmddHHMMSS."), "999999", 6 );
++				slap_note_csn( be, &csn );
++			}
+ 		}
+ 		overlay_entry_release_ov( op, e, 0, on );
+ 		if ( si->si_ctxcsn && !SLAP_DBCLEAN( be )) {
+@@ -4208,6 +4236,9 @@
  		si->si_numops++;
  	}
-+
+ 
 +	for ( i = 0; i < si->si_numcsns; i++ )
 +		slap_note_csn( be, &si->si_ctxcsn[i] );
- 
++
  	/* Initialize the sessionlog mincsn */
  	if ( si->si_logs && si->si_numcsns ) {
+ 		sessionlog *sl = si->si_logs;
 --- a/servers/slapd/proto-slap.h
 +++ b/servers/slapd/proto-slap.h
 @@ -850,6 +850,10 @@
