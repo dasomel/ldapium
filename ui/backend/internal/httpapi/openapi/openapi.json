@@ -825,7 +825,7 @@
             }
           },
           "503": {
-            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay.",
+            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay. Also `directory_busy`: the directory server answered busy and carried out nothing, for example while its clock is behind (#541). Retryable (`Retry-After`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1157,7 +1157,7 @@
             }
           },
           "503": {
-            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay.",
+            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay. Also `directory_busy`: the directory server answered busy and carried out nothing, for example while its clock is behind (#541). Retryable (`Retry-After`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1272,7 +1272,7 @@
             }
           },
           "503": {
-            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay.",
+            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay. Also `directory_busy`: the directory server answered busy and carried out nothing, for example while its clock is behind (#541). Retryable (`Retry-After`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1405,7 +1405,7 @@
             }
           },
           "503": {
-            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay.",
+            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay. Also `directory_busy`: the directory server answered busy and carried out nothing, for example while its clock is behind (#541). Retryable (`Retry-After`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1547,7 +1547,7 @@
             }
           },
           "503": {
-            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay.",
+            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay. Also `directory_busy`: the directory server answered busy and carried out nothing, for example while its clock is behind (#541). Retryable (`Retry-After`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1706,7 +1706,7 @@
             }
           },
           "503": {
-            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay.",
+            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay. Also `directory_busy`: the directory server answered busy and carried out nothing, for example while its clock is behind (#541). Retryable (`Retry-After`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1823,7 +1823,7 @@
             }
           },
           "503": {
-            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay.",
+            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay. Also `directory_busy`: the directory server answered busy and carried out nothing, for example while its clock is behind (#541). Retryable (`Retry-After`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1966,7 +1966,7 @@
             }
           },
           "503": {
-            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay.",
+            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay. Also `directory_busy`: the directory server answered busy and carried out nothing, for example while its clock is behind (#541). Retryable (`Retry-After`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2226,7 +2226,7 @@
             }
           },
           "503": {
-            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay.",
+            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay. Also `directory_busy`: the directory server answered busy and carried out nothing, for example while its clock is behind (#541). Retryable (`Retry-After`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2341,7 +2341,7 @@
             }
           },
           "503": {
-            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay.",
+            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay. Also `directory_busy`: the directory server answered busy and carried out nothing, for example while its clock is behind (#541). Retryable (`Retry-After`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2474,7 +2474,7 @@
             }
           },
           "503": {
-            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay.",
+            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay. Also `directory_busy`: the directory server answered busy and carried out nothing, for example while its clock is behind (#541). Retryable (`Retry-After`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2616,7 +2616,7 @@
             }
           },
           "503": {
-            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay.",
+            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay. Also `directory_busy`: the directory server answered busy and carried out nothing, for example while its clock is behind (#541). Retryable (`Retry-After`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2756,7 +2756,7 @@
             }
           },
           "503": {
-            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay.",
+            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay. Also `directory_busy`: the directory server answered busy and carried out nothing, for example while its clock is behind (#541). Retryable (`Retry-After`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2889,7 +2889,7 @@
             }
           },
           "503": {
-            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay.",
+            "description": "`idempotency_capacity`: the idempotency store is full and takes no new keys; retry later (`Retry-After`). Existing keys still replay. Also `directory_busy`: the directory server answered busy and carried out nothing, for example while its clock is behind (#541). Retryable (`Retry-After`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5432,7 +5432,7 @@
         }
       },
       "ServiceUnavailable": {
-        "description": "A dependency is unavailable (`keycloak_disabled`: not retryable; `unavailable`: retryable, with Retry-After).",
+        "description": "A dependency is unavailable (`keycloak_disabled`: not retryable; `unavailable` and `directory_busy`: retryable, with Retry-After).",
         "headers": {
           "Retry-After": {
             "description": "Integer seconds to wait; present when `retryable` is true.",
@@ -7057,6 +7057,7 @@
               "conflict",
               "current_password_rejected",
               "cursor_invalid",
+              "directory_busy",
               "feature_disabled",
               "forbidden",
               "idempotency_capacity",

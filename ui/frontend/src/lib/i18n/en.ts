@@ -335,6 +335,7 @@ const en = {
   'writes.inProgress': 'The same request is still being processed. Wait a moment, then try again.',
   'writes.keyReused': 'This request was already used for a different change. Close the form, reopen it and try again.',
   'writes.capacity': 'The server is temporarily not accepting new changes. Try again shortly.',
+  'writes.directoryBusy': 'The directory server is busy, so nothing was changed. Try again later. A server whose clock is behind refuses changes until time has caught up, which can take as long as the clock was ahead.',
   'userForm.genericError': 'Failed to save user',
   'userForm.createButton': 'Create user',
 

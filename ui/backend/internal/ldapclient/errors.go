@@ -48,6 +48,10 @@ func mapErr(op string, err error) error {
 			// unconditional write.
 			return domain.ErrRevisionConflict
 
+		case ldap.LDAPResultBusy:
+			// Nothing was carried out; the clock guard (#541) refuses writes
+			// this way. The diagnostic is kept for the log only.
+			return fmt.Errorf("%w: %s", domain.ErrDirectoryBusy, le.Err)
 		case ldap.LDAPResultSizeLimitExceeded:
 			// The directory's own size limit (olcSizeLimit, counted over the
 			// TOTAL of a paged search). Mapped so it stops falling through to
