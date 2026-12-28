@@ -31,6 +31,9 @@ per_node="${PER_NODE:-1500}"
 victim_cpus="${VICTIM_CPUS:-0.3}"
 cell_deadline="${CELL_DEADLINE:-900}"
 suite_deadline="${SUITE_DEADLINE:-0}"
+for v in "$cell_deadline" "$suite_deadline"; do
+  case "$v" in '' | *[!0-9]*) echo "CELL_DEADLINE and SUITE_DEADLINE must be whole numbers of seconds" >&2; exit 2 ;; esac
+done
 net="${prefix}-net-$$"
 certs="${prefix}-certs-$$"
 tpl="${prefix}-tpl-$$"
@@ -48,6 +51,23 @@ bad() { printf 'FAIL: %s\n' "$1" >&2; fail=1; }
 has() { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; }
 node() { printf '%s-n%s-%s' "$prefix" "$1" "$$"; }
 
+# Every container carries the labels of this run and of its cell, so that the helpers of an
+# ended cell, which have no name, can be removed too.
+docker() {
+  if [ "${1:-}" = run ]; then
+    shift
+    command docker run --label "ldapium.test.run=${root_prefix}-$$" --label "ldapium.test.cell=${prefix}-$$" "$@"
+  else
+    command docker "$@"
+  fi
+}
+remove_labelled() { # label=value
+  local ids
+  ids="$(docker ps -aq --filter "label=$1")"
+  # word splitting of the id list is intended
+  # shellcheck disable=SC2086
+  [ -z "$ids" ] || docker rm -fv $ids >/dev/null 2>&1 || true
+}
 remove_node() {
   docker rm -fv "$(node "$1")" >/dev/null 2>&1 || true
   docker volume rm -f "$(node "$1")-cfg" "$(node "$1")-data" "$(node "$1")-run" >/dev/null 2>&1 || true
@@ -55,6 +75,7 @@ remove_node() {
 reset() { local i; for i in 1 2 3 4 5; do remove_node "$i"; done; }
 cleanup() {
   local c
+  remove_labelled "ldapium.test.run=${root_prefix}-$$"
   # shellcheck disable=SC2030,SC2031 # each cell renames its resources in its own subshell
   for c in $all_cells tpl; do (prefix="${root_prefix}-$c"; reset); done
   for c in $all_cells; do docker volume rm -f "${root_prefix}-$c-certs-$$" "${root_prefix}-$c-slow-$$" >/dev/null 2>&1 || true; done
@@ -102,7 +123,8 @@ count() { { search "$1" -b "$base" 1.1 2>/dev/null || true; } | grep -c '^dn:' |
 bounded() {
   local s="$1" p w=0
   shift
-  "$@" 2>&1 &
+  # env: the process to kill is the command itself, not a subshell of the docker function
+  env "$@" 2>&1 &
   p=$!
   while kill -0 "$p" 2>/dev/null; do
     if [ "$w" -ge $((s * 10)) ]; then
@@ -135,7 +157,7 @@ diagnose() {
     for p in /proc/[0-9]*; do
       [ "$p" != "/proc/$$" ] && s=$(sed "s/.*) //" "$p/stat" 2>/dev/null) && [ -n "$s" ] || continue
       set -- $s
-      echo "pid ${p#/proc/} ppid $2 state $1 for $((up - ${20} / hz))s: $(tr "\0" " " 2>/dev/null < "$p/cmdline" | cut -c1-200)"
+      echo "pid ${p#/proc/} ppid $2 state $1 for $((up - ${20} / hz))s: $(tr "\0" " " 2>/dev/null < "$p/cmdline")"
     done'
   printf -- '--- diagnose %s, %s\n' "$prefix" "$(date -u +%H:%M:%SZ)"
   for i in 1 2 3 4 5; do
@@ -157,11 +179,12 @@ diagnose() {
       esac
       all="$(bounded 10 docker logs -t "$n")"
       echo "last entrypoint lines:"
-      printf '%s\n' "$all" | grep -a '\[entrypoint\]' | tail -20 | cut -c1-500
+      printf '%s\n' "$all" | grep -a '\[entrypoint\]' | tail -20
       echo "last log lines:"
-      printf '%s\n' "$all" | tail -20 | cut -c1-300
+      printf '%s\n' "$all" | tail -20
     )"
-    redact "$out" | sed "s/^/[${prefix#"$root_prefix"-} n$i] /"
+    # redacted as whole lines: a password cut in two would not be found
+    redact "$out" | cut -c1-500 | sed "s/^/[${prefix#"$root_prefix"-} n$i] /"
   done
   printf -- '--- end of diagnose %s\n' "$prefix"
 }
@@ -2170,17 +2193,9 @@ kill_tree() {
   for c in $(ps -A -o pid=,ppid= | awk -v p="$1" '$2 == p { print $1 }'); do kill_tree "$c"; done
   kill -KILL "$1" 2>/dev/null || true
 }
-# Containers that use a volume of the cell (also the unnamed helpers), then the volumes.
+# Containers of the cell (nodes and helpers), then its volumes.
 remove_cell() {
-  local v i ids
-  for i in 1 2 3 4 5; do
-    for v in "$(node "$i")-cfg" "$(node "$i")-data" "$(node "$i")-run"; do
-      ids="$(docker ps -aq --filter "volume=$v")"
-      # word splitting of the id list is intended
-      # shellcheck disable=SC2086
-      [ -z "$ids" ] || docker rm -f $ids >/dev/null 2>&1
-    done
-  done
+  remove_labelled "ldapium.test.cell=${prefix}-$$"
   reset
   docker volume rm -f "${prefix}-certs-$$" "${prefix}-slow-$$" >/dev/null 2>&1
 }
@@ -2209,7 +2224,9 @@ run_cell() { # name
     if [ $((SECONDS - t0)) -ge "$limit" ]; then
       kill_tree "$pid"
       wait "$pid" 2>/dev/null
-      printf 'FAIL: cell %s did not end within %s s\n== cell %s, log so far\n%s\n' "$1" "$limit" "$1" "$(cat "$tmp/$1.log")"
+      local why="did not end within ${limit} s"
+      [ "$limit" -ge "$cell_deadline" ] || why="was ended after ${limit} s by the suite deadline of ${suite_deadline} s"
+      printf 'FAIL: cell %s %s\n== cell %s, log so far\n%s\n' "$1" "$why" "$1" "$(cat "$tmp/$1.log")"
       diagnose
       remove_cell
       return

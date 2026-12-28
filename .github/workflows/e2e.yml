@@ -150,6 +150,12 @@ jobs:
           SUITE_DEADLINE: "1560"
         run: ./scripts/test/test-first-sync.sh ldapium:e2e
 
+      # slapd's image has no debugger. The kernel's line names the faulting address and the
+      # binary or library, which addr2line resolves against the same image (#566).
+      - name: Kernel messages about crashed processes
+        if: failure()
+        run: sudo dmesg | grep -iE 'segfault|general protection|slapd' | tail -20 || true
+
       - name: Returning provider loses no change (2 and 3 providers) — #524
         run: ./scripts/test/test-replication-sessionlog-loss.sh ldapium:e2e
 
