@@ -133,6 +133,8 @@ jobs:
         env:
           RECHECK: "30"
           SHARD: short
+          # ends a hanging cell and prints its nodes before the step limit (#566)
+          SUITE_DEADLINE: "1560"
         run: ./scripts/test/test-first-sync.sh ldapium:e2e
 
       - name: The first copy, cells that run for minutes — #534
@@ -140,6 +142,8 @@ jobs:
         env:
           RECHECK: "30"
           SHARD: long
+          # ends a hanging cell and prints its nodes before the step limit (#566)
+          SUITE_DEADLINE: "1560"
         run: ./scripts/test/test-first-sync.sh ldapium:e2e
 
       - name: Returning provider loses no change (2 and 3 providers) — #524
