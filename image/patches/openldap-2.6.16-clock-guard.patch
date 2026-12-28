@@ -12,7 +12,7 @@ newer one. Further behind it answers busy (51), stores nothing and logs at most 
 line a minute. A failed or last login that slapd notes itself is then stored on this
 node only. Replicated writes, other databases and single providers are not touched.
 
-Note that with password policy or last bind, one wrong password (or a login) while
+Note that with password policy or last bind, one wrong password while
 the clock is ahead is a stored, replicated write: after the clock is corrected the
 node refuses writes until that time has passed.
 
