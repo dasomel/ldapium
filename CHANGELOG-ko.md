@@ -18,6 +18,14 @@ English | **한국어**
 - 이미지의 metrics exporter가 `openldap_mdb_entries{context}`를 내보냅니다.
   `openldap_exporter` v2.9.32에 패치를 적용합니다.
 
+### 수정
+
+- 새 클러스터에서 serverID 1 노드가 `contextCSN`을 저장하기 전까지는 metrics exporter에 이 노드의
+  `openldap_monitor_replication`과 `openldap_replication_delta`가 없어 복제 알림이 평가할 값이
+  없었습니다. 이제 이미지의 exporter는 값으로 필터링하지 않고 읽습니다(두 번째 패치). 새 이미지가
+  필요합니다. 그 결과 `LDAPiumReplicationPeerMissing`은 첫 쓰기 전에도 serverID 1에 대해 발생할 수
+  있습니다([#519](https://github.com/dasomel/ldapium/issues/519)).
+
 ### 변경
 
 - **호환되지 않는 변경: 서버가 LDAP 트랜잭션을 거부합니다**

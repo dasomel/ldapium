@@ -454,8 +454,9 @@ Image behaviour: [image/README.md#replication](../image/README.md#replication).
 
 **`LDAPiumReplicationPeerMissing` fires.**
 
-- Cause: this provider has writes of its own, but the exporter never read a `contextCSN` for
-  them from the named peer. Either that direction has never replicated, or the exporter
+- Cause: this provider has a `contextCSN` of its own (from its writes; serverID 1 also from
+  creating the directory, so no write is needed), but the exporter never read it from the
+  named peer. Either that direction has never replicated, or the exporter
   restarted while the peer was unreachable. With TLS, a peer certificate without a SAN also
   causes it.
 - Check: `contextCSN` on both providers as above; the peer's syncrepl errors; `dial failed`

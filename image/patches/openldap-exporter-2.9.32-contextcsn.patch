@@ -1,0 +1,31 @@
+LDAPium: read contextCSN without filtering on it (#519).
+
+On a new cluster the serverID 1 provider answers a base search for contextCSN before it has stored
+the value, but (contextCSN=*) does not match the suffix entry until then, so the exporter had no
+openldap_monitor_replication and no openldap_replication_delta for it and the replication alerts
+had nothing to evaluate. Both searches (own node, peers) are base searches of the suffix and request
+contextCSN by name; only the filter changes.
+
+For this image only; not intended for upstream. openldap_exporter is MIT licensed
+(/usr/share/doc/openldap-exporter/LICENSE.md in the image).
+
+--- a/main.go
++++ b/main.go
+@@ -472,7 +472,7 @@
+ 			&query{
+ 				baseDN:       s.Sync,
+ 				scope:        ldap.ScopeBaseObject,
+-				searchFilter: "(contextCSN=*)",
++				searchFilter: "(objectClass=*)",
+ 				searchAttr:   monitorReplicationFilter,
+ 				metric:       monitorReplicationGauge,
+ 				setData:      s.setReplicationValue,
+@@ -602,7 +602,7 @@
+ 
+ 		req := ldap.NewSearchRequest(
+ 			s.Sync, ldap.ScopeBaseObject, ldap.NeverDerefAliases, 0, 0, false,
+-			"(contextCSN=*)", []string{monitorReplicationFilter}, nil,
++			"(objectClass=*)", []string{monitorReplicationFilter}, nil,
+ 		)
+ 		sr, err := replica.Search(req)
+ 		if err != nil {
