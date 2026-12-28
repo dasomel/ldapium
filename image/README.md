@@ -488,10 +488,21 @@ not affected.
   only; the login itself is answered as usual.
 - The log has at most one line a minute:
   `clock guard: N write(s) refused since the last such line; "<dn>" can be written in S s: ...`.
-- Each delete by a client costs one more commit to disk, so deletes are slower.
-- Not covered: nodes that run an older image; offline `slapadd`/`slapmodify`; an `entryCSN` sent
-  with the relax control; a restored node that has not yet learned its own newest number from a
-  peer; a newer change on a peer that has not arrived yet.
+- Deletes cost one more commit per second of deleting, not one per delete. Measured (three nodes
+  on tmpfs, every commit slowed to 2 ms, 8 clients, 4000 deletes, 3 runs, one test machine): 416-421
+  deletes/s against 415-422/s without the patch.
+- A restart within a second of the last change can refuse writes for less than a second. A normal
+  restart took longer than that in the test.
+- `docker exec <container> env` shows the value you set, for example `0`, not the normalized value
+  that `slapd` runs with.
+- Not covered: nodes that run an older image; offline `slapadd`/`slapmodify`; an add that carries
+  an `entryCSN` with the relax control; a restored node that has not yet learned its own newest
+  number from a peer; a newer change on a peer that has not arrived yet.
+- **After a crash or `SIGKILL`** a node knows its own newest number only as far as it had stored
+  `contextCSN`: it is stored after every 100th write, with a write 10 minutes after the last
+  timed one, and at each new second of client deletes.
+  Until it reaches a peer, a write with a clock behind the later adds and changes is accepted and
+  can be lost, as without the guard. Check the clock before a node that crashed takes writes alone.
 
 What to do when writes are refused, including how to unlock accounts and the emergency switch:
 [troubleshooting](../docs/troubleshooting.md#writes-are-refused-with-busy-51).

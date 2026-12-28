@@ -47,7 +47,8 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
   `LDAP_REPLICATION_CLOCK_GUARD=false` (chart `replication.clockGuard`) restores the old
   behaviour, loss included. The image carries a fifth patch,
   `image/patches/openldap-2.6.16-clock-guard.patch`. This mitigates the issue and does not end
-  it: nodes on an older image, offline tools and changes not yet received are not covered.
+  it: nodes on an older image, offline tools, changes not yet received and a node that writes alone
+  after a crash are not covered.
   Standalone servers are not affected
   ([what to do](docs/troubleshooting.md#writes-are-refused-with-busy-51)).
 - The UI and API answer a busy directory with 503 `directory_busy` (retryable) instead of 500.

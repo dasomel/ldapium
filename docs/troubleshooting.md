@@ -835,10 +835,12 @@ changed. (`slapd` can answer 51 for other reasons too; the guard's answers carry
 
 Waiting is then not practical. The way out is to reload the database from one node without the
 change numbers. **Tested only on Docker, not on Kubernetes; there are no Kubernetes steps here.**
-With three nodes, one of which was 400 days ahead, a prototype of the guard kept contents and
-`entryUUID`s, and later writes reached all nodes (3 runs). The block below was run on one node with
-a small database (7 entries), once each: the reload, a second run, an empty database and a damaged
-one.
+Tested on local Docker with the image of this change: three nodes, one 400 days ahead that had
+written and was then corrected, 3 runs. The comparison of step 1, the step 3 block taken from
+this page, new volumes for the other two nodes: contents and `entryUUID`s as before (change
+numbers are new), and writes were accepted on every node as soon as all three answered and were
+then on all nodes. The stops of the block (second run, empty database, damaged one) were run once
+each on one node. This is a small directory (about 20 entries), not a production size.
 
 1. Stop writes. [Compare the nodes](#compare-the-nodes), [repair](#repair) what you can and take
    a backup. **Only what node 1 holds survives.**

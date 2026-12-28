@@ -40,8 +40,8 @@ English | **한국어**
   한 시간 앞섰다면 약 한 시간이며, 그동안 해당 항목의 잠긴 계정은 그 노드에서 잠금을 풀 수 없습니다.
   `LDAP_REPLICATION_CLOCK_GUARD=false`(차트 `replication.clockGuard`)면 유실을 포함한 이전 동작으로
   돌아갑니다. 이미지에는 다섯 번째 패치 `image/patches/openldap-2.6.16-clock-guard.patch`가 포함됩니다.
-  문제를 완화할 뿐 끝내지는 않습니다. 이전 이미지 노드, 오프라인 도구, 아직 받지 못한 변경은 막지
-  못합니다. 단독 서버는 영향이 없습니다([대응](docs/troubleshooting.md#writes-are-refused-with-busy-51)).
+  문제를 완화할 뿐 끝내지는 않습니다. 이전 이미지 노드, 오프라인 도구, 아직 받지 못한 변경, 비정상 종료 후 peer 없이
+  쓰는 노드는 막지 못합니다. 단독 서버는 영향이 없습니다([대응](docs/troubleshooting.md#writes-are-refused-with-busy-51)).
 - UI와 API는 busy 상태의 디렉터리에 500 대신 503 `directory_busy`(재시도 가능)로 응답합니다.
 - **호환되지 않는 변경: 서버가 LDAP 트랜잭션을 거부합니다**
   ([#560](https://github.com/dasomel/ldapium/issues/560)). RFC 5805 트랜잭션 안에서 보낸 변경(예:
