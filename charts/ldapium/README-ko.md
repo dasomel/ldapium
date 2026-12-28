@@ -1,6 +1,6 @@
 # ldapium Helm chart
 
-`image/`의 OpenLDAP 2.6.16 서버(패치 4건 포함, #432, #539, #545, #560)를 StatefulSet으로 배포하고, 선택적으로 관리 UI(`ui/`)를 함께 배포합니다.
+`image/`의 OpenLDAP 2.6.16 서버(패치 5건 포함: #432, #539, #545, #560, #541 시계 가드)를 StatefulSet으로 배포하고, 선택적으로 관리 UI(`ui/`)를 함께 배포합니다.
 
 English | **한국어**
 
@@ -126,11 +126,11 @@ bind DN/비밀번호를 `ldap://`로 쓰면 `replication.sessionlog: 0`을 명�
 
 ### 시계 가드 (#541)
 
-노드의 시계가 자기 최신 변경(또는 바꾸려는 항목의 마지막 변경)보다 뒤처진 동안에는, 다른 노드가 무시할 쓰기를
-busy(LDAP 51)로 거부합니다. 시계가 앞섰던 시간만큼 계속될 수 있습니다. `replication.clockGuard`
-(기본 미설정 = 이미지 기본값 `true`) → `LDAP_REPLICATION_CLOCK_GUARD`. `false`면 그 쓰기를 다시 받고, 다른
-노드에서 유실될 수 있습니다. standalone에는 렌더링하지 않습니다. 0.4.1 다음 릴리스의 이미지가 필요합니다
-([거부의 의미와 대응](../../docs/troubleshooting.md#a-clock-was-set-back)). 모든 유실을 막지는 않습니다.
+`replication.clockGuard`(기본 미설정 = 이미지 기본값 `true`) → `LDAP_REPLICATION_CLOCK_GUARD`. 값을 설정한
+경우에만, 복제 설치에만 렌더링합니다. 노드의 시계가 뒤처진 동안에는 다른 노드가 무시할 쓰기에 busy(LDAP 51)로
+응답하며, 시계가 앞섰던 시간만큼 계속될 수 있습니다. `false`면 그 쓰기를 받고, 유실될 수 있습니다. 모든 유실을
+막지는 않습니다. 0.4.1 다음 릴리스의 이미지가 필요합니다
+([거부의 의미](../../docs/troubleshooting.md#writes-are-refused-with-busy-51), #541).
 
 ## TLS
 

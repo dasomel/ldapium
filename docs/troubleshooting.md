@@ -801,17 +801,25 @@ changed. (`slapd` can answer 51 for other reasons too; the guard's answers carry
 - Check the clock of **every** node and correct the wrong one by slewing. Then read the number
   in the way and compare it with `date -u` (both are UTC):
   `ldapsearch ... -b <root DN> -s base contextCSN`, or `-b <entry DN> -s base entryCSN`.
+  `contextCSN` has one value per serverID. For "behind its own newest change" read this node's
+  own value: the third field is the serverID in three hex digits (`#001#`, serverID 10 is
+  `#00a#`).
 - How long: until real time has passed that number, so as long as the clock was ahead. The log
   line says `can be written in S s`. Then repeat the write; nothing has to be restarted.
 - Meanwhile, a node that is not behind its own newest change takes adds and deletes. Modify and
   rename of the affected entries are refused on every node that is behind their last change.
+- A scheduled or manual backup can succeed while the write of its status record is refused; the
+  job then logs `WARNING: could not record backup status`.
 - Locked accounts: an entry that cannot be modified cannot be unlocked by an administrator
   either, until then. One wrong password while a node's clock is ahead is enough: after the
   correction that node refuses all writes until time has caught up.
 - **Emergency switch**: `LDAP_REPLICATION_CLOCK_GUARD=false` (chart: `replication.clockGuard=false`)
-  accepts the writes again. **Price: they can be lost on the other nodes without any error.** It
-  needs a restart of the node, so [compare the nodes](#compare-the-nodes) first and keep other
-  writes stopped. Turn the guard on again as soon as the clocks are right, and compare again.
+  accepts the writes again. **Price: they can be lost on the other nodes without any error.**
+  Applying it restarts nodes, and a restart can delete entries that only one node has. So stop
+  other writes, [compare the nodes](#compare-the-nodes) and [repair](#repair) any difference
+  first. In the chart, changing the value restarts **all** pods, one after another. What you
+  write with the guard off, an unlock for example, can stay on that node only: check it on every
+  node. Turn the guard on again as soon as the clocks are right, and compare again.
 - Not covered by the guard: see the
   [list](../image/README.md#writes-are-refused-while-the-clock-is-behind). No refusal does not
   prove that nothing was lost.
@@ -819,28 +827,46 @@ changed. (`slapd` can answer 51 for other reasons too; the guard's answers carry
 #### A clock was ahead by days
 
 Waiting is then not practical. The way out is to reload the database from one node without the
-change numbers. **Tested only on Docker with three nodes, one of which was 400 days ahead, with
-a prototype of the guard (3 runs); not on Kubernetes.** Contents and `entryUUID`s were the same
-afterwards, and later writes reached all nodes.
+change numbers. **Tested only on Docker, not on Kubernetes; there are no Kubernetes steps here.**
+With three nodes, one of which was 400 days ahead, a prototype of the guard kept contents and
+`entryUUID`s, and later writes reached all nodes (3 runs). The block below was run on one node with
+a small database (7 entries), once each: the reload, a second run, an empty database and a damaged
+one.
 
 1. Stop writes. [Compare the nodes](#compare-the-nodes), [repair](#repair) what you can and take
    a backup. **Only what node 1 holds survives.**
 2. Correct all clocks, then stop all nodes.
-3. On node 1's volumes, in a container of the same image that does not start the server
-   (`--network none --entrypoint bash`, data on `/var/lib/openldap/data`, configuration on
-   `/etc/openldap/slapd.d`). The LDIF files contain password hashes.
+3. Reload node 1. Set the first line to node 1's data and configuration volumes and the image it
+   runs. The server is not started, and the LDIF files, which contain password hashes, go away
+   with the container.
 
    ```bash
+   DATA=<data volume> CFG=<config volume> IMAGE=<image>
+   docker run --rm -i --network none --entrypoint bash \
+     -v "$DATA":/var/lib/openldap/data -v "$CFG":/etc/openldap/slapd.d "$IMAGE" -s <<'EOF'
+   set -euo pipefail; umask 077
    F=/etc/openldap/slapd.d; D=/var/lib/openldap/data/mdb
+   [ ! -e $D/before-541 ] || { echo "STOP: $D/before-541 exists, this has run before"; exit 1; }
    slapcat -n 1 -F $F -o ldif-wrap=no > /tmp/all.ldif
+   grep -q '^dn:' /tmp/all.ldif || { echo "STOP: the dump has no entries, nothing was changed"; exit 1; }
    grep -vE '^(entryCSN|contextCSN):' /tmp/all.ldif > /tmp/clean.ldif
-   mkdir $D/before-541; mv $D/data.mdb $D/lock.mdb $D/before-541/
+   n=$(grep -c '^dn:' /tmp/clean.ldif)
+   mkdir $D/before-541
+   mv $D/data.mdb $D/lock.mdb $D/before-541/
    slapadd -n 1 -q -w -S 1 -F $F -l /tmp/clean.ldif
+   m=$(slapcat -n 1 -F $F -o ldif-wrap=no | grep -c '^dn:')
+   [ "$m" = "$n" ] || { echo "STOP: $m of $n entries loaded"; exit 1; }
+   echo "OK: $n entries"
+   EOF
    ```
 
-4. Delete the data and configuration volumes of the other nodes.
-5. Start node 1, then the other nodes, which copy from it
-   ([adding empty nodes](#adding-empty-nodes-to-a-node-that-has-data)). Compare the nodes.
+4. Go on only if the last line is `OK: ...`. Otherwise keep the other nodes' volumes; the
+   original database is in `mdb/before-541/` on node 1 if that directory exists (move `data.mdb`
+   and `lock.mdb` back before node 1 is started).
+5. Delete the data and configuration volumes of the other nodes.
+6. Start node 1, then the other nodes, which copy from it
+   ([adding empty nodes](#adding-empty-nodes-to-a-node-that-has-data)). Compare the nodes. Remove
+   `mdb/before-541/` once you no longer need it; it contains password hashes.
 
 ### Replication check CronJob and `LDAPiumReplicationCheckFailed`
 

@@ -101,7 +101,6 @@ done
 | 422 | `scan_limit_exceeded` | false | 후보가 요청당 100000건 초과 — `q`로 좁히기 |
 | 503 | `scan_timeout` | true | 요청 deadline 30초 초과 — `q`로 좁히거나 나중에 재시도 (`Retry-After: 30`) |
 | 503 | `unavailable` | true | 같은 세션의 다른 커서 요청이 끝나지 않음 (`Retry-After`) |
-| 503 | `directory_busy` | true | 디렉터리 서버가 busy(LDAP 51)로 응답해 요청을 수행하지 않음 (`Retry-After`, 아래 표) |
 
 커서 목록은 두 단계(키 스캔, `entryUUID` 조회)로 읽으므로 **비-root 신원은 목록에 나올 모든 엔트리의 `entryUUID` 읽기 권한이 필요합니다**(항목 ETag에는 `entryCSN`도 필요). `entryUUID`를 읽을 수 없는 엔트리가 하나라도 있으면 그 엔트리를 조용히 빼지 않고(누락 금지) 목록 전체가 500 `internal`로 끝나며, 서버 로그에 `entryUUID of "<dn>" is not readable by this identity`가 남습니다. ACL을 직접 좁힌 배포는 목록을 읽는 신원에 두 속성의 `read`를 허용해야 합니다.
 
@@ -173,7 +172,7 @@ done
 | `upstream_failed` | 502 | Keycloak 작업 실패 |
 | `keycloak_disabled` | 503 | Keycloak 관리자 연결 비활성(`retryable: false`) |
 | `unavailable` | 503 | 일시적 의존성 장애(`retryable: true`, `Retry-After`) |
-| `directory_busy` | 503 | 디렉터리 서버가 busy(LDAP 51)로 응답했고 아무것도 수행하지 않음(`retryable: true`, `Retry-After`). 복제 노드의 시계가 자기 최신 변경이나 대상 항목의 마지막 변경보다 뒤처지면 이 응답으로 쓰기를 거부합니다(#541). 시계가 앞섰던 시간만큼 계속될 수 있으므로 `Retry-After`는 그때 성공한다는 뜻이 아닙니다([`troubleshooting.md`](troubleshooting.md#a-clock-was-set-back)). 멱등 키는 소모되지 않습니다 |
+| `directory_busy` | 503 | 디렉터리 서버가 busy(LDAP 51)로 응답했고 아무것도 수행하지 않음(`retryable: true`, `Retry-After`). 복제 노드의 시계가 자기 최신 변경이나 대상 항목의 마지막 변경보다 뒤처지면 이 응답으로 쓰기를 거부합니다(#541). 시계가 앞섰던 시간만큼 계속될 수 있으므로 `Retry-After`는 그때 성공한다는 뜻이 아닙니다([`troubleshooting.md`](troubleshooting.md#writes-are-refused-with-busy-51)). 멱등 키는 소모되지 않습니다. 사용자 생성에서 비밀번호 단계만 거부되면, 새 항목을 되지운 경우에는 이 코드이고 되지우기까지 거부되면 500 `partial_failure`입니다 |
 | `cursor_invalid` | 400 | 목록 커서 변조·잘림·다른 세션/리소스/`q` (원인 구분 없음) |
 | `size_limit_exceeded` | 422 | 디렉터리 크기 제한이 커서 스캔을 막음(부분 결과 없음) |
 | `scan_limit_exceeded` | 422 | 커서 스캔 후보가 요청당 100000건 초과 |
