@@ -121,3 +121,23 @@ test('backup screen shows the 409 text', async ({ page }) => {
   await page.goto('/backups')
   await expect(page.getByText('backup already running')).toBeVisible()
 })
+
+// #541: a busy directory is translated by the client, in the screen's language.
+for (const [language, button, text] of [
+  ['en', 'Disable account', 'The directory server is busy, so nothing was changed.'],
+  ['ko', '계정 비활성화', '디렉터리 서버가 busy 응답을 보내 아무것도 변경되지 않았습니다.'],
+]) {
+  test(`directory_busy shows the translated message (${language})`, async ({ page }) => {
+    await page.addInitScript((l) => localStorage.setItem('language', l), language)
+    await mockSession(page)
+    await page.route('**/api/users*', (r) =>
+      r.fulfill({ json: { users: [{ dn: 'uid=u1,dc=example,dc=org', uid: 'u1', cn: 'User One', sn: 'One' }], truncated: false } }),
+    )
+    await page.route('**/api/users/lock', (r) =>
+      r.fulfill({ status: 503, json: envelope('the server text', 'directory_busy', true) }),
+    )
+    await page.goto('/users')
+    await page.getByRole('button', { name: button }).click()
+    await expect(page.getByText(text).first()).toBeVisible()
+  })
+}
