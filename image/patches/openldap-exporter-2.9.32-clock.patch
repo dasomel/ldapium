@@ -11,10 +11,11 @@ For this image only; not intended for upstream. openldap_exporter is MIT license
 
 --- a/main.go
 +++ b/main.go
-@@ -309,6 +309,14 @@
+@@ -308,6 +308,14 @@
+ 			Help:      help(baseDN, objectClass(monitoredDatabase), mdbEntries),
  		},
  		[]string{"context"},
- 	)
++	)
 +	csnAheadGauge = prometheus.NewGaugeVec(
 +		prometheus.GaugeOpts{
 +			Subsystem: "openldap",
@@ -22,10 +23,9 @@ For this image only; not intended for upstream. openldap_exporter is MIT license
 +			Help:      "Seconds by which the newest contextCSN is ahead of this host's clock, at the last read.",
 +		},
 +		nil,
-+	)
+ 	)
  	queries = []*query{
  		{
- 			baseDN:         dbBaseDN,
 @@ -387,6 +395,7 @@
  		monitorOperationGauge,
  		monitorReplicationGauge,
@@ -34,28 +34,29 @@ For this image only; not intended for upstream. openldap_exporter is MIT license
  		pagesFreeGauge,
  		pagesUsedGauge,
  		pagesMaxGauge,
-@@ -484,6 +493,10 @@
+@@ -483,6 +492,10 @@
+ }
  
  func (s *Scraper) setReplicationValue(entries []*ldap.Entry, q *query) {
- 
++
 +	// before the peers are read: that can take a dial timeout for each of them
 +	now := time.Now()
 +	var newest time.Time
-+
+ 
  	var replica []ReplicaStatus
  	if len(s.ReplicatonServers) != 0 {
- 		replicaResult := s.scrapeReplication()
-@@ -525,6 +538,9 @@
- 				ll.Warn("unexpected mod value", "err", err)
+@@ -507,6 +520,10 @@
+ 				ll.Warn("unexpected gt value", "err", err)
  				continue
  			}
++			// before the sid is read: it is hex, and Atoi below skips serverIDs with a-f
 +			if gt.After(newest) {
 +				newest = gt
 +			}
- 			q.metric.WithLabelValues(sid, "gt").Set(float64(gt.Unix()))
- 			q.metric.WithLabelValues(sid, "count").Set(count)
- 			q.metric.WithLabelValues(sid, "mod").Set(mod)
-@@ -536,6 +552,9 @@
+ 			count, err := strconv.ParseFloat(valueBuffer[1], 64)
+ 			if err != nil {
+ 				ll.Warn("unexpected count value", "err", err)
+@@ -536,6 +553,9 @@
  			}
  		}
  	}

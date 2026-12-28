@@ -435,7 +435,8 @@ Image behaviour: [image/README.md#replication](../image/README.md#replication).
   log; NTP on the nodes.
 - Fix: correct the underlying fault; restarting the lagging pod makes syncrepl reconnect
   and resynchronize. Stop writes before that restart and
-  [compare the nodes](#compare-the-nodes) after it. See [Alerts](../charts/ldapium/README.md#alerts-and-what-to-do-when-one-fires).
+  [compare the nodes](#compare-the-nodes) after it. If a clock is the cause, restart nothing
+  before the comparison: [a clock was set back](#a-clock-was-set-back). See [Alerts](../charts/ldapium/README.md#alerts-and-what-to-do-when-one-fires).
 
 **A consumer receives nothing from a provider that restarted, and logs no error.**
 
@@ -752,23 +753,26 @@ clock that was ahead was corrected, or a virtual machine was resumed or restored
   ([#541](https://github.com/dasomel/ldapium/issues/541), open).
 - Symptoms: writes accepted by one node are missing on others, although `contextCSN` is equal
   everywhere and the write succeeded. After a restart they can be gone from that node too.
-- Do: stop writes. Fix time synchronisation. [Compare the nodes](#compare-the-nodes) and save
-  their state. [Repair](#repair) only after real time has passed the newest `contextCSN` of
+- Do: stop writes. Check the clock of every node and correct the wrong one by slewing. If a
+  fast clock has to be stepped back, do that only while writes are stopped; the waiting rule
+  below still applies. [Compare the nodes](#compare-the-nodes) and save their state. [Repair](#repair) only after real time has passed the newest `contextCSN` of
   every node, or the repair can be lost in the same way. A clock that was an hour ahead means
   waiting about an hour.
 - Do not: restart or rebuild nodes before the comparison (a restart can delete the entries from
-  the only node that has them), step any clock back again, or allow writes because the alert
-  resolved. Resolved means the clock has caught up, not that anything was recovered.
+  the only node that has them), step a clock back while writes are allowed, or allow writes
+  because the alert resolved. Resolved means the clock has caught up, not that anything was recovered.
 - The alert: `openldap_replication_csn_ahead_seconds` of the pod was above
   `replicationClockBehindThreshold` (5 s) within `replicationClockBehindWindow` (15m). It is the
   newest `contextCSN` of any serverID minus the clock of the pod, read by the exporter every
-  30 s. A peer that is ahead makes the *other* pods fire; look for the clock that is wrong on
-  all nodes.
+  30 s. A peer that is ahead makes the *other* pods fire: check the clock of every node.
+  `replicationClockBehindThreshold` takes a positive number of seconds,
+  `replicationClockBehindWindow` a Prometheus duration (`15m`, `1h`); neither is validated.
 - What it misses: a step after which the clock is still ahead of every `contextCSN` the node
   holds (nothing is lost until a newer one arrives); differences below the threshold; a state
   shorter than the exporter's 30 s read, or than the scrape interval if that is longer;
-  standalone servers (not affected); pods of an older image (no metric); and a pod whose
-  exporter cannot read its server (it keeps the last value).
+  standalone servers (not affected); and pods of an older image (no metric).
+- While a pod's exporter cannot read its server it keeps the last value: a problem that starts
+  then is not seen, and an alert can stay on after the clock has caught up.
 
 ### Replication check CronJob and `LDAPiumReplicationCheckFailed`
 

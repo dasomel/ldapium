@@ -33,7 +33,8 @@ metrics:
     replicationEntryDivergenceWindow: 10m
     replicationEntryDivergenceFor: 5m
     # LDAPiumClockBehindContextCSN: seconds by which the newest contextCSN of a node may be
-    # ahead of its clock, and how long the alert stays after that was last seen.
+    # ahead of its clock (a positive number of seconds), and how long the alert stays after that
+    # was last seen (a Prometheus duration).
     replicationClockBehindThreshold: 5
     replicationClockBehindWindow: 15m
     exporterDownFor: 5m

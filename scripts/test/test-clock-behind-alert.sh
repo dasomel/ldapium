@@ -8,7 +8,10 @@
 # been corrected. A clock that is simply set back reads the same to the rule (newest contextCSN
 # ahead of the clock) and is covered by tests/prometheus/alerts_test.yaml only.
 #
-# Node 3 is first cut off from its peers (not from Prometheus), so the condition is true on the
+# The third node is given serverID 10, hex 00a in a contextCSN, and it makes the future write:
+# its value is neither the first one listed nor readable as a decimal number.
+#
+# Node 1 is first cut off from its peers (not from Prometheus), so the condition is true on the
 # nodes that hold the future contextCSN and false on the one that does not.
 #
 # Usage: scripts/test/test-clock-behind-alert.sh [image]
@@ -77,7 +80,7 @@ start_exporter() { # n
   docker run -d --name "$(exporter "$1")" --network "container:$(node "$1")" \
     --entrypoint /usr/local/bin/openldap_exporter "$image" --ldap-addr=ldap://127.0.0.1:389 \
     --ldap-user=cn=monitoring,cn=Monitor --ldap-pass="$pw" --replication-object="$base" \
-    --server-id="$1" --interval=1s >/dev/null
+    --server-id="$([ "$1" = 3 ] && echo 10 || echo "$1")" --interval=1s >/dev/null
 }
 search() { # n args...
   local n="$1"
@@ -159,6 +162,10 @@ docker network create "$net" >/dev/null
 docker network create "$mon" >/dev/null
 for i in 1 2 3; do start_node "$i"; done
 for i in 1 2 3; do serving "$i"; done
+# The chart's serverID is the ordinal plus one, so 10 would take ten providers: set it in
+# cn=config instead, before this node has written anything.
+printf 'dn: cn=config\nchangetype: modify\nreplace: olcServerID\nolcServerID: 10\n' |
+  docker exec -i "$(node 3)" ldapmodify -x -H "$ldapi" -D cn=admin,cn=config -w "$pw" >/dev/null || die "cannot set serverID 10"
 # every node writes once, so each holds a contextCSN of its own serverID too
 for i in 1 2 3; do add "$i" "before$i"; done
 for i in 1 2 3; do for j in 1 2 3; do wait_entry "$i" "before$j"; done; done
@@ -201,30 +208,31 @@ got=$(firing) || die "cannot read the alerts from Prometheus"
 [ -z "$got" ] || die "$alert fires on a healthy cluster: $got"
 ok "silent while the clocks are right"
 
-docker network disconnect "$net" "$(node 3)"
-offset 1 "$ahead"
-drift=$(($(clock 1) - $(clock 2)))
-[ "$drift" -ge $((ahead - 5)) ] || die "condition not met: node 1's clock is $drift s ahead, not $ahead"
-add 1 future
+docker network disconnect "$net" "$(node 1)"
+offset 3 "$ahead"
+drift=$(($(clock 3) - $(clock 2)))
+[ "$drift" -ge $((ahead - 5)) ] || die "condition not met: node 3's clock is $drift s ahead, not $ahead"
+add 3 future
 wait_entry 2 future
-! search 3 -b "cn=future,$base" -s base 1.1 >/dev/null 2>&1 || die "condition not met: node 3 is not cut off"
-ok "condition met: node 1 wrote with a clock $drift s ahead, node 2 holds the entry, node 3 is cut off"
+! search 1 -b "cn=future,$base" -s base 1.1 >/dev/null 2>&1 || die "condition not met: node 1 is not cut off"
+csn=$(search 2 -b "$base" -s base contextCSN | grep '^contextCSN' | LC_ALL=C sort | tail -n 1)
+[[ "$csn" == *"#00a#"* ]] || die "condition not met: the newest contextCSN is not of serverID 10: $csn"
+ok "condition met: serverID 10 wrote with a clock $drift s ahead, node 2 holds the entry, node 1 is cut off"
 gauge_matches 2
-wait_firing "alerts-ldapium-0 alerts-ldapium-1 "
-# node 1 counts here only because its exporter keeps the right time; in a pod it would not
-ok "node 2 (peer ahead) is firing and node 3 (without that contextCSN) is not"
+# node 3 counts here only because its exporter keeps the right time; in a pod it would not
+wait_firing "alerts-ldapium-1 alerts-ldapium-2 "
+ok "node 2 (peer ahead) is firing and node 1 (without that contextCSN) is not"
 
-offset 1 0
-drift=$(($(clock 1) - $(clock 2)))
-if [ "$drift" -gt 5 ] || [ "$drift" -lt -5 ]; then die "node 1's clock was not corrected ($drift s)"; fi
-gauge_matches 1
-wait_firing "alerts-ldapium-0 alerts-ldapium-1 "
-ok "node 1 is firing after its clock was corrected"
-g=$(gauge 3) || die "node 3 has no gauge"
-awk -v g="$g" 'BEGIN {exit !(g < 5)}' || die "node 3 is behind without having received the contextCSN: $g"
-
-docker network connect --alias n3 "$net" "$(node 3)"
-wait_entry 3 future
+offset 3 0
+drift=$(($(clock 3) - $(clock 2)))
+if [ "$drift" -gt 5 ] || [ "$drift" -lt -5 ]; then die "node 3's clock was not corrected ($drift s)"; fi
 gauge_matches 3
+ok "node 3's gauge shows the future contextCSN after its clock was corrected"
+g=$(gauge 1) || die "node 1 has no gauge"
+awk -v g="$g" 'BEGIN {exit !(g < 5)}' || die "node 1 is behind without having received the contextCSN: $g"
+
+docker network connect --alias n1 "$net" "$(node 1)"
+wait_entry 1 future
+gauge_matches 1
 wait_firing "alerts-ldapium-0 alerts-ldapium-1 alerts-ldapium-2 "
-ok "node 3 fires once it has received the contextCSN"
+ok "node 1 fires once it has received the contextCSN"
