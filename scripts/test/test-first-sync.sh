@@ -11,6 +11,9 @@
 #   (default 1500) the entries written on each of the 3 nodes of the template; VICTIM_CPUS
 #   (default 0.3) slows the node under test so that it can be caught mid-copy; RECHECK
 #   (default "30 90") the seconds after convergence at which the nodes are compared again.
+#   A cell that runs CELL_DEADLINE seconds (default 900), or is still running SUITE_DEADLINE
+#   seconds after the script started (default 0: no such limit), fails: its log and the state
+#   of its nodes are printed and it is ended (#566).
 #   Only "$PREFIX-*-$$" resources are removed on exit.
 set -euo pipefail
 # Never pipe into `grep -q` (SIGPIPE + pipefail): match captured variables.
@@ -26,6 +29,8 @@ recheck="${RECHECK:-30 90}"
 jobs_max="${JOBS:-4}"
 per_node="${PER_NODE:-1500}"
 victim_cpus="${VICTIM_CPUS:-0.3}"
+cell_deadline="${CELL_DEADLINE:-900}"
+suite_deadline="${SUITE_DEADLINE:-0}"
 net="${prefix}-net-$$"
 certs="${prefix}-certs-$$"
 tpl="${prefix}-tpl-$$"
@@ -93,13 +98,94 @@ search() { # n args...
   docker exec "$(node "$n")" ldapsearch -x -LLL -o ldif-wrap=no -H "$ldapi" -D "$admin" -w "$pw" "$@"
 }
 count() { { search "$1" -b "$base" 1.1 2>/dev/null || true; } | grep -c '^dn:' || true; }
-# "Serving": the normal slapd runs (the entrypoint execed it) and answers.
+# bounded <seconds> <command...>: the command is killed when it does not answer in time.
+bounded() {
+  local s="$1" p w=0
+  shift
+  "$@" 2>&1 &
+  p=$!
+  while kill -0 "$p" 2>/dev/null; do
+    if [ "$w" -ge $((s * 10)) ]; then
+      kill -KILL "$p" 2>/dev/null || true
+      echo "(no answer within ${s}s)"
+      break
+    fi
+    sleep 0.1
+    w=$((w + 1))
+  done
+  wait "$p" 2>/dev/null
+}
+redact() { # text
+  local out="$1" s
+  for s in "$pw" "$idpw" "replPassword534 retry=" replPassword534 alicePassword534 anotherAdminPw534; do
+    out="${out//"$s"/<redacted>}"
+  done
+  printf '%s\n' "$out" | sed -E 's/(userPassword|credentials|olcRootPW)(::|:|=) *("[^"]*"|[^ ]+)/\1\2<redacted>/g'
+}
+# What each node of the cell is doing (#566). Every command is bounded and none is fatal.
+# shellcheck disable=SC2030,SC2031 # prefix is that of the cell's subshell
+diagnose() {
+  local i n st out all first procs db
+  # run in the node: only counts and contextCSN leave the dump, never an entry
+  # shellcheck disable=SC2016
+  db='{ slapcat -n 1 -F /etc/openldap/slapd.d -o ldif-wrap=no 2>/dev/null || echo "rc $?"; } |
+    awk "/^dn:/{n++} /^contextCSN:/{print} /^rc /{e=\$2} END{print \"entries: \" n+0 (e ? \" (slapcat failed, rc \" e \")\" : \"\")}"'
+  # shellcheck disable=SC2016
+  procs='up=$(cut -d. -f1 /proc/uptime); hz=$(getconf CLK_TCK); echo "pid 1 comm: $(cat /proc/1/comm)"
+    for p in /proc/[0-9]*; do
+      [ "$p" != "/proc/$$" ] && s=$(sed "s/.*) //" "$p/stat" 2>/dev/null) && [ -n "$s" ] || continue
+      set -- $s
+      echo "pid ${p#/proc/} ppid $2 state $1 for $((up - ${20} / hz))s: $(tr "\0" " " 2>/dev/null < "$p/cmdline" | cut -c1-200)"
+    done'
+  printf -- '--- diagnose %s, %s\n' "$prefix" "$(date -u +%H:%M:%SZ)"
+  for i in 1 2 3 4 5; do
+    n="$(node "$i")"
+    st="$(bounded 5 docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} oomkilled={{.State.OOMKilled}} started={{.State.StartedAt}} finished={{.State.FinishedAt}}' "$n")"
+    case "$st" in *"No such"* | *"no such"*) continue ;; esac
+    out="$(
+      printf 'state: %s\n' "$st"
+      first="$(bounded 5 docker cp "$n:/var/lib/openldap/data/.first-sync" - | tar -xOf - 2>/dev/null)"
+      printf '.first-sync: %s\n' "${first:-(not read)}"
+      case "$st" in
+        (exited* | created* | dead*) # bash 3.2 needs the "(" inside $( )
+          bounded 10 docker run --rm --name "$n-diag" --network none --entrypoint sh \
+            -v "$n-cfg:/etc/openldap/slapd.d" -v "$n-data:/var/lib/openldap/data" "$image" -c "$db"
+          bounded 5 docker rm -f "$n-diag" >/dev/null ;;
+        (*)
+          bounded 5 docker exec "$n" sh -c "$procs"
+          bounded 10 docker exec "$n" sh -c "$db" ;;
+      esac
+      all="$(bounded 10 docker logs -t "$n")"
+      echo "last entrypoint lines:"
+      printf '%s\n' "$all" | grep -a '\[entrypoint\]' | tail -20 | cut -c1-500
+      echo "last log lines:"
+      printf '%s\n' "$all" | tail -20 | cut -c1-300
+    )"
+    redact "$out" | sed "s/^/[${prefix#"$root_prefix"-} n$i] /"
+  done
+  printf -- '--- end of diagnose %s\n' "$prefix"
+}
+# ended <n...> -> name and status of those nodes whose container has ended
+ended() {
+  local i names=()
+  for i in "$@"; do names+=("$(node "$i")"); done
+  docker inspect -f '{{.Name}} {{.State.Status}}' "${names[@]}" 2>/dev/null | grep -E ' (exited|dead)$' || true
+}
+# "Serving": the normal slapd runs (the entrypoint execed it) and answers. A node whose
+# container has ended is not waited for, nor, with need_all set, is any node of the cluster.
 serving() { # n [seconds]
-  local w=0 l
+  local w=0 l i down watch=("$1")
+  if [ -n "${need_all:-}" ]; then for ((i = 1; i <= nodes; i++)); do watch+=("$i"); done; fi
   while [ "$w" -lt "${2:-240}" ]; do
     l="$(logs "$1")"
     if has "$l" "starting slapd (pid 1)" && [ "$(docker exec "$(node "$1")" cat /proc/1/comm 2>/dev/null)" = slapd ] &&
       search "$1" -b "$base" -s base 1.1 >/dev/null 2>&1; then return 0; fi
+    down="$(ended "${watch[@]}")"
+    if [ -n "$down" ]; then
+      bad "node $1 cannot serve, a container has ended: $(printf '%s' "$down" | sort -u | tr '\n' ' ')"
+      logs "$1" | grep -a entrypoint | tail -8 >&2
+      return 1
+    fi
     sleep 2
     w=$((w + 2))
   done
@@ -1514,16 +1600,16 @@ cell_crowded() {
 # Entries are written on EVERY node first, so contextCSN names several serverIDs; every node
 # must end with exactly them, also after writes and restarts.
 empty_peers() { # number-of-empty-nodes rounds
-  local i r k order want got w=0 empties
+  local i r k order want got w=0 empties need_all=1
   nodes=$(($1 + 1))
   empties="$(for ((i = 2; i <= nodes; i++)); do printf '%s ' "$i"; done)"
   reset
   for ((i = 1; i <= nodes; i++)); do start "$i"; done
-  for ((i = 1; i <= nodes; i++)); do serving "$i"; done
+  for ((i = 1; i <= nodes; i++)); do serving "$i" || { diagnose; return 1; }; done
   for ((i = 1; i <= nodes; i++)); do add_device "$i" "s$i"; add_device "$i" "t$i"; done
   # the setup counts only once every node holds every entry
   until same_on_all && [ "$(dns "$same_dump" | grep -c '^dn: cn=[st][0-9]')" = $((2 * nodes)) ]; do
-    [ "$w" -lt 120 ] || { bad "setup: the seed never converged on all $nodes nodes"; return 1; }
+    [ "$w" -lt 120 ] || { bad "setup: the seed never converged on all $nodes nodes"; diagnose; return 1; }
     sleep 2
     w=$((w + 2))
   done
@@ -1550,7 +1636,7 @@ empty_peers() { # number-of-empty-nodes rounds
           got=1
         done ;;
     esac
-    for ((i = 1; i <= nodes; i++)); do serving "$i"; done
+    for ((i = 1; i <= nodes; i++)); do serving "$i" || { diagnose; return 1; }; done
     for i in $empties; do
       occurred "$i" "first synchronisation: copying from" "round $r: empty node $i made a first copy"
     done
@@ -1562,7 +1648,7 @@ empty_peers() { # number-of-empty-nodes rounds
     add_device "$k" "after$r"
     want="$(printf '%s\ndn: cn=after%s,%s\n' "$want" "$r" "$base" | LC_ALL=C sort)"
     for ((i = 1; i <= nodes; i++)); do seen "$i" "after$r" || bad "round $r: write did not reach node $i"; done
-    for ((i = 1; i <= nodes; i++)); do docker restart -t 30 "$(node "$i")" >/dev/null; serving "$i"; done
+    for ((i = 1; i <= nodes; i++)); do docker restart -t 30 "$(node "$i")" >/dev/null; serving "$i" || { diagnose; return 1; }; done
     converged "round $r: serverID 1 and $1 empty nodes (order: $order)" "$want" || break
   done
 }
@@ -2077,16 +2163,60 @@ case " $cells " in
   *) make_template ;;
 esac
 
+# kill_tree <pid>: the process and everything it started (no setsid on macOS).
+kill_tree() {
+  local c
+  kill -STOP "$1" 2>/dev/null || return 0
+  for c in $(ps -A -o pid=,ppid= | awk -v p="$1" '$2 == p { print $1 }'); do kill_tree "$c"; done
+  kill -KILL "$1" 2>/dev/null || true
+}
+# Containers that use a volume of the cell (also the unnamed helpers), then the volumes.
+remove_cell() {
+  local v i ids
+  for i in 1 2 3 4 5; do
+    for v in "$(node "$i")-cfg" "$(node "$i")-data" "$(node "$i")-run"; do
+      ids="$(docker ps -aq --filter "volume=$v")"
+      # word splitting of the id list is intended
+      # shellcheck disable=SC2086
+      [ -z "$ids" ] || docker rm -f $ids >/dev/null 2>&1
+    done
+  done
+  reset
+  docker volume rm -f "${prefix}-certs-$$" "${prefix}-slow-$$" >/dev/null 2>&1
+}
+
 # JOBS cells at a time, each in a subshell with its own resources; output printed per cell.
 run_cell() { # name
+  local pid limit="$cell_deadline" t0=$SECONDS
+  set +e # a cell goes on after a failed check; bad() records it
+  prefix="${root_prefix}-$1"
+  certs="${prefix}-certs-$$" # cells run at once: nothing written is shared between them
+  if [ "$suite_deadline" -gt 0 ] && [ $((suite_deadline - t0)) -lt "$limit" ]; then
+    limit=$((suite_deadline - t0))
+    if [ "$limit" -le 0 ]; then
+      printf 'FAIL: cell %s not started, the suite deadline of %s s has passed\n' "$1" "$suite_deadline"
+      return
+    fi
+  fi
   (
     fail=0
-    prefix="${root_prefix}-$1"
-    certs="${prefix}-certs-$$" # cells run at once: nothing written is shared between them
     "cell_$1"
     reset
     exit "$fail"
-  ) > "$tmp/$1.log" 2>&1 && : > "$tmp/$1.ok"
+  ) > "$tmp/$1.log" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ $((SECONDS - t0)) -ge "$limit" ]; then
+      kill_tree "$pid"
+      wait "$pid" 2>/dev/null
+      printf 'FAIL: cell %s did not end within %s s\n== cell %s, log so far\n%s\n' "$1" "$limit" "$1" "$(cat "$tmp/$1.log")"
+      diagnose
+      remove_cell
+      return
+    fi
+    sleep 1
+  done
+  wait "$pid" && : > "$tmp/$1.ok"
   printf '== cell %s\n%s\n' "$1" "$(cat "$tmp/$1.log")"
   [ -e "$tmp/$1.ok" ] || printf 'FAIL: cell %s\n' "$1"
 }
