@@ -49,8 +49,10 @@ Three nodes, 3 runs each, final patch against the same Dockerfile without it:
 
 `scripts/test/test-clock-guard.sh` (two nodes) passed 53 checks, and runs in `e2e.yml`.
 The recovery for a clock that was ahead by days was tested with an earlier prototype only
-([steps](../../troubleshooting.md#a-clock-was-ahead-by-days)). The UI's 503 is covered by unit
-tests; see the pull request for the live check.
+([steps](../../troubleshooting.md#a-clock-was-ahead-by-days)). The UI's 503 was checked live once
+(two nodes, the written node's clock 60 s back): create, patch, delete, password, lock and
+unlock through the API got 503 `directory_busy`, reading users stayed 200, the English and
+Korean screens showed the message, and the lock succeeded after time had caught up.
 
 ## Rollback
 
