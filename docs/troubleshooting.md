@@ -412,6 +412,21 @@ only when `tlsCertificateExpirationExpr` is set; there is no built-in certificat
 Design and failure matrix: [ha-profile.md](ha-profile.md#failure-modes-detection-and-recovery-matrix).
 Image behaviour: [image/README.md#replication](../image/README.md#replication).
 
+**slapd ends with exit code 139 (SIGSEGV).**
+
+- Cause (fixed in the next release): in a multi-provider node, a consumer that had waited for
+  another consumer's refresh could be started twice later, and slapd crashed. The code is
+  OpenLDAP 2.6.16's own; releases up to and including 0.4.1 carry it, since which version is
+  not known. It was reproduced with scripted peers and a 1 s retry, not with real slapd
+  peers. A crash seen in CI with real peers is likely the same, which is not proven
+  ([#566](https://github.com/dasomel/ldapium/issues/566)).
+- Effect: Kubernetes restarts the container. Without a restart policy the node stays down,
+  and empty nodes that wait for it stay closed.
+- Check: `kubectl -n <ns> describe pod <fullname>-0` shows `Exit Code: 139` as the last state.
+  Exit 139 has other causes too (for example a stop during start-up, #554).
+- After it: if the node went down or came back while other nodes were written to, compare the
+  nodes ([Before you restart a replicated node](#before-you-restart-a-replicated-node)).
+
 **Replication stalls silently with `rc 49` on the consumer.**
 
 - Cause (admin identity, the default): the replication password differs from the admin
