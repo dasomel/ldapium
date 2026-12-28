@@ -10,14 +10,14 @@ is meant to be deployable commercially without obligations beyond attribution.
 
 ## Bundled in the server image
 
-The image compiles OpenLDAP from the upstream source release plus four carried
+The image compiles OpenLDAP from the upstream source release plus five carried
 patches (image/patches/, also in the image at
 /usr/share/doc/openldap/patches/), so the binaries are modified. See [NOTICE](NOTICE) and
 [docs/OPENLDAP-PUBLIC-LICENSE-2.8.txt](docs/OPENLDAP-PUBLIC-LICENSE-2.8.txt).
 
 | Component | Version | License |
 |---|---|---|
-| OpenLDAP Software | 2.6.16 + 4 patches | OpenLDAP Public License 2.8; modified (syncrepl fix, thread-pool shutdown fix, replication catch-up fix, LDAP transactions refused) |
+| OpenLDAP Software | 2.6.16 + 5 patches | OpenLDAP Public License 2.8; modified (syncrepl fix, thread-pool shutdown fix, replication catch-up fix, LDAP transactions refused, clock guard) |
 | openldap_exporter (metrics) | v2.9.32 + 3 patches | MIT; modified (entry count and clock metrics, contextCSN search); text in the image at /usr/share/doc/openldap-exporter/ |
 | Debian base (`debian:trixie-slim`) | rolling | Various; redistributed unmodified |
 | OpenSSL, Cyrus SASL, libargon2 | as packaged by Debian | Apache-2.0 / BSD-style / CC0-1.0 |

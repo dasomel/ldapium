@@ -128,6 +128,10 @@ jobs:
         timeout-minutes: 10
         run: ./scripts/test/test-transactions-refused.sh ldapium:e2e
 
+      - name: A write that other nodes would ignore because of the clock is refused — #541
+        timeout-minutes: 15
+        run: ./scripts/test/test-clock-guard.sh ldapium:e2e
+
       - name: A node's first copy of the data runs closed and survives interruptions — #534
         timeout-minutes: 30
         env:

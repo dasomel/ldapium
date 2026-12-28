@@ -9,6 +9,7 @@ ARG APPLY_RETRY_DIFF_PATCH=true
 ARG APPLY_POOL_JOIN_PATCH=true
 ARG APPLY_CATCH_UP_CLAIM_PATCH=true
 ARG APPLY_NO_TRANSACTIONS_PATCH=true
+ARG APPLY_CLOCK_GUARD_PATCH=true
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS builder
 ARG OPENLDAP_VERSION
@@ -17,6 +18,7 @@ ARG APPLY_RETRY_DIFF_PATCH
 ARG APPLY_POOL_JOIN_PATCH
 ARG APPLY_CATCH_UP_CLAIM_PATCH
 ARG APPLY_NO_TRANSACTIONS_PATCH
+ARG APPLY_CLOCK_GUARD_PATCH
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update \
@@ -88,6 +90,12 @@ RUN if [ "${APPLY_CATCH_UP_CLAIM_PATCH}" = "true" ]; then patch -p1 --fuzz=0 < /
 # showing that scripts/test/test-transactions-refused.sh fails without the patch.
 COPY patches/openldap-2.6.16-no-transactions.patch /tmp/no-transactions.patch
 RUN if [ "${APPLY_NO_TRANSACTIONS_PATCH}" = "true" ]; then patch -p1 --fuzz=0 < /tmp/no-transactions.patch; else echo "Building OpenLDAP without LDAPium no-transactions patch"; fi
+# Carried patch for #541: a client write is refused while the clock is so far behind that the
+# other providers would ignore it. Same rules as above; APPLY_CLOCK_GUARD_PATCH=false is for
+# stock-release validation and for showing that scripts/test/test-clock-guard.sh fails without
+# the patch.
+COPY patches/openldap-2.6.16-clock-guard.patch /tmp/clock-guard.patch
+RUN if [ "${APPLY_CLOCK_GUARD_PATCH}" = "true" ]; then patch -p1 --fuzz=0 < /tmp/clock-guard.patch; else echo "Building OpenLDAP without LDAPium clock-guard patch"; fi
 RUN ./configure \
         --prefix=/usr \
         --sysconfdir=/etc \
@@ -174,6 +182,7 @@ ARG APPLY_RETRY_DIFF_PATCH
 ARG APPLY_POOL_JOIN_PATCH
 ARG APPLY_CATCH_UP_CLAIM_PATCH
 ARG APPLY_NO_TRANSACTIONS_PATCH
+ARG APPLY_CLOCK_GUARD_PATCH
 
 # docker/metadata-action's labels (applied at build time in build-multiarch.yml)
 # document this project's own image: its version, revision, source repo. They
@@ -181,7 +190,7 @@ ARG APPLY_NO_TRANSACTIONS_PATCH
 # version actually compiled in this image, and where its source came from —
 # so `docker inspect` answers "what OpenLDAP is this" without needing this
 # Dockerfile.
-LABEL io.ldapium.openldap.version="${OPENLDAP_VERSION}"       io.ldapium.openldap.source="https://www.openldap.org/software/download/OpenLDAP/openldap-release/openldap-${OPENLDAP_VERSION}.tgz"       io.ldapium.openldap.license="OLDAP-2.8"       io.ldapium.openldap.patches="${APPLY_RETRY_DIFF_PATCH} (ITS#10664 retry_diff); ${APPLY_POOL_JOIN_PATCH} (ITS#8901 pool join); ${APPLY_CATCH_UP_CLAIM_PATCH} (catch-up claim #545); ${APPLY_NO_TRANSACTIONS_PATCH} (no transactions #560); ${OPENLDAP_VERSION} + ldapium patches"
+LABEL io.ldapium.openldap.version="${OPENLDAP_VERSION}"       io.ldapium.openldap.source="https://www.openldap.org/software/download/OpenLDAP/openldap-release/openldap-${OPENLDAP_VERSION}.tgz"       io.ldapium.openldap.license="OLDAP-2.8"       io.ldapium.openldap.patches="${APPLY_RETRY_DIFF_PATCH} (ITS#10664 retry_diff); ${APPLY_POOL_JOIN_PATCH} (ITS#8901 pool join); ${APPLY_CATCH_UP_CLAIM_PATCH} (catch-up claim #545); ${APPLY_NO_TRANSACTIONS_PATCH} (no transactions #560); ${APPLY_CLOCK_GUARD_PATCH} (clock guard #541); ${OPENLDAP_VERSION} + ldapium patches"
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
