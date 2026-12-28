@@ -387,7 +387,7 @@ before the real, PID-1 `slapd` takes over.
 The image compiles upstream OpenLDAP 2.6.16 plus the `openldap-2.6.16-*` patches in `image/patches/`
 (applied with `patch -p1 --fuzz=0`, so a version bump fails the build instead of
 patching shifted code). The `io.ldapium.openldap.patches` label names them. The metrics
-exporter has one patch of its own, listed last. All these patch files, the exporter's too, are
+exporter has two patches of its own, listed last. All these patch files, the exporter's too, are
 installed at `/usr/share/doc/openldap/patches/`.
 
 - `openldap-2.6.16-its-retry-diff.patch` (#432, #434): syncrepl's `retry_diff`
@@ -432,6 +432,10 @@ installed at `/usr/share/doc/openldap/patches/`.
   OpenLDAP) also exports `olmMDBEntries` as `openldap_mdb_entries{context}`, which
   `LDAPiumReplicationEntryCountDivergence` compares between providers. A new exporter version
   whose `main.go` no longer matches fails the build: rebase the patch.
+- `openldap-exporter-2.9.32-contextcsn.patch` (#519): the exporter's two base searches for
+  `contextCSN` (own node and peers) use `(objectClass=*)` instead of `(contextCSN=*)`, which
+  does not match on the serverID 1 node of a new cluster until the value is stored, although
+  reading it works. `scripts/test/test-exporter-contextcsn.sh` fails without it.
 
 ## LDAP transactions are refused
 

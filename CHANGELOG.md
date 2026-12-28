@@ -21,6 +21,15 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 - The image's metrics exporter reports `openldap_mdb_entries{context}`, through a carried
   patch of `openldap_exporter` v2.9.32.
 
+### Fixed
+
+- On a new cluster the metrics exporter had no `openldap_monitor_replication` and no
+  `openldap_replication_delta` for serverID 1 until that node had stored its `contextCSN`, so
+  the replication alerts had nothing to evaluate. The image's exporter now reads the value
+  without filtering on it (second carried patch). Needs the new image. As a result
+  `LDAPiumReplicationPeerMissing` can fire for serverID 1 before its first write
+  ([#519](https://github.com/dasomel/ldapium/issues/519)).
+
 ### Changed
 
 - **Incompatible: the server refuses LDAP transactions**

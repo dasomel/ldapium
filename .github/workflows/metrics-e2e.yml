@@ -12,6 +12,7 @@ on:
       - "scripts/render-alert-rules.sh"
       - "scripts/test/test-chart-replication-alerts.sh"
       - "scripts/test/test-entry-divergence-alert.sh"
+      - "scripts/test/test-exporter-contextcsn.sh"
       - ".github/workflows/metrics-e2e.yml"
   push:
     branches: [main]
@@ -64,6 +65,10 @@ jobs:
 
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - name: Replication metrics of a new cluster before its first write (two nodes)
+        timeout-minutes: 5
+        run: scripts/test/test-exporter-contextcsn.sh ldapium:e2e
 
       - name: Entry count divergence alert (three nodes, real exporter and Prometheus)
         timeout-minutes: 12

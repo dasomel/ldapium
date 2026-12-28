@@ -38,7 +38,7 @@ The experimental back-sql backend is deliberately NOT built, so unixODBC
 
 The server image also bundles openldap_exporter v2.9.32
 (https://github.com/hm-edu/openldap-exporter), the metrics exporter, built from
-source with one carried patch (image/patches/) and therefore modified.
+source with two carried patches (image/patches/) and therefore modified.
 
     Copyright 2018 Thomas Czarniecki
 

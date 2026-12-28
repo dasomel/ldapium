@@ -139,10 +139,12 @@ FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120
 ARG OPENLDAP_EXPORTER_VERSION=v2.9.32
 ARG TARGETARCH
 ENV CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local
-# Carried patch for #536: export the entry count per database suffix, for the alert that
-# compares it between providers. --fuzz=0: a changed upstream main.go fails the build.
+# Carried patches. #536: export the entry count per database suffix, for the alert that
+# compares it between providers. #519: read contextCSN with (objectClass=*), which also matches
+# before the value is stored. --fuzz=0: a changed upstream main.go fails the build.
 RUN apt-get update && apt-get install -y --no-install-recommends patch
 COPY patches/openldap-exporter-2.9.32-mdb-entries.patch /tmp/mdb-entries.patch
+COPY patches/openldap-exporter-2.9.32-contextcsn.patch /tmp/contextcsn.patch
 RUN set -eux; \
     case "${TARGETARCH}" in \
       amd64) export GOARCH=amd64 ;; \
@@ -157,6 +159,7 @@ RUN set -eux; \
     chmod -R u+w /src; \
     cd /src; \
     patch -p1 --fuzz=0 < /tmp/mdb-entries.patch; \
+    patch -p1 --fuzz=0 < /tmp/contextcsn.patch; \
     go build -trimpath \
         -ldflags "-s -w -X main.tag=${OPENLDAP_EXPORTER_VERSION}" \
         -o /out/openldap_exporter main.go; \
