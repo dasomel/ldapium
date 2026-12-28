@@ -500,7 +500,8 @@ not affected.
   number from a peer; a newer change on a peer that has not arrived yet.
 - **After a crash or `SIGKILL`** a node knows its own newest number only as far as it had stored
   `contextCSN`: it is stored after every 100th write, with a write 10 minutes after the last
-  timed one, and at each new second of client deletes.
+  timed one, and at each new second of client deletes (a delete answered while an earlier add or
+  change is still being answered can be missed).
   Until it reaches a peer, a write with a clock behind the later adds and changes is accepted and
   can be lost, as without the guard. Check the clock before a node that crashed takes writes alone.
 

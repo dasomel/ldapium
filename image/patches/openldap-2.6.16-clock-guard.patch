@@ -18,7 +18,8 @@ node refuses writes until that time has passed.
 
 Deletes leave no entry behind, so syncprov stores contextCSN before it answers the
 first client delete of a second, and at start counts the whole stored second as used.
-The second part costs one commit per second of deleting instead of one per delete.
+Storing costs one commit per second of deleting. A delete that is answered while an
+earlier add or change is still being answered can miss this until the next one.
 A restart within the second of the last change can refuse writes for less than 1 s.
 Adds and changes made since the last checkpoint of contextCSN are still not known
 after a crash until a peer is reached.
@@ -384,7 +385,7 @@ Remove when: the OpenLDAP release compiled here does not lose such a write.
 +		 */
 +		if ( op->o_tag == LDAP_REQ_DELETE && csn_changed && slap_csn_guarded( op ) &&
 +			!dn_match( &op->o_req_ndn, &si->si_contextdn ) &&
-+			strncmp( op->o_csn.bv_val, si->si_delsec, STRLENOF("YYYYmmddHHMMSS") ) > 0 ) {
++			strncmp( maxcsn.bv_val, si->si_delsec, STRLENOF("YYYYmmddHHMMSS") ) > 0 ) {
 +			strncpy( si->si_delsec, maxcsn.bv_val, STRLENOF("YYYYmmddHHMMSS") );
 +			do_check = 1;
 +		}

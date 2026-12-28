@@ -4,8 +4,8 @@
   succeeded before can be refused.
 - Related issue: [#541](https://github.com/dasomel/ldapium/issues/541) (not closing: this
   mitigates it, see [Limits](#limits))
-- Status: `Implemented, unreleased; independent review passed with changes at d34f303, re-review of
-  the changes pending`
+- Status: `Implemented, unreleased; independent review passed with changes at d34f303, re-review
+  passed at 70ed955`
 - Affected: releases up to and including 0.4.1, multi-provider only.
 
 ## Cause
@@ -39,7 +39,9 @@ is written, so idle restarts move nothing).
 - Reason: storing each delete halved the delete rate (216-217/s against 415-422/s without the
   patch; once a second: 416-421/s; tmpfs, 2 ms per commit, three nodes, 8 clients, 3 runs).
 - Cost: a restart within the second of the last change can refuse for less than 1 s (`back-mdb`
-  does not tell a crash from a stop, so it cannot be limited to crashes). Measured restarts took
+  does not tell a crash from a stop, so it cannot be limited to crashes). A delete answered while an
+  earlier add or change is still being answered is not stored by itself (forced in a test; 0 of 1200
+  times under ordinary load; the version that stored every delete had it too). Measured restarts took
   0.9-4.6 s from the write before to the next accepted one.
 
 ## Limits
