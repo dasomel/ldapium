@@ -6,6 +6,32 @@ and failover/health observability boundaries for ldapium.
 
 ---
 
+## Required: Synchronized Clocks
+
+Replication orders changes by the clock of the node that took them. A node whose clock is
+behind can lose writes that it has acknowledged
+([#541](https://github.com/dasomel/ldapium/issues/541), open).
+
+- Synchronize the clocks of all nodes that run a provider (NTP or PTP), and alert on their
+  offset in your host monitoring. The smaller the offset, the smaller the risk.
+- **A difference of 2 s is enough**, and it is not a lower limit. A change can be lost when it
+  follows a change of the same entry on a node that is ahead, within about the difference
+  between the clocks. Measured: an entry was changed on a node that is 2 s ahead, and 0.4 s
+  later on a node with the right time. The second change was acknowledged, but only that node
+  kept it, in 15 of 15 rounds.
+- This applies to passwords too. Measured after a node that was one hour ahead had been
+  corrected: the new password worked on one node only, in 3 of 3 runs.
+- Send writes for the same entry to the same node where the client allows it. This does not
+  cover everything: a failed login (lockout) and `lastBind` also change the user's entry, on
+  whichever node served the bind.
+- Correct clocks by slewing. Never step one back while writes are allowed, and check the time
+  of a resumed or restored virtual machine before its node takes writes. If it has happened:
+  [a clock was set back](troubleshooting.md#a-clock-was-set-back).
+- `LDAPiumClockBehindContextCSN` fires only above 5 s by default. It does not replace
+  monitoring the offset.
+
+Standalone servers are not affected.
+
 ## Binding Maintainer Decisions (D11–D13)
 
 These decisions record binding project policy, established by the project
@@ -51,7 +77,9 @@ chart already wires the peers and verifies a three-provider deployment. It does
 not provide quorum or strong consistency: three nodes do not vote on writes,
 and a network partition can leave multiple sides accepting conflicting writes.
 OpenLDAP resolves those same-entry updates using its replication semantics; it
-does not turn the topology into a consensus cluster.
+does not turn the topology into a consensus cluster. Last-write-wins assumes
+synchronized clocks; otherwise the nodes can stay different
+([Required: Synchronized Clocks](#required-synchronized-clocks)).
 
 | Alternative | What it adds | Assessment for ldapium |
 |---|---|---|
@@ -174,6 +202,7 @@ an operational boundary.
 |---|---|---|---|
 | **Single provider pod crash / deletion** | Kubernetes pod startup/liveness/readiness exec probe failure (`ldapwhoami` over `ldapi://`); `up{namespace=...,service=...-metrics} == 0` on crashed pod; endpoint removed from Service. | StatefulSet automatically recreates pod; `syncrepl` automatically reconnects to peers and replicates changes missed during downtime. Writes continue without interruption on surviving pods. | **Verified** (`.github/workflows/replication-chaos-e2e.yml`: continuous write probe running for the full pod-delete-to-Ready-again window confirms at least 20 in-window write attempts and a longest consecutive in-window failure streak of <= 15s; writes succeed while degraded; full convergence upon restart). |
 | **Concurrent same-entry writes on two providers (no partition)** | The replication check divergence mode when enabled (`replication.check.divergence.enabled=true`, alerting via `LDAPiumReplicationCheckFailed`). When disabled, none automatic: both nodes' `contextCSN` cover both writes, so `LDAPiumContextCSNDivergence` does not fire. The earlier-CSN node logs `syncrepl_entry: rid=… be_modify <dn> (122)` followed by `(0)`. | Not last-write-wins: an OpenLDAP 2.6.15 syncrepl retry defect (#432; syncrepl.c unchanged in 2.6.16) leaves the earlier-CSN node with a wrong entry (the modified attribute deleted, or for Password Modify its own `userPassword` without `entryCSN`/`modifyTimestamp`). It stays diverged until the next write to that entry; a restart does not fix it. **Repair runbook:** query both providers with `ldapsearch -b <dn> -s base '*' '+'` to determine the provider holding the later `entryCSN` and intact operational attributes; rewrite the entry from that intact provider via `ldapmodify` (re-writing grants a newer CSN that syncrepl replicates, converging the diverged provider). The shipped `W_cred` password compartment is pinned to one provider and is not exposed; the UI and other LDAP clients reach any provider through the Service and are. | **Fixed in the image** by the carried `retry_diff` patch (`image/patches/`): 0 of 12600 plain-replace and 0 of 3000 Password Modify races diverged, against 9 of 8400 and 46 of 3000 on stock 2.6.15 (#432). The detector and runbook (D434-2) stay as a safety net, and the runbook applies to any image built without the patch. |
+| **Clocks of the nodes differ, or a clock goes back** | `LDAPiumClockBehindContextCSN` above 5 s (images and charts after 0.4.1); smaller differences only through host monitoring. `contextCSN` ends equal. | Not repaired automatically: acknowledged writes can stay on one node ([#541](https://github.com/dasomel/ldapium/issues/541)). Follow [a clock was set back](troubleshooting.md#a-clock-was-set-back). | Alert: live-verified in CI (`scripts/test/test-clock-behind-alert.sh`). Loss: measured by hand, no CI test. Recovery: operational boundary. |
 | **Network partition (split-brain isolation)** | `LDAPiumReplicationPeerUnreachable`, on the exporter's failed connections. `LDAPiumReplicationLag` / `LDAPiumContextCSNDivergence` do **not** fire during the partition: the exporter keeps the last delta it read (#523). Syncrepl connection timeout in slapd logs. | Each partition accepts local writes. Upon network healing, syncrepl exchanges CSNs; conflicting updates to identical entries resolve silently via timestamp last-write-wins without error records. Discarded update CSNs are observable in raw accesslog export (see [docs/audit-event-schema.md](audit-event-schema.md)). | **Verified** (`.github/workflows/replication-chaos-e2e.yml`: iptables DROP on FORWARD chain isolates node; writes accepted on both sides; full convergence and silent same-entry conflict resolution verified after unpartition). The alert is covered by promtool cases built on a two-provider test that measured a frozen delta and one failed dial per 30 s (refused) or 60 s (dropped packets) per exporter (#523). |
 | **Single-provider storage corruption** | Pod fails startup with MDB initialization error; `CrashLoopBackOff`; exporter scrape failure. | Delete the corrupted PVC (`data-<fullname>-<ordinal>`); restart the pod. The pod starts with a clean empty PVC and performs an initial syncrepl refresh from peer providers to fully rebuild state. Ordinal 0 does the same: it joins a peer that has data, and waits while none answers. More than one lost ordinal: [one at a time](troubleshooting.md#adding-empty-nodes-to-a-node-that-has-data). | **Verified** (`.github/workflows/replication-chaos-e2e.yml`: expansion from 1 to 3 pods proves empty PVCs hydrate cleanly via initial syncrepl refresh). |
 | **Data volume lost, config volume kept** | Pod crash-loops with `the database directory ... is missing` in its log (exit 1); nothing is created and the peers are untouched. | Delete BOTH the data and the config PVC of that ordinal (`data-<fullname>-<ordinal>` and its config claim); the pod starts empty and refills from the peers. Deleting only one claim does not recover it. | **Verified** (`test-replication-identity.sh` chaos E9 asserts the message and the recovery; Kubernetes K3). |

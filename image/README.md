@@ -1186,6 +1186,10 @@ the `mdb` database entry: the config backend's own
 itself, so it can only be customized with an offline `slapmodify`, not
 `slapadd` — see `image/ldifs/02-cn-config-admin.ldif`.)
 
+**Do not change `olcThreadQueues` while slapd runs.** Lowering it under load can crash slapd or
+leave requests without an answer ([#544](https://github.com/dasomel/ldapium/issues/544)). The
+image leaves it at the default.
+
 ## Runtime hygiene
 
 **Passwords in the environment of PID 1.** The final `slapd` starts with a cleaned
