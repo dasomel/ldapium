@@ -1180,15 +1180,15 @@ This is a separate, manual step — `LDAP_SEED_DIR` LDIFs are always applied as
 `LDAP_ADMIN_DN` and are meant for content under `LDAP_ROOT_DN` (OUs, groups,
 users, ACLs on the `mdb` database), not for `cn=config` itself.
 
-**Do not change `olcThreadQueues` while slapd runs.** Lowering it under load can crash slapd or
-leave requests without an answer ([#544](https://github.com/dasomel/ldapium/issues/544)). The
-image leaves it at the default.
-
 (`cn=admin,cn=config` can't simply be added as another `olcRootDN` value on
 the `mdb` database entry: the config backend's own
 `olcDatabase={0}config,cn=config` entry is created implicitly by `slapd`
 itself, so it can only be customized with an offline `slapmodify`, not
 `slapadd` — see `image/ldifs/02-cn-config-admin.ldif`.)
+
+**Do not change `olcThreadQueues` while slapd runs.** Lowering it under load can crash slapd or
+leave requests without an answer ([#544](https://github.com/dasomel/ldapium/issues/544)). The
+image leaves it at the default.
 
 ## Runtime hygiene
 
