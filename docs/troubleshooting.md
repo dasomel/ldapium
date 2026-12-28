@@ -753,11 +753,19 @@ clock that was ahead was corrected, or a virtual machine was resumed or restored
   ([#541](https://github.com/dasomel/ldapium/issues/541), open).
 - Symptoms: writes accepted by one node are missing on others, although `contextCSN` is equal
   everywhere and the write succeeded. After a restart they can be gone from that node too.
-- Do: stop writes. Check the clock of every node and correct the wrong one by slewing. If a
+- Do: stop writes, also the logins that write ([Restarting safely](#restarting-safely)).
+  Check the clock of every node and correct the wrong one by slewing. If a
   fast clock has to be stepped back, do that only while writes are stopped; the waiting rule
-  below still applies. [Compare the nodes](#compare-the-nodes) and save their state. [Repair](#repair) only after real time has passed the newest `contextCSN` of
-  every node, or the repair can be lost in the same way. A clock that was an hour ahead means
-  waiting about an hour.
+  below still applies. [Compare the nodes](#compare-the-nodes) and save their state.
+  [Repair](#repair) only after real time has passed the newest `contextCSN` of every node, or
+  the repair can be lost in the same way. A clock that was an hour ahead means waiting about
+  an hour.
+- Allow writes again only when all of this is true: every clock is in sync, real time has passed
+  the newest `contextCSN` of every node (read it with `ldapsearch ... -b <root DN> -s base
+  contextCSN`; it is UTC, compare with `date -u`), and a new comparison after the repair ends
+  with `OK` (script) or `0 differences`. That does not show entries that are lost on all nodes:
+  check your application or audit log and
+  [restore them](#restore-an-entry-that-all-nodes-lost).
 - Do not: restart or rebuild nodes before the comparison (a restart can delete the entries from
   the only node that has them), step a clock back while writes are allowed, or allow writes
   because the alert resolved. Resolved means the clock has caught up, not that anything was recovered.
@@ -768,7 +776,9 @@ clock that was ahead was corrected, or a virtual machine was resumed or restored
   `replicationClockBehindThreshold` takes a positive number of seconds,
   `replicationClockBehindWindow` a Prometheus duration (`15m`, `1h`); neither is validated.
 - What it misses: a step after which the clock is still ahead of every `contextCSN` the node
-  holds (nothing is lost until a newer one arrives); differences below the threshold; a state
+  holds (nothing is lost until a newer one arrives); differences below the threshold, although
+  [2 s are enough](ha-profile.md#required-synchronized-clocks) to lose a change of an entry that
+  was just changed on a node that is ahead; a state
   shorter than the exporter's 30 s read, or than the scrape interval if that is longer;
   standalone servers (not affected); and pods of an older image (no metric).
 - While a pod's exporter cannot read its server it keeps the last value: a problem that starts
