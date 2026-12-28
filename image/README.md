@@ -421,10 +421,35 @@ installed at `/usr/share/doc/openldap/patches/`.
   see [its limits](../docs/changes/issue-545/CHANGE.md#limits). Rebase it on the
   next OpenLDAP bump. `scripts/test/test-catch-up-claim.sh` fails on an image built
   with `--build-arg APPLY_CATCH_UP_CLAIM_PATCH=false`.
+- `openldap-2.6.16-no-transactions.patch` (#560): see
+  [LDAP transactions are refused](#ldap-transactions-are-refused). `back-mdb` no
+  longer sets `SLAP_BFLAG_TXNS`, and Start and End Transaction are left out of the
+  root DSE. It changes nothing on disk. Drop it only once a compiled release undoes
+  the overlays' work when a transaction is rolled back.
+  `scripts/test/test-transactions-refused.sh` fails on an image built with
+  `--build-arg APPLY_NO_TRANSACTIONS_PATCH=false`.
 - `openldap-exporter-2.9.32-mdb-entries.patch` (#536): `openldap_exporter` (MIT, not
   OpenLDAP) also exports `olmMDBEntries` as `openldap_mdb_entries{context}`, which
   `LDAPiumReplicationEntryCountDivergence` compares between providers. A new exporter version
   whose `main.go` no longer matches fails the build: rebase the patch.
+
+## LDAP transactions are refused
+
+The server does not support LDAP transactions (RFC 5805), standalone or
+replicated, on new and existing volumes. The first add, modify, rename or delete
+sent inside one gets result 53 (`unwillingToPerform`, "backend doesn't support
+transactions") and nothing is changed. A Password Modify extended operation
+inside one gets 12 (`unavailableCriticalExtension`), with or without the patch,
+and the password stays. Ordinary changes are not affected. The reason: a failed
+transaction left its changes on the other nodes and damaged group references ([#560](../docs/changes/issue-560/CHANGE.md)).
+
+- Start Transaction itself still succeeds, on purpose: `ldapmodify -E txn=commit`
+  applies its changes without a transaction when only the Start is refused.
+- A client that ignores the 53 and ends the transaction gets no commit of anything.
+- Other databases answer differently, always without a change: `cn=config` and
+  `cn=Monitor` 12, `cn=accesslog` 53, a transaction that mixes databases 71.
+- The root DSE `supportedExtension` no longer lists `1.3.6.1.1.21.1` and
+  `1.3.6.1.1.21.3`.
 
 ## Replication
 

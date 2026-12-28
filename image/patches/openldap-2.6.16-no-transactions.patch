@@ -1,0 +1,44 @@
+A failed LDAP transaction left its changes on other nodes and damaged group
+references: ldapium issue #560.
+
+What: the replication and reference overlays act on the success of each step of a
+transaction, before it is committed, and nothing takes that back after a
+rollback.
+
+Fix: back-mdb does not announce transaction support (SLAP_BFLAG_TXNS), so slapd
+refuses the first operation of a transaction with unwillingToPerform (53) and
+changes nothing. The Start Transaction extended operation still works: a client
+whose Start is refused (ldapmodify -E txn=commit) applies its changes without a
+transaction. Start and End Transaction are no longer listed in the root DSE
+supportedExtension.
+
+Stores nothing and changes no format on disk. Not for OpenLDAP upstream.
+
+Remove when: the OpenLDAP release compiled here undoes the overlays' work when a
+transaction is rolled back.
+
+--- a/servers/slapd/back-mdb/init.c
++++ b/servers/slapd/back-mdb/init.c
+@@ -437,8 +437,7 @@
+ 		SLAP_BFLAG_INCREMENT |
+ 		SLAP_BFLAG_SUBENTRIES |
+ 		SLAP_BFLAG_ALIASES |
+-		SLAP_BFLAG_REFERRALS |
+-		SLAP_BFLAG_TXNS;
++		SLAP_BFLAG_REFERRALS;
+ 
+ 	bi->bi_controls = controls;
+ 
+--- a/servers/slapd/extended.c
++++ b/servers/slapd/extended.c
+@@ -58,8 +58,8 @@
+ 	slap_mask_t flags;
+ 	SLAP_EXTOP_MAIN_FN *ext_main;
+ } builtin_extops[] = {
+-	{ &slap_EXOP_TXN_START, 0, txn_start_extop },
+-	{ &slap_EXOP_TXN_END, 0, txn_end_extop },
++	{ &slap_EXOP_TXN_START, SLAP_EXOP_HIDE, txn_start_extop },
++	{ &slap_EXOP_TXN_END, SLAP_EXOP_HIDE, txn_end_extop },
+ 	{ &slap_EXOP_CANCEL, 0, cancel_extop },
+ 	{ &slap_EXOP_WHOAMI, 0, whoami_extop },
+ 	{ &slap_EXOP_MODIFY_PASSWD, SLAP_EXOP_WRITES, passwd_extop },

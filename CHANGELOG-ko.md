@@ -18,6 +18,19 @@ English | **한국어**
 - 이미지의 metrics exporter가 `openldap_mdb_entries{context}`를 내보냅니다.
   `openldap_exporter` v2.9.32에 패치를 적용합니다.
 
+### 변경
+
+- **호환되지 않는 변경: 서버가 LDAP 트랜잭션을 거부합니다**
+  ([#560](https://github.com/dasomel/ldapium/issues/560)). RFC 5805 트랜잭션 안에서 보낸 변경(예:
+  `ldapmodify -E txn=commit`)은 이제 결과 코드 53을 받고 아무것도 바뀌지 않습니다. 단독 구성과 기존
+  볼륨에도 적용됩니다. 트랜잭션 없이 일반 변경을 보내십시오. 이전에는 실패한 트랜잭션의 변경이 다른
+  노드에 남았고, 단독 서버에서도 그룹 참조가 지워지거나 바뀔 수 있었습니다. root DSE에는 트랜잭션
+  연산이 더 이상 표시되지 않습니다. 이미지에는 네 번째 패치
+  `image/patches/openldap-2.6.16-no-transactions.patch`가 포함됩니다. 이전 이미지를 쓰는 노드는 여전히
+  트랜잭션을 받습니다. 이미 손상된 데이터는 복구하지 않습니다. **트랜잭션을 썼을 수 있다면 업그레이드
+  전에 손상 여부를 확인하십시오.** 노드를 교체하면 마지막 정상 사본이 사라질 수 있습니다
+  ([절차](docs/troubleshooting.md#ldap-transactions)).
+
 ## [0.4.1] — 2026-12-28
 
 0.4.0의 데이터 안전 및 보안 업데이트이며 새 설정은 없습니다. `appVersion`은 `2.6.16` 그대로입니다.

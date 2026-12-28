@@ -1,7 +1,7 @@
 # ldapium
 
 A maintained OpenLDAP stack for Kubernetes: a server image **compiled from upstream
-source** (plus three carried fixes, [image/patches/](image/patches/)), a management UI, and a Helm chart — built because the existing options stopped
+source** (plus four carried patches, [image/patches/](image/patches/)), a management UI, and a Helm chart — built because the existing options stopped
 being viable.
 
 **English | [한국어](README-ko.md)**
@@ -42,7 +42,7 @@ Upstream OpenLDAP itself is healthy — 2.6 is the LTS stream and 2.6.16 shipped
 
 **Compiled from the upstream tarball**, not from a distribution package, so the version
 is ours to pin — currently 2.6.16, the current LTS — rather than whatever a base image's
-package archive happens to carry. The image includes a syncrepl correctness patch, a shutdown crash patch and a replication catch-up patch;
+package archive happens to carry. The image includes a syncrepl correctness patch, a shutdown crash patch, a replication catch-up patch and a patch that refuses LDAP transactions;
 see [Carried patches](image/README.md#carried-patches) for their scope and removal conditions.
 
 **No sample data, ever.** Some images seed demo accounts and groups on first launch. In a
@@ -119,7 +119,7 @@ records what was verified and how.
 
 | Path | What |
 |---|---|
-| `image/` | OpenLDAP 2.6.16 server, built from source with three carried patches (#432, #539, #545). Overlays: `memberof`, `refint`, `ppolicy`, `unique`, `syncprov`. Backend `back-mdb`, TLS via OpenSSL, Cyrus SASL. |
+| `image/` | OpenLDAP 2.6.16 server, built from source with four carried patches (#432, #539, #545, #560). Overlays: `memberof`, `refint`, `ppolicy`, `unique`, `syncprov`. Backend `back-mdb`, TLS via OpenSSL, Cyrus SASL. |
 | `ui/` | Management UI — DIT browser, user and group CRUD, password set. Defaults to LDAP-bind login; optional Keycloak SSO uses a role-gated dedicated LDAP service account. Opt-in bearer-token access for Keycloak service clients (read-only by default; writes behind a separate switch), see `docs/api.md`. |
 | `charts/ldapium/` | Helm chart deploying the server, with the UI as an optional component. |
 

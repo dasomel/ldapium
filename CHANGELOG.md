@@ -21,6 +21,20 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 - The image's metrics exporter reports `openldap_mdb_entries{context}`, through a carried
   patch of `openldap_exporter` v2.9.32.
 
+### Changed
+
+- **Incompatible: the server refuses LDAP transactions**
+  ([#560](https://github.com/dasomel/ldapium/issues/560)). A change sent inside an RFC 5805
+  transaction (for example `ldapmodify -E txn=commit`) now gets result 53 and nothing is
+  changed, standalone included and on existing volumes. Send ordinary changes instead.
+  Before, a failed transaction kept its changes on the other nodes and could remove or
+  change group references, also on a standalone server. The root DSE no longer lists the
+  transaction operations. The image carries a fourth patch,
+  `image/patches/openldap-2.6.16-no-transactions.patch`; a node that still runs an older
+  image still accepts transactions. Data already damaged is not repaired. **If transactions
+  may have been used, check for damage before the upgrade**: replacing a node can destroy the
+  last good copy ([steps](docs/troubleshooting.md#ldap-transactions)).
+
 ## [0.4.1] — 2026-12-28
 
 Data-safety and security update of 0.4.0, no new settings. `appVersion` stays `2.6.16`.

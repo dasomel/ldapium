@@ -17,6 +17,7 @@ container `ui`.
 - [Server start-up and configuration validation](#server-start-up-and-configuration-validation)
 - [TLS](#tls)
 - [Replication](#replication)
+- [LDAP transactions](#ldap-transactions)
 - [Backup, verify and restore](#backup-verify-and-restore)
 - [UI login, SSO and `UI_BASE_PATH`](#ui-login-sso-and-ui_base_path)
 - [HTTP API errors](#http-api-errors)
@@ -785,6 +786,68 @@ The chart adds its own render-time refusals, for example
 and `replication.existingSecret is dedicated-only; remove it when rolling back identity to
 admin/prepare`. This mode is effective but not yet a supported production mode; read the
 status in [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) before using it.
+
+## LDAP transactions
+
+> **If transactions may have been used on 0.4.1 or older, check for damage before you
+> upgrade, restart or replace a node.** Replacing a node can destroy the only good copy.
+> Measured after a failed transaction (one run each: 0.4.0 to the new image, 0.4.0 to
+> 0.4.0, an unpatched build to the new image): two nodes differed in 12 lines, and the node
+> the transaction was sent to still had the good entries. After `docker rm -f` of that node
+> and a new container on the same volumes, the failed transaction's changes had arrived
+> there too: 0 differences, and the good copy was gone. After a `docker restart` the 12
+> differences stayed. A graceful stop followed by a replacement was not measured. So
+> **`0 differences` after an upgrade or a replacement does not prove that nothing was
+> damaged.**
+
+A failed transaction, or a successful one that mixed several kinds of change, may have left
+wrong data that a restart does not repair. In this order:
+
+1. **Save the logs of every node, then search them**: a new container starts without the
+   old log. `docker logs <container> > <container>.log 2>&1` or
+   `kubectl -n <ns> logs <pod> -c openldap > <pod>.log`, then `grep ' TXN ' *.log`
+   (`TXN START`, `TXN END`). No match does not prove that none were sent. The audit log
+   shows the changes of a failed transaction as if they had happened, so do not use it to
+   decide what the data should be.
+2. **Stop writes and back up every node.** Keep the copy out of reach of the backup
+   retention (the commands under [Repair](#repair) use the node list of
+   [Compare the nodes](#compare-the-nodes)).
+3. **Replicated: [compare the nodes](#compare-the-nodes) and [repair](#repair)** the
+   differences. After a failed transaction the good entries are on the node it was sent to,
+   except for the group references of step 4. **Do not pick a copy by its newer `entryCSN`
+   here**, as the repair table suggests: the changes of the failed transaction are the newer
+   ones.
+4. **Every setup, standalone too, on every node:** after a failed transaction with deletes or
+   renames, `member`, `owner` or `manager` values may be removed or changed, without a new
+   `entryCSN` on the group. This lists values that name no entry; it takes minutes on a
+   directory with very many non-ASCII names (set `BASE`; on Kubernetes use
+   `kubectl -n <ns> exec <pod> -c openldap --` instead of `docker exec <container>`):
+
+   ```bash
+   docker exec <container> slapcat -b "$BASE" -o ldif-wrap=no | awk '
+     function val(   cmd, v) {   # "name:: ..." is base64
+       if ($1 !~ /::$/) return substr($0, length($1) + 2)
+       if ($2 !~ /^[A-Za-z0-9+\/]+=*$/) return "(not base64)"   # it goes to a shell
+       cmd = "echo " $2 " | base64 -d"; cmd | getline v; close(cmd); return v }
+     /^dn::? / { dn = val(); have[tolower(dn)] = 1; next }
+     /^(member|owner|manager)::? / { a = $1; sub(/:+$/, "", a); v = val(); n++; to[n] = tolower(v); line[n] = dn " | " a ": " v }
+     END { for (i = 1; i <= n; i++) if (!(to[i] in have)) print line[i] }'
+   ```
+
+   Check each line by hand: a value may point outside this directory, or name an existing
+   entry written in another form (other escaping, or other case in non-English letters). A
+   **removed** value cannot be seen this way; compare the groups with a backup made before
+   the transaction.
+5. Only then upgrade, restart or replace nodes.
+
+**A client gets result 53, `backend doesn't support transactions`.**
+
+- Cause: the client sends its changes inside an LDAP transaction (RFC 5805, for
+  example `ldapmodify -E txn=commit`). This image refuses them
+  ([why](../image/README.md#ldap-transactions-are-refused)). Nothing was changed.
+- Fix: send ordinary changes (drop `-E txn=...`, or turn transactions off in the
+  client). They are applied one by one, so the client must handle a failure in the
+  middle of a batch.
 
 ## Backup, verify and restore
 
