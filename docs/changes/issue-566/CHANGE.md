@@ -2,7 +2,7 @@
 
 - Change class: `D` (replication consumer behaviour).
 - Related issue: [#566](https://github.com/dasomel/ldapium/issues/566)
-- Status: `Implemented, unreleased; independent review pending`
+- Status: `Implemented, unreleased; independent review passed (634b3d6), its findings applied`
 - Affected: multi-provider nodes of releases up to and including 0.4.1 (the code is
   OpenLDAP 2.6.16's own). Since which OpenLDAP version is not known.
 
@@ -37,7 +37,9 @@ Not for OpenLDAP upstream.
 
 - **Reproduced with scripted peers and a retry of 1 s**, with `time()` 50 times faster in
   the test, and on the real clock in the investigation. **Not reproduced with real slapd
-  peers.** The crash seen in CI left no stack; that it is this defect is likely, not proven.
+  peers**; there only the step before it was seen: with five nodes and a retry of 1 s a consumer
+  that did not wait was started again 40 times without the patch and never with it. With three
+  nodes and the shipped retry that did not happen in either image. The crash seen in CI left no stack; that it is this defect is likely, not proven.
 - A longer retry interval (the image ships a longer one) does not remove the defect; how
   often it then happens was not measured.
 - Every node needs the new image; an older node can still crash.
@@ -52,8 +54,10 @@ faster, 150 s.
 - Built with `APPLY_REFRESH_PAUSED_PATCH=false`: ended with exit 139 in every run (53 of 53,
   of which 45 with a shorter window of 90 or 120 s, some with the node limited to 1, 0.5 or
   0.25 CPU), 4 to 79 s after start, mean about 19 s. A survival of 150 s without the patch
-  would have a probability of about 0.04 %, assuming exponentially distributed times; on a
-  machine where crashes came half as often, about 2 %.
+  would have a probability of about 0.04 %, assuming exponentially distributed times, or 1 %
+  with the mean of 34 s that the reviewer measured. The test therefore also fails when a
+  consumer that did not wait is started again, which catches an image that has only the running
+  check of the patch.
 - Patched image: 5 of 5 runs passed at the defaults, with 518 to 708 refreshes that a paused
   consumer started by itself (the test requires 250). 9 more runs of 120 s, down to
   0.25 CPU, passed with 408 to 558.

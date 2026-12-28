@@ -56,6 +56,7 @@ COPY --from=shim /fasttime.so /usr/local/lib/fasttime.so
 COPY --chmod=0755 slapd.sh /usr/local/bin/refresh-slapd.sh
 DOCKERFILE
 
+for i in 1 2 3; do docker pull -q "$python" >/dev/null && break; [ "$i" = 3 ] || sleep 10; done
 # The peers join the node's network namespace, so the node waits for them to listen.
 docker run -d --name "$node" --network none -e SPEED="$speed" -e PEERS="$peers" \
   --entrypoint sh "$shim" -c 'sleep 3; exec /usr/local/bin/refresh-slapd.sh' >/dev/null
@@ -71,15 +72,17 @@ took=$((SECONDS - t0))
 
 docker logs "$node" > "$log" 2>&1
 # A paused consumer keeps its mark until another one reschedules it. A refresh it starts
-# while the mark is set is a turn it took by itself.
-read -r pauses resched self <<EOF
+# while the mark is set is a turn it took by itself. A reschedule of a consumer that no longer
+# waits is the defect itself, also when slapd happens to survive it.
+read -r pauses resched self stale <<EOF
 $(awk '
   / start_refresh: rid=[0-9]+ a refresh on .* pausing/ { match($0, /start_refresh: rid=[0-9]+/); r = substr($0, RSTART + 15, RLENGTH - 15); m[r] = 1; p++ }
-  / rescheduling refresh on rid=/ { match($0, /refresh on rid=[0-9]+/); r = substr($0, RSTART + 11, RLENGTH - 11); delete m[r]; s++ }
+  / rescheduling refresh on rid=/ { match($0, /refresh on rid=[0-9]+/); r = substr($0, RSTART + 11, RLENGTH - 11); if (!(r in m)) d++; delete m[r]; s++ }
   / ldap_sync_search: rid=[0-9]+ starting refresh/ { match($0, /ldap_sync_search: rid=[0-9]+/); r = substr($0, RSTART + 18, RLENGTH - 18); if (r in m) { t++; delete m[r] } }
-  END { print p + 0, s + 0, t + 0 }' "$log")
+  END { print p + 0, s + 0, t + 0, d + 0 }' "$log")
 EOF
-printf 'ran %s s: %s pauses, %s reschedules, %s turns taken by a paused consumer itself\n' "$took" "$pauses" "$resched" "$self"
+printf 'ran %s s: %s pauses, %s reschedules (%s of a consumer that did not wait), %s turns taken by a paused consumer itself\n' \
+  "$took" "$pauses" "$resched" "$stale" "$self"
 
 fail() {
   printf 'FAIL: %s\n' "$1" >&2
@@ -91,5 +94,6 @@ fail() {
 }
 running "$node" || fail "slapd ended after ${took} s with exit code $(docker inspect -f '{{.State.ExitCode}}' "$node")"
 running "$fake" || fail "the scripted peers ended"
+[ "$stale" = 0 ] || fail "${stale} times a consumer was started again that did not wait any more"
 [ "$self" -ge "$floor" ] || fail "the situation hardly occurred: ${self} turns, at least ${floor} are needed"
 printf 'PASS: slapd still runs after %s s\n' "$duration"

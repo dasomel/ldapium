@@ -63,7 +63,7 @@ docker() {
 }
 remove_labelled() { # label=value
   local ids
-  ids="$(docker ps -aq --filter "label=$1")"
+  ids="$(docker ps -aq --filter "label=$1" || true)"
   # word splitting of the id list is intended
   # shellcheck disable=SC2086
   [ -z "$ids" ] || docker rm -fv $ids >/dev/null 2>&1 || true
@@ -170,7 +170,7 @@ diagnose() {
       printf '.first-sync: %s\n' "${first:-(not read)}"
       case "$st" in
         (exited* | created* | dead*) # bash 3.2 needs the "(" inside $( )
-          bounded 10 docker run --rm --name "$n-diag" --network none --entrypoint sh \
+          bounded 10 docker run --rm --label "ldapium.test.run=${root_prefix}-$$" --label "ldapium.test.cell=${prefix}-$$" --name "$n-diag" --network none --entrypoint sh \
             -v "$n-cfg:/etc/openldap/slapd.d" -v "$n-data:/var/lib/openldap/data" "$image" -c "$db"
           bounded 5 docker rm -f "$n-diag" >/dev/null ;;
         (*)
