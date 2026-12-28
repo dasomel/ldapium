@@ -76,6 +76,27 @@ out=$(render --set replicaCount=3 --set-string 'ldap.rootDN=dc=ex\, o = Sp  Ace 
   { echo "FAIL: entry count, spaces around = and , in the suffix" >&2; exit 1; }
 echo "PASS: entry count, spaces around = and , are dropped, those in a value stay"
 
+# #541: the clock rule, only with replication.
+clock() {
+  local name="$1" want="$2" out got
+  shift 2
+  out=$(render "$@")
+  got=$(grep -c 'alert: LDAPiumClockBehindContextCSN' <<<"$out" || true)
+  [[ "$got" == "$want" ]] || { echo "FAIL: clock, $name: want $want rules, got $got" >&2; exit 1; }
+  echo "PASS: clock, $name ($got)"
+}
+clock "single replica" 0 --set replicaCount=1
+clock "replication disabled" 0 --set replicaCount=3 --set replication.enabled=false
+clock "three providers" 1 --set replicaCount=3
+out=$(render --set replicaCount=3 | grep -A12 'alert: LDAPiumClockBehindContextCSN')
+[[ "$out" == *'[15m]'*'> 5'* && "$out" == *'severity: critical'* && "$out" != *'for:'* ]] ||
+  { echo "FAIL: clock, default threshold and window: $out" >&2; exit 1; }
+out=$(render --set replicaCount=3 --namespace other-directory --set metrics.prometheusRule.replicationClockBehindThreshold=30 \
+  --set metrics.prometheusRule.replicationClockBehindWindow=1h | grep -A12 'alert: LDAPiumClockBehindContextCSN')
+[[ "$out" == *'namespace="other-directory"'* && "$out" == *'[1h]'*'> 30'* && "$out" != *'[15m]'* ]] ||
+  { echo "FAIL: clock, namespace, threshold and window: $out" >&2; exit 1; }
+echo "PASS: clock, namespace, threshold and window follow the values"
+
 # The metrics container and the pod volumes of the StatefulSet, as JSON.
 sidecar() {
   helm template alerts "${repo_root}/charts/ldapium" --namespace directory \

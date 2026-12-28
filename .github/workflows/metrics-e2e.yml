@@ -11,6 +11,8 @@ on:
       - "tests/prometheus/**"
       - "scripts/render-alert-rules.sh"
       - "scripts/test/test-chart-replication-alerts.sh"
+      - "scripts/test/test-clock-behind-alert.sh"
+      - "scripts/test/fixtures/clockshift/**"
       - "scripts/test/test-entry-divergence-alert.sh"
       - "scripts/test/test-exporter-contextcsn.sh"
       - ".github/workflows/metrics-e2e.yml"
@@ -69,6 +71,10 @@ jobs:
       - name: Replication metrics of a new cluster before its first write (two nodes)
         timeout-minutes: 5
         run: scripts/test/test-exporter-contextcsn.sh ldapium:e2e
+
+      - name: Clock behind contextCSN alert (three nodes, real exporter and Prometheus)
+        timeout-minutes: 8
+        run: scripts/test/test-clock-behind-alert.sh ldapium:e2e
 
       - name: Entry count divergence alert (three nodes, real exporter and Prometheus)
         timeout-minutes: 12

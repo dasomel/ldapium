@@ -1,0 +1,68 @@
+LDAPium: export how far the newest contextCSN is ahead of the node's clock (#541).
+
+openldap_replication_csn_ahead_seconds is the newest contextCSN of the local node, of any serverID,
+minus the clock of this host, which the exporter shares with slapd. Above zero, a write accepted now
+gets an older change number than one the node already holds. LDAPiumClockBehindContextCSN reads it.
+The clock is taken before the peers are read, which can block for a dial timeout each, and both
+values are one sample, so a scrape never pairs a new contextCSN with an old clock.
+
+For this image only; not intended for upstream. openldap_exporter is MIT licensed
+(/usr/share/doc/openldap-exporter/LICENSE.md in the image).
+
+--- a/main.go
++++ b/main.go
+@@ -308,6 +308,14 @@
+ 			Help:      help(baseDN, objectClass(monitoredDatabase), mdbEntries),
+ 		},
+ 		[]string{"context"},
++	)
++	csnAheadGauge = prometheus.NewGaugeVec(
++		prometheus.GaugeOpts{
++			Subsystem: "openldap",
++			Name:      "replication_csn_ahead_seconds",
++			Help:      "Seconds by which the newest contextCSN is ahead of this host's clock, at the last read.",
++		},
++		nil,
+ 	)
+ 	queries = []*query{
+ 		{
+@@ -387,6 +395,7 @@
+ 		monitorOperationGauge,
+ 		monitorReplicationGauge,
+ 		monitorReplicationDeltaGauge,
++		csnAheadGauge,
+ 		pagesFreeGauge,
+ 		pagesUsedGauge,
+ 		pagesMaxGauge,
+@@ -483,6 +492,10 @@
+ }
+ 
+ func (s *Scraper) setReplicationValue(entries []*ldap.Entry, q *query) {
++
++	// before the peers are read: that can take a dial timeout for each of them
++	now := time.Now()
++	var newest time.Time
+ 
+ 	var replica []ReplicaStatus
+ 	if len(s.ReplicatonServers) != 0 {
+@@ -507,6 +520,10 @@
+ 				ll.Warn("unexpected gt value", "err", err)
+ 				continue
+ 			}
++			// before the sid is read: it is hex, and Atoi below skips serverIDs with a-f
++			if gt.After(newest) {
++				newest = gt
++			}
+ 			count, err := strconv.ParseFloat(valueBuffer[1], 64)
+ 			if err != nil {
+ 				ll.Warn("unexpected count value", "err", err)
+@@ -536,6 +553,9 @@
+ 			}
+ 		}
+ 	}
++	if !newest.IsZero() {
++		csnAheadGauge.WithLabelValues().Set(newest.Sub(now).Seconds())
++	}
+ }
+ 
+ func (s *Scraper) scrape() {

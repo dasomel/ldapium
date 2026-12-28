@@ -24,7 +24,7 @@ more here than the brevity of MIT.
 | Layer | What | Licence | Modified? |
 |---|---|---|---|
 | OpenLDAP | Compiled from the upstream source release, pinned by version and sha256 in `image/Dockerfile` | [OpenLDAP Public License 2.8](OPENLDAP-PUBLIC-LICENSE-2.8.txt) | **Yes.** Four patches are carried (`image/patches/`: syncrepl, #432, upstream ITS#10664; thread-pool shutdown, #539, derived from upstream's ITS#8901 change; replication catch-up, #545; LDAP transactions refused, #560), also shipped in the image at `/usr/share/doc/openldap/patches/`. |
-| openldap_exporter | The metrics sidecar binary, built in `image/Dockerfile` from the `hm-edu/openldap-exporter` v2.9.32 Go module | MIT (text in the image at `/usr/share/doc/openldap-exporter/`) | **Yes.** Two patches are carried (`image/patches/openldap-exporter-2.9.32-mdb-entries.patch`: the entry count metric, #536; `openldap-exporter-2.9.32-contextcsn.patch`: the `contextCSN` search, #519). |
+| openldap_exporter | The metrics sidecar binary, built in `image/Dockerfile` from the `hm-edu/openldap-exporter` v2.9.32 Go module | MIT (text in the image at `/usr/share/doc/openldap-exporter/`) | **Yes.** Three patches are carried (`image/patches/openldap-exporter-2.9.32-mdb-entries.patch`: the entry count metric, #536; `openldap-exporter-2.9.32-contextcsn.patch`: the `contextCSN` search, #519; `openldap-exporter-2.9.32-clock.patch`: the clock metric, #541). |
 | Base OS | `debian:trixie-slim` and the packages the build installs (OpenSSL, Cyrus SASL, libargon2, runtime libs) | Various — mostly GPL/LGPL, some BSD/Apache/CC0 | No. Redistributed as packaged. |
 | UI | This project's Go binary and built frontend assets | Apache-2.0 | n/a |
 

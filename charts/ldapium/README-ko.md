@@ -116,6 +116,14 @@ bind DN/비밀번호를 `ldap://`로 쓰면 `replication.sessionlog: 0`을 명�
 새 pod가 시작을 거부하면 `helm upgrade`나 rolling restart를 하지 말고
 [이 절차](../../docs/upgrading.md#a-node-that-refuses-to-start)를 따르십시오.
 
+### 시계 경보 (#541)
+
+`LDAPiumClockBehindContextCSN`(critical, 복제 설치에서 `metrics.prometheusRule.enabled`)는 provider가 가진 최신
+`contextCSN`이 그 pod의 시계보다 `replicationClockBehindThreshold`초(기본 5) 넘게 앞선 적이
+`replicationClockBehindWindow`(기본 15m) 안에 있으면 울립니다. 그 상태에서 받은 쓰기는 다른 노드에서 유실될 수
+있습니다. 쓰기를 멈추고, 노드를 재시작하지 말고, 비교하십시오([대응과 놓치는 경우](../../docs/troubleshooting.md#a-clock-was-set-back)).
+0.4.1 다음 릴리스의 이미지가 필요합니다.
+
 ## TLS
 
 `tls.enabled=true`이면 `tls.existingSecret`을 `/etc/openldap/tls`에 마운트하고 636 포트에 LDAPS 리스너를 추가하며, replication 설치에서는 모든 `olcSyncrepl` provider를 `ldaps://`로 전환합니다. 이미지는 `LDAPTLS_REQCERT=demand`를 설정하므로 설정된 CA로 검증되지 않는 인증서는 평문으로 되돌아가지 않고 연결이 실패합니다. TLS가 켜져 있으면 `olcTLSProtocolMin: 3.3`(TLS 1.2)이 항상 설정되며 값으로 바꿀 수 없습니다.

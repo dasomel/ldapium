@@ -21,6 +21,11 @@ ok() { printf 'PASS: %s\n' "$1"; }
 die() {
   printf 'FAIL: %s\n' "$1" >&2
   docker logs "$exporter" 2>&1 | tail -n 20 >&2 || true
+  local i
+  for i in 1 2; do
+    printf -- '--- node %s\n' "$i" >&2
+    docker logs "$(node "$i")" 2>&1 | tail -n 20 >&2 || true
+  done
   exit 1
 }
 cleanup() {
