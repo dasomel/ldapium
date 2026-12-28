@@ -10,6 +10,12 @@ English | **한국어**
 
 ### 추가
 
+- 알림 `LDAPiumClockBehindContextCSN`(critical, 복제 설치, `metrics.prometheusRule.enabled`): provider가 자기
+  시계보다 앞선 `contextCSN`을 가지고 있을 때 알립니다(시계를 뒤로 돌림, 빠른 시계의 교정, 빠른 peer).
+  그 상태에서 받은 쓰기는 다른 노드에서 유실될 수 있습니다. 새 이미지와 새 chart가 모두 필요하며,
+  상태만 알립니다. #541은 열려 있습니다([대응](docs/troubleshooting.md#a-clock-was-set-back)).
+- 이미지의 metrics exporter가 `openldap_replication_csn_ahead_seconds`를 내보냅니다. `openldap_exporter`에
+  세 번째 패치를 적용합니다.
 - 알림 `LDAPiumReplicationEntryCountDivergence`(복제 설치, `metrics.prometheusRule.enabled`):
   provider들의 `contextCSN`은 같은데 항목 수가 다를 때 알립니다. 새 이미지와 새 chart가 모두
   필요합니다. 개수만 비교하며 불일치를 막지는 않습니다
@@ -59,9 +65,10 @@ English | **한국어**
 - 시작 중인 slapd를 멈추면 비정상 종료할 수 있습니다. 알려진 데이터 손실은 없습니다
   ([#554](https://github.com/dasomel/ldapium/issues/554)).
 - 다중 제공자 클러스터(이전 릴리스에도 해당):
-  - serverID가 가장 낮은 노드의 시계를 뒤로 돌리면 이후 쓰기가 peer에 전달되지 않을 수 있으며
-    `contextCSN`은 같게 보입니다([#541](https://github.com/dasomel/ldapium/issues/541)). 시계는 뒤로
-    건너뛰지 않도록 slew로만 맞추십시오.
+  - 어느 노드든 시계가 뒤로 가면(앞서 있던 시계를 교정한 경우 포함) 이후 쓰기가 다른 노드에서 빠질 수
+    있고 `contextCSN`은 같게 보이며, 재시작하면 쓰기를 받은 노드에서도 삭제될 수 있습니다
+    ([#541](https://github.com/dasomel/ldapium/issues/541)). 시계는 뒤로 건너뛰지 않도록 slew로만
+    맞추십시오. 건너뛴 뒤에는 쓰기를 멈추고, 노드를 재시작하지 말고, 노드를 비교하십시오.
   - 노드 재시작 중 하위 항목이 많은 상위 항목의 이름을 바꾸면 일부 노드에서 하위 항목이 빠질 수
     있습니다([#542](https://github.com/dasomel/ldapium/issues/542)). 피하고, 이후 노드를 비교하십시오.
   - 멈췄던(frozen) 노드가 변경을 더 받지 못할 수 있습니다([#546](https://github.com/dasomel/ldapium/issues/546)).

@@ -32,6 +32,10 @@ metrics:
     # window well above the scrape intervals and the usual replication delay.
     replicationEntryDivergenceWindow: 10m
     replicationEntryDivergenceFor: 5m
+    # LDAPiumClockBehindContextCSN: seconds by which the newest contextCSN of a node may be
+    # ahead of its clock, and how long the alert stays after that was last seen.
+    replicationClockBehindThreshold: 5
+    replicationClockBehindWindow: 15m
     exporterDownFor: 5m
     connectionSaturationPercent: 80
     backupMaxAgeSeconds: 93600

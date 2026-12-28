@@ -141,10 +141,12 @@ ARG TARGETARCH
 ENV CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local
 # Carried patches. #536: export the entry count per database suffix, for the alert that
 # compares it between providers. #519: read contextCSN with (objectClass=*), which also matches
-# before the value is stored. --fuzz=0: a changed upstream main.go fails the build.
+# before the value is stored. #541: export how far the newest contextCSN is ahead of the
+# node's clock. --fuzz=0: a changed upstream main.go fails the build.
 RUN apt-get update && apt-get install -y --no-install-recommends patch
 COPY patches/openldap-exporter-2.9.32-mdb-entries.patch /tmp/mdb-entries.patch
 COPY patches/openldap-exporter-2.9.32-contextcsn.patch /tmp/contextcsn.patch
+COPY patches/openldap-exporter-2.9.32-clock.patch /tmp/clock.patch
 RUN set -eux; \
     case "${TARGETARCH}" in \
       amd64) export GOARCH=amd64 ;; \
@@ -160,6 +162,7 @@ RUN set -eux; \
     cd /src; \
     patch -p1 --fuzz=0 < /tmp/mdb-entries.patch; \
     patch -p1 --fuzz=0 < /tmp/contextcsn.patch; \
+    patch -p1 --fuzz=0 < /tmp/clock.patch; \
     go build -trimpath \
         -ldflags "-s -w -X main.tag=${OPENLDAP_EXPORTER_VERSION}" \
         -o /out/openldap_exporter main.go; \

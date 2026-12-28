@@ -12,6 +12,13 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ### Added
 
+- Alert `LDAPiumClockBehindContextCSN` (critical; replicated installs, with
+  `metrics.prometheusRule.enabled`): a provider holds a `contextCSN` that is ahead of its own
+  clock (clock set back, a fast clock corrected, or a fast peer), so writes it accepts can be
+  lost on the other nodes. It needs both the new image and the new chart, and reports the state
+  only: #541 stays open ([what to do](docs/troubleshooting.md#a-clock-was-set-back)).
+- The image's metrics exporter reports `openldap_replication_csn_ahead_seconds`, through a third carried
+  patch of `openldap_exporter`.
 - Alert `LDAPiumReplicationEntryCountDivergence` (replicated installs, with
   `metrics.prometheusRule.enabled`): providers hold different numbers of entries although
   their `contextCSN` values match. It needs both the new image and the new chart. It compares
@@ -67,9 +74,11 @@ Data-safety and security update of 0.4.0, no new settings. `appVersion` stays `2
 - slapd can crash when it is stopped while still starting; no data loss is known
   ([#554](https://github.com/dasomel/ldapium/issues/554)).
 - Multi-provider clusters, open in this and earlier releases:
-  - After the clock of the node with the lowest serverID is set back, its new writes may not
-    reach the peers, with equal `contextCSN` ([#541](https://github.com/dasomel/ldapium/issues/541)).
-    Keep clocks slewed, never stepped back.
+  - After the clock of any node goes back (also when a clock that was ahead is
+    corrected), later writes can be missing on other nodes, with equal `contextCSN`, and a restart
+    can delete them on the node that took them ([#541](https://github.com/dasomel/ldapium/issues/541)).
+    Keep clocks slewed, never stepped back. After a step: stop writes, do not restart nodes, and
+    compare the nodes.
   - Renaming a parent entry with many children while a node restarts can leave children
     missing on a node ([#542](https://github.com/dasomel/ldapium/issues/542)). Avoid it, and
     compare the nodes afterwards.

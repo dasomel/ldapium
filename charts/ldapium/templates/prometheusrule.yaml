@@ -107,6 +107,25 @@ spec:
             summary: "LDAPium replication peer is unreachable"
             description: "{{ "{{ $labels.pod }}" }}: the exporter has kept failing to connect or bind to an LDAP server for {{ $unreachableFor }}, so its replication deltas may be stale. Neither the counters nor the exporter log name the server: test each peer from this pod."
 
+        {{- /* #541: a new change number is made from the node's clock. While a contextCSN the node holds
+        is ahead of that clock (clock set back, a fast clock corrected, or a fast peer), other nodes
+        take its writes for old ones. The exporter shares the clock of slapd and reports the
+        difference as one value, so nothing has to be matched with Prometheus' clock. No `for`: a
+        short step is over quickly while what it lost stays lost, hence max_over_time, which also
+        sees every sample. An image without the metric yields no series. */}}
+        {{- $behindFor := .Values.metrics.prometheusRule.replicationClockBehindWindow | default "15m" }}
+        {{- $behind := .Values.metrics.prometheusRule.replicationClockBehindThreshold | default 5 }}
+        - alert: LDAPiumClockBehindContextCSN
+          expr: |
+            max by (namespace, service, pod) (max_over_time(openldap_replication_csn_ahead_seconds{namespace="{{ .Release.Namespace }}",service="{{ include "ldapium.fullname" . }}-metrics"}[{{ $behindFor }}]))
+            > {{ $behind }}
+          labels:
+            severity: critical
+            release: {{ .Release.Name }}
+          annotations:
+            summary: "LDAPium node's clock is behind its contextCSN"
+            description: "{{ "{{ $labels.pod }}" }}: the newest contextCSN it holds is, or was in the last {{ $behindFor }}, more than {{ $behind }} s ahead of its clock, so writes it accepts then can be lost on other nodes without an error. Stop writes, do not restart nodes, compare the nodes (docs/troubleshooting.md, \"A clock was set back\"). Repair only after real time has passed the newest contextCSN."
+
         {{- /* #536: providers can hold different entries with equal contextCSN, so compare the entry
         count of the main suffix. Ranges over a window, not instants: each pod is scraped at its own
         time and contextCSN has whole seconds, so instant counts differ under writes. Fire only when

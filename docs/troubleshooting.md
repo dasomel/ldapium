@@ -742,6 +742,34 @@ node, so `X` is `0`; set `LDAP_REPLICATION_SESSIONLOG=0` and
 here: back it up first. While any node runs an older image, compare entry counts on all
 nodes before any write or restart ([why](#adding-empty-nodes-to-a-node-that-has-data)).
 
+### A clock was set back
+
+**`LDAPiumClockBehindContextCSN` fires, or you know that a node's clock went back** (also when a
+clock that was ahead was corrected, or a virtual machine was resumed or restored).
+
+- Cause: change numbers are made from the clock. While a node holds a `contextCSN` that is
+  ahead of its own clock, other nodes can take its new writes for old ones
+  ([#541](https://github.com/dasomel/ldapium/issues/541), open).
+- Symptoms: writes accepted by one node are missing on others, although `contextCSN` is equal
+  everywhere and the write succeeded. After a restart they can be gone from that node too.
+- Do: stop writes. Fix time synchronisation. [Compare the nodes](#compare-the-nodes) and save
+  their state. [Repair](#repair) only after real time has passed the newest `contextCSN` of
+  every node, or the repair can be lost in the same way. A clock that was an hour ahead means
+  waiting about an hour.
+- Do not: restart or rebuild nodes before the comparison (a restart can delete the entries from
+  the only node that has them), step any clock back again, or allow writes because the alert
+  resolved. Resolved means the clock has caught up, not that anything was recovered.
+- The alert: `openldap_replication_csn_ahead_seconds` of the pod was above
+  `replicationClockBehindThreshold` (5 s) within `replicationClockBehindWindow` (15m). It is the
+  newest `contextCSN` of any serverID minus the clock of the pod, read by the exporter every
+  30 s. A peer that is ahead makes the *other* pods fire; look for the clock that is wrong on
+  all nodes.
+- What it misses: a step after which the clock is still ahead of every `contextCSN` the node
+  holds (nothing is lost until a newer one arrives); differences below the threshold; a state
+  shorter than the exporter's 30 s read, or than the scrape interval if that is longer;
+  standalone servers (not affected); pods of an older image (no metric); and a pod whose
+  exporter cannot read its server (it keeps the last value).
+
 ### Replication check CronJob and `LDAPiumReplicationCheckFailed`
 
 Reference: [Scheduled check](ha-profile.md#scheduled-check-helm-cronjob).

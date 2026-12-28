@@ -1021,3 +1021,246 @@ tests:
       - eval_time: 40m
         alertname: LDAPiumReplicationEntryCountDivergence
         exp_alerts: []
+
+  # LDAPiumClockBehindContextCSN (#541). openldap_replication_csn_ahead_seconds is the newest
+  # contextCSN minus the node's own clock at the exporter's last read: negative on a healthy node.
+
+  - interval: 1m
+    name: "clock: a healthy node, idle or busy, is quiet"
+    input_series:
+      - series: 'openldap_replication_csn_ahead_seconds{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0"}'
+        values: "-1+0x10 -30-60x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts: []
+
+  - interval: 1m
+    name: "clock: 60 s step back stays visible for the window, then clears"
+    input_series:
+      - series: 'openldap_replication_csn_ahead_seconds{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0"}'
+        values: "-10+0x5 50+0x0 -20+0x40"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              release: alerts
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-0
+            exp_annotations:
+              summary: "LDAPium node's clock is behind its contextCSN"
+              description: 'alerts-ldapium-0: the newest contextCSN it holds is, or was in the last 15m, more than 5 s ahead of its clock, so writes it accepts then can be lost on other nodes without an error. Stop writes, do not restart nodes, compare the nodes (docs/troubleshooting.md, "A clock was set back"). Repair only after real time has passed the newest contextCSN.'
+      - eval_time: 20m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              release: alerts
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-0
+            exp_annotations:
+              summary: "LDAPium node's clock is behind its contextCSN"
+              description: 'alerts-ldapium-0: the newest contextCSN it holds is, or was in the last 15m, more than 5 s ahead of its clock, so writes it accepts then can be lost on other nodes without an error. Stop writes, do not restart nodes, compare the nodes (docs/troubleshooting.md, "A clock was set back"). Repair only after real time has passed the newest contextCSN.'
+      - eval_time: 22m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts: []
+
+  - interval: 1m
+    name: "clock: 1 h step back under writes fires for as long as it lasts"
+    input_series:
+      - series: 'openldap_replication_csn_ahead_seconds{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0"}'
+        values: "-10+0x5 3590+0x90"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              release: alerts
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-0
+            exp_annotations:
+              summary: "LDAPium node's clock is behind its contextCSN"
+              description: 'alerts-ldapium-0: the newest contextCSN it holds is, or was in the last 15m, more than 5 s ahead of its clock, so writes it accepts then can be lost on other nodes without an error. Stop writes, do not restart nodes, compare the nodes (docs/troubleshooting.md, "A clock was set back"). Repair only after real time has passed the newest contextCSN.'
+      - eval_time: 90m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              release: alerts
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-0
+            exp_annotations:
+              summary: "LDAPium node's clock is behind its contextCSN"
+              description: 'alerts-ldapium-0: the newest contextCSN it holds is, or was in the last 15m, more than 5 s ahead of its clock, so writes it accepts then can be lost on other nodes without an error. Stop writes, do not restart nodes, compare the nodes (docs/troubleshooting.md, "A clock was set back"). Repair only after real time has passed the newest contextCSN.'
+
+  - interval: 1m
+    name: "clock: 1 h ahead, corrected - fires until real time has passed the newest contextCSN, plus the window"
+    input_series:
+      - series: 'openldap_replication_csn_ahead_seconds{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0"}'
+        values: "-1+0x4 3600-60x80"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              release: alerts
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-0
+            exp_annotations:
+              summary: "LDAPium node's clock is behind its contextCSN"
+              description: 'alerts-ldapium-0: the newest contextCSN it holds is, or was in the last 15m, more than 5 s ahead of its clock, so writes it accepts then can be lost on other nodes without an error. Stop writes, do not restart nodes, compare the nodes (docs/troubleshooting.md, "A clock was set back"). Repair only after real time has passed the newest contextCSN.'
+      - eval_time: 64m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              release: alerts
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-0
+            exp_annotations:
+              summary: "LDAPium node's clock is behind its contextCSN"
+              description: 'alerts-ldapium-0: the newest contextCSN it holds is, or was in the last 15m, more than 5 s ahead of its clock, so writes it accepts then can be lost on other nodes without an error. Stop writes, do not restart nodes, compare the nodes (docs/troubleshooting.md, "A clock was set back"). Repair only after real time has passed the newest contextCSN.'
+      - eval_time: 78m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              release: alerts
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-0
+            exp_annotations:
+              summary: "LDAPium node's clock is behind its contextCSN"
+              description: 'alerts-ldapium-0: the newest contextCSN it holds is, or was in the last 15m, more than 5 s ahead of its clock, so writes it accepts then can be lost on other nodes without an error. Stop writes, do not restart nodes, compare the nodes (docs/troubleshooting.md, "A clock was set back"). Repair only after real time has passed the newest contextCSN.'
+      - eval_time: 80m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts: []
+
+  - interval: 1m
+    name: "clock: a peer is ahead - the nodes behind it fire, not the one that is ahead"
+    input_series:
+      - series: 'openldap_replication_csn_ahead_seconds{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0"}'
+        values: "-1+0x20"
+      - series: 'openldap_replication_csn_ahead_seconds{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1"}'
+        values: "-1+0x4 3600+0x20"
+      - series: 'openldap_replication_csn_ahead_seconds{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2"}'
+        values: "-1+0x4 3600+0x20"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              release: alerts
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-1
+            exp_annotations:
+              summary: "LDAPium node's clock is behind its contextCSN"
+              description: 'alerts-ldapium-1: the newest contextCSN it holds is, or was in the last 15m, more than 5 s ahead of its clock, so writes it accepts then can be lost on other nodes without an error. Stop writes, do not restart nodes, compare the nodes (docs/troubleshooting.md, "A clock was set back"). Repair only after real time has passed the newest contextCSN.'
+          - exp_labels:
+              severity: critical
+              release: alerts
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-2
+            exp_annotations:
+              summary: "LDAPium node's clock is behind its contextCSN"
+              description: 'alerts-ldapium-2: the newest contextCSN it holds is, or was in the last 15m, more than 5 s ahead of its clock, so writes it accepts then can be lost on other nodes without an error. Stop writes, do not restart nodes, compare the nodes (docs/troubleshooting.md, "A clock was set back"). Repair only after real time has passed the newest contextCSN.'
+
+  - interval: 1m
+    name: "clock: skew of 1-2 s, up to the threshold, is quiet"
+    input_series:
+      - series: 'openldap_replication_csn_ahead_seconds{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0"}'
+        values: "1+0x20"
+      - series: 'openldap_replication_csn_ahead_seconds{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-1"}'
+        values: "2+0x20"
+      - series: 'openldap_replication_csn_ahead_seconds{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-2"}'
+        values: "5+0x20"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts: []
+
+  - interval: 30s
+    name: "clock: one positive sample at a 30 s scrape interval is not lost"
+    input_series:
+      - series: 'openldap_replication_csn_ahead_seconds{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0"}'
+        values: "-10+0x10 6 -10+0x50"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              release: alerts
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-0
+            exp_annotations:
+              summary: "LDAPium node's clock is behind its contextCSN"
+              description: 'alerts-ldapium-0: the newest contextCSN it holds is, or was in the last 15m, more than 5 s ahead of its clock, so writes it accepts then can be lost on other nodes without an error. Stop writes, do not restart nodes, compare the nodes (docs/troubleshooting.md, "A clock was set back"). Repair only after real time has passed the newest contextCSN.'
+      - eval_time: 20m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              release: alerts
+              namespace: directory
+              service: alerts-ldapium-metrics
+              pod: alerts-ldapium-0
+            exp_annotations:
+              summary: "LDAPium node's clock is behind its contextCSN"
+              description: 'alerts-ldapium-0: the newest contextCSN it holds is, or was in the last 15m, more than 5 s ahead of its clock, so writes it accepts then can be lost on other nodes without an error. Stop writes, do not restart nodes, compare the nodes (docs/troubleshooting.md, "A clock was set back"). Repair only after real time has passed the newest contextCSN.'
+      - eval_time: 21m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts: []
+
+  - interval: 1m
+    name: "clock: an image without the gauge is quiet"
+    input_series:
+      - series: 'openldap_monitor_replication{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0",id="001",type="gt"}'
+        values: "4000000000+0x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts: []
+
+  - interval: 1m
+    name: "clock: another namespace and another release are not mixed in"
+    input_series:
+      - series: 'openldap_replication_csn_ahead_seconds{namespace="other-directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0"}'
+        values: "3600+0x20"
+      - series: 'openldap_replication_csn_ahead_seconds{namespace="directory",service="other-ldapium-metrics",pod="alerts-ldapium-0"}'
+        values: "3600+0x20"
+      - series: 'openldap_replication_csn_ahead_seconds{namespace="directory",service="alerts-ldapium-metrics",pod="alerts-ldapium-0"}'
+        values: "-1+0x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LDAPiumClockBehindContextCSN
+        exp_alerts: []
