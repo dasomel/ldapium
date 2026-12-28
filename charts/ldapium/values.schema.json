@@ -502,6 +502,9 @@
         "sessionlogPeerCheck": {
           "type": "boolean"
         },
+        "clockGuard": {
+          "type": "boolean"
+        },
         "check": {
           "type": "object",
           "properties": {

@@ -267,6 +267,11 @@ replication:
   # -- false: a node creating its overlay does not ask its peers and uses the value above.
   #    Only after checking every node yourself. Default (unset): true.
   # sessionlogPeerCheck: true
+  # -- A client write made while a node's clock is behind would be lost on the other nodes,
+  #    so the node answers it with busy (51) (issue #541). This can last as long as the clock
+  #    was ahead. false accepts such writes again, and with them the loss. Needs an image of
+  #    the release after 0.4.1. Default (unset): true.
+  # clockGuard: true
   # -- Optional override of the replication bind DN. Defaults (in the image)
   #    to LDAP_ADMIN_DN — deliberately, since the ACLs deny userPassword
   #    reads to any other identity. Dedicated mode determines the reserved DN

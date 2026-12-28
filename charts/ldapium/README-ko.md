@@ -124,6 +124,14 @@ bind DN/비밀번호를 `ldap://`로 쓰면 `replication.sessionlog: 0`을 명�
 있습니다. 쓰기를 멈추고, 노드를 재시작하지 말고, 비교하십시오([대응과 놓치는 경우](../../docs/troubleshooting.md#a-clock-was-set-back)).
 0.4.1 다음 릴리스의 이미지가 필요합니다.
 
+### 시계 가드 (#541)
+
+노드의 시계가 자기 최신 변경(또는 바꾸려는 항목의 마지막 변경)보다 뒤처진 동안에는, 다른 노드가 무시할 쓰기를
+busy(LDAP 51)로 거부합니다. 시계가 앞섰던 시간만큼 계속될 수 있습니다. `replication.clockGuard`
+(기본 미설정 = 이미지 기본값 `true`) → `LDAP_REPLICATION_CLOCK_GUARD`. `false`면 그 쓰기를 다시 받고, 다른
+노드에서 유실될 수 있습니다. standalone에는 렌더링하지 않습니다. 0.4.1 다음 릴리스의 이미지가 필요합니다
+([거부의 의미와 대응](../../docs/troubleshooting.md#a-clock-was-set-back)). 모든 유실을 막지는 않습니다.
+
 ## TLS
 
 `tls.enabled=true`이면 `tls.existingSecret`을 `/etc/openldap/tls`에 마운트하고 636 포트에 LDAPS 리스너를 추가하며, replication 설치에서는 모든 `olcSyncrepl` provider를 `ldaps://`로 전환합니다. 이미지는 `LDAPTLS_REQCERT=demand`를 설정하므로 설정된 CA로 검증되지 않는 인증서는 평문으로 되돌아가지 않고 연결이 실패합니다. TLS가 켜져 있으면 `olcTLSProtocolMin: 3.3`(TLS 1.2)이 항상 설정되며 값으로 바꿀 수 없습니다.
