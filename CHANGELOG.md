@@ -30,6 +30,12 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ### Fixed
 
+- A multi-provider node could crash with SIGSEGV (exit 139) when a replication consumer that
+  had waited for another consumer's refresh was later started twice. The image carries
+  another patch, `image/patches/openldap-2.6.16-refresh-paused.patch`. Needs the new image.
+  Reproduced with scripted peers and a 1 s retry, not with real slapd peers
+  ([#566](https://github.com/dasomel/ldapium/issues/566),
+  [what to do](docs/troubleshooting.md#replication)).
 - On a new cluster the metrics exporter had no `openldap_monitor_replication` and no
   `openldap_replication_delta` for serverID 1 until that node had stored its `contextCSN`, so
   the replication alerts had nothing to evaluate. The image's exporter now reads the value
@@ -73,6 +79,9 @@ Data-safety and security update of 0.4.0, no new settings. `appVersion` stays `2
   ([guide](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/upgrading.md#replication-session-log-524)).
 - slapd can crash when it is stopped while still starting; no data loss is known
   ([#554](https://github.com/dasomel/ldapium/issues/554)).
+- A multi-provider node can crash with exit code 139 while its peers reconnect; Kubernetes
+  restarts it. Found after the release, fixed in the next one
+  ([#566](https://github.com/dasomel/ldapium/issues/566)).
 - Multi-provider clusters, open in this and earlier releases:
   - After the clock of any node goes back (also when a clock that was ahead is
     corrected), later writes can be missing on other nodes, with equal `contextCSN`, and a restart

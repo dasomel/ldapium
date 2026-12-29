@@ -1,6 +1,6 @@
 # ldapium Helm chart
 
-`image/`의 OpenLDAP 2.6.16 서버(패치 4건 포함, #432, #539, #545, #560)를 StatefulSet으로 배포하고, 선택적으로 관리 UI(`ui/`)를 함께 배포합니다.
+`image/`의 OpenLDAP 2.6.16 서버(패치 5건 포함, #432, #539, #545, #560, #566)를 StatefulSet으로 배포하고, 선택적으로 관리 UI(`ui/`)를 함께 배포합니다.
 
 English | **한국어**
 

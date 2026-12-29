@@ -19,7 +19,7 @@ ldapium packages upstream OpenLDAP 2.6.16 for modern Kubernetes/container operat
 
 ## Directory / replication
 
-- OpenLDAP 2.6.16 built from upstream source with the carried syncrepl `retry_diff`, pool-join, catch-up (#545) and no-transactions (#560) patches; [patch scope and upstream watcher](../image/README.md#carried-patches), removal of the `retry_diff` patch tracked in #471
+- OpenLDAP 2.6.16 built from upstream source with the carried syncrepl `retry_diff`, pool-join, catch-up (#545), no-transactions (#560) and refresh-paused (#566) patches; [patch scope and upstream watcher](../image/README.md#carried-patches), removal of the `retry_diff` patch tracked in #471
 - MDB backend
 - memberOf / refint / ppolicy / unique / syncprov overlays
 - standalone and multi-provider replication paths
