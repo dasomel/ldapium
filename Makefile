@@ -102,6 +102,7 @@ check: ## Run what CI runs, in the same order (minus the registry checks)
 	@./scripts/test/test-chart-machine-auth.sh
 	@./scripts/test/test-chart-machine-write.sh
 	@./scripts/test/test-chart-replication-check.sh
+	@./scripts/test/test-chart-clock-guard.sh
 	@./scripts/govulncheck.sh
 
 licenses: ## Regenerate THIRD-PARTY-LICENSES.md from the dependency tree

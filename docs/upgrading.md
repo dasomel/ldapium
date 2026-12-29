@@ -576,3 +576,19 @@ A node that stays closed on 0.4.0 may have hit #552
 ([how to tell](troubleshooting.md#an-unfinished-first-synchronisation)). A consumer with a
 size limit may now get error 4 (`sizeLimitExceeded`); the image's replication identities have
 none.
+
+### 0.4.1 → next release (unreleased)
+
+- **Incompatible, multi-provider only: writes that succeeded before can be refused.** While a
+  node's clock is behind, the server answers busy (51), for as long as the clock was ahead
+  ([#541](https://github.com/dasomel/ldapium/issues/541),
+  [what to do](troubleshooting.md#writes-are-refused-with-busy-51)). Make sure clients retry or
+  report 51. Standalone: no action.
+- Before the upgrade, check every node's clock and compare its newest `contextCSN` with
+  `date -u`. A node that is behind it starts refusing writes as soon as it runs the new image.
+- **Nodes that still run the old image are not protected during the rollout.** Stop writes for
+  the whole rollout, as for [0.4.0 → 0.4.1](#040--041).
+- To keep the old behaviour, set `replication.clockGuard=false`
+  (`LDAP_REPLICATION_CLOCK_GUARD=false`); writes can then be lost as before.
+- Rollback: run the previous image. The guard changes no format on disk. The loss comes back.
+

@@ -219,6 +219,10 @@ spec:
             - name: LDAP_REPLICATION_SESSIONLOG_PEER_CHECK
               value: {{ .Values.replication.sessionlogPeerCheck | quote }}
             {{- end }}
+            {{- if not (kindIs "invalid" .Values.replication.clockGuard) }}
+            - name: LDAP_REPLICATION_CLOCK_GUARD
+              value: {{ .Values.replication.clockGuard | quote }}
+            {{- end }}
             {{- else }}
             - name: LDAP_REPLICATION_ENABLED
               value: "false"

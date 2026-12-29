@@ -45,6 +45,19 @@ version. `appVersion` is separate: it is the OpenLDAP release being compiled.
 
 ### Changed
 
+- **Incompatible: multi-provider clusters refuse writes while a clock is behind**
+  ([#541](https://github.com/dasomel/ldapium/issues/541)). A write that the other nodes would
+  have ignored, so that it was acknowledged and then lost, now gets result 51 (busy) and nothing
+  is changed. That can last as long as the clock was ahead: after a clock was an hour ahead,
+  about an hour, and accounts locked on affected entries cannot be unlocked there until then.
+  `LDAP_REPLICATION_CLOCK_GUARD=false` (chart `replication.clockGuard`) restores the old
+  behaviour, loss included. The image carries another patch,
+  `image/patches/openldap-2.6.16-clock-guard.patch`. This mitigates the issue and does not end
+  it: nodes on an older image, offline tools, changes not yet received and a node that writes alone
+  after a crash are not covered.
+  Standalone servers are not affected
+  ([what to do](docs/troubleshooting.md#writes-are-refused-with-busy-51)).
+- The UI and API answer a busy directory with 503 `directory_busy` (retryable) instead of 500.
 - **Incompatible: the server refuses LDAP transactions**
   ([#560](https://github.com/dasomel/ldapium/issues/560)). A change sent inside an RFC 5805
   transaction (for example `ldapmodify -E txn=commit`) now gets result 53 and nothing is
@@ -69,7 +82,8 @@ Data-safety and security update of 0.4.0, no new settings. `appVersion` stays `2
 
 ### Known issues
 
-- Multi-provider clusters: restarting a node while others are written to can still bring
+- Multi-provider clusters: restarting a node while others are written to, and rarely also
+  heavy concurrent writes without any restart, can still bring
   deleted entries back ([#536](https://github.com/dasomel/ldapium/issues/536)) and can still lose
   entries ([#545](https://github.com/dasomel/ldapium/issues/545); one cause is fixed, see
   below), with equal `contextCSN` and no alert. Follow

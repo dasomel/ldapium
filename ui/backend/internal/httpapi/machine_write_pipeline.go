@@ -675,7 +675,7 @@ func (e credWriteError) Unwrap() error { return e.class }
 var credWriteClasses = []error{
 	domain.ErrNotFound, domain.ErrAlreadyExists, domain.ErrConflict, domain.ErrInvalidCredentials,
 	domain.ErrPermissionDenied, domain.ErrInvalidInput, domain.ErrCurrentPasswordRejected,
-	domain.ErrRevisionConflict, context.DeadlineExceeded, context.Canceled,
+	domain.ErrRevisionConflict, domain.ErrDirectoryBusy, context.DeadlineExceeded, context.Canceled,
 }
 
 func classifyCredWriteError(err error) error {

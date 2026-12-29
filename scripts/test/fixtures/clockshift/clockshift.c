@@ -1,6 +1,6 @@
-/* TEST ONLY (scripts/test/test-clock-behind-alert.sh): shifts CLOCK_REALTIME of the preloaded
- * process by the seconds in /tmp/clock-offset, so a container can have a wrong clock while the
- * clock of the host and of the VM stay untouched. */
+/* TEST ONLY (scripts/test/test-clock-behind-alert.sh, test-clock-guard.sh): shifts CLOCK_REALTIME
+ * of the preloaded process by the seconds in /tmp/clock-offset (decimals allowed), so a container
+ * can have a wrong clock while the clock of the host and of the VM stay untouched. */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <stdlib.h>
@@ -20,7 +20,13 @@ int clock_gettime(clockid_t clock, struct timespec *t)
 		close(fd);
 		if (n > 0) {
 			buf[n] = '\0';
-			t->tv_sec += atoll(buf);
+			t->tv_nsec += (long)(strtod(buf, NULL) * 1e6) % 1000000 * 1000;
+			t->tv_sec += (time_t)strtod(buf, NULL) + t->tv_nsec / 1000000000;
+			t->tv_nsec %= 1000000000;
+			if (t->tv_nsec < 0) {
+				t->tv_nsec += 1000000000;
+				t->tv_sec--;
+			}
 		}
 	}
 	return rc;

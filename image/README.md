@@ -141,6 +141,7 @@ docker run --rm -v "$PWD/scripts:/scripts:ro" -v /tmp/ldap-backup:/backup \
 | `LDAP_REPLICATION_SESSIONLOG` | no | `0` | Size of the syncprov session log (`olcSpSessionlog`); `0` = none. With a session log a provider that was down can permanently lose changes while `contextCSN` looks equal (issue #524), and deletes a catching-up provider accepted can stay on a peer ([#545 limits](../docs/changes/issue-545/CHANGE.md#limits)). Used only when the node **creates** its syncprov overlay; an existing one is never changed (a difference is logged). See [Session log](#session-log). |
 | `LDAP_REPLICATION_SESSIONLOG_PEER_CHECK` | no | `true` | `false`/`0`: ask no peer (neither when creating the overlay nor for the start-time `MIXED` warning) and use the value above. Only after checking every node yourself. |
 | `LDAP_REPLICATION_SESSIONLOG_WAIT` | no | `60` | Seconds a node waits for the peers it must hear from before it exits instead of creating its overlay. |
+| `LDAP_REPLICATION_CLOCK_GUARD` | no | `true` | While this node's clock is behind, answer writes that the other nodes would ignore with busy (51). `false`/`0`: accept them again, with a warning, and they can be lost. See [Writes are refused while the clock is behind](#writes-are-refused-while-the-clock-is-behind). |
 | `LDAP_BOOTSTRAP_HEALTH_SECONDS` | no | `3600` | How long a serverID 1 that [waited for its peers](#waiting-for-the-peers) keeps answering health probes while it bootstraps and seeds. |
 
 \* `LDAP_ADMIN_PASSWORD_FILE` takes precedence and must not be empty. With neither set, the password is generated as above; replication and an existing configuration require one to be supplied.
@@ -435,6 +436,12 @@ installed at `/usr/share/doc/openldap/patches/`.
   nothing on disk or on the wire. Rebase it on the next OpenLDAP bump, or drop it once the
   compiled release clears the mark itself. `scripts/test/test-refresh-crash.sh` fails on an
   image built with `--build-arg APPLY_REFRESH_PAUSED_PATCH=false`.
+- `openldap-2.6.16-clock-guard.patch` (#541): see
+  [Writes are refused while the clock is behind](#writes-are-refused-while-the-clock-is-behind).
+  It changes no format on disk, is for this image only (not proposed to OpenLDAP) and needs to
+  be on every node. Remove it when the compiled release does not lose such a write.
+  `scripts/test/test-clock-guard.sh` fails on an image built with
+  `--build-arg APPLY_CLOCK_GUARD_PATCH=false`.
 - `openldap-exporter-2.9.32-mdb-entries.patch` (#536): `openldap_exporter` (MIT, not
   OpenLDAP) also exports `olmMDBEntries` as `openldap_mdb_entries{context}`, which
   `LDAPiumReplicationEntryCountDivergence` compares between providers. A new exporter version
@@ -464,6 +471,49 @@ transaction left its changes on the other nodes and damaged group references ([#
   `cn=Monitor` 12, `cn=accesslog` 53, a transaction that mixes databases 71.
 - The root DSE `supportedExtension` no longer lists `1.3.6.1.1.21.1` and
   `1.3.6.1.1.21.3`.
+
+## Writes are refused while the clock is behind
+
+Change numbers (`entryCSN`, `contextCSN`) are made from the clock. A write made while the clock
+is behind was acknowledged and then missing on the other nodes
+([#541](https://github.com/dasomel/ldapium/issues/541)). With replication enabled, the server
+now answers such a write with result 51 (`busy`) and changes nothing. Standalone servers are
+not affected.
+
+| Where | What is refused | Additional info |
+|---|---|---|
+| A node that is behind its own newest change | every client write | `the clock of this server is behind its own newest change, try again later` |
+| Any node | a modify or rename of an entry whose last change is newer than the node's clock | `the clock of this server is behind the last change of this entry, try again later` |
+
+- Reads and replication go on, and so do adds and deletes on a node that is not behind its own
+  newest change. A user without write access still gets 50.
+- Up to 50 ms behind nothing is refused: the write gets the next number after the newer one.
+- A refusal ends by itself once real time has passed the number in the way. It lasts as long as
+  the clock was ahead: about 60 s after a step back of 60 s (measured), about an hour for a
+  clock that was an hour ahead.
+- A failed login or a last login that `slapd` records on such an entry is kept on that node
+  only; the login itself is answered as usual.
+- The log has at most one line a minute:
+  `clock guard: N write(s) refused since the last such line; "<dn>" can be written in S s: ...`.
+- Deletes cost one more commit per second of deleting, not one per delete. Measured (three nodes
+  on tmpfs, every commit slowed to 2 ms, 8 clients, 4000 deletes, 3 runs, one test machine): 416-421
+  deletes/s against 415-422/s without the patch.
+- A restart within a second of the last change can refuse writes for less than a second. A normal
+  restart took longer than that in the test.
+- `docker exec <container> env` shows the value you set, for example `0`, not the normalized value
+  that `slapd` runs with.
+- Not covered: nodes that run an older image; offline `slapadd`/`slapmodify`; an add that carries
+  an `entryCSN` with the relax control; a restored node that has not yet learned its own newest
+  number from a peer; a newer change on a peer that has not arrived yet.
+- **After a crash or `SIGKILL`** a node knows its own newest number only as far as it had stored
+  `contextCSN`: it is stored after every 100th write, with a write 10 minutes after the last
+  timed one, and at each new second of client deletes (a delete answered while an earlier add or
+  change is still being answered can be missed).
+  Until it reaches a peer, a write with a clock behind the later adds and changes is accepted and
+  can be lost, as without the guard. Check the clock before a node that crashed takes writes alone.
+
+What to do when writes are refused, including how to unlock accounts and the emergency switch:
+[troubleshooting](../docs/troubleshooting.md#writes-are-refused-with-busy-51).
 
 ## Replication
 

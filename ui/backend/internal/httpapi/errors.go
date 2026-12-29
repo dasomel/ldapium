@@ -118,6 +118,9 @@ const (
 	// failure throttle or by a verified client's budget (#214, T-018). 429 with
 	// Retry-After; retryable.
 	codeMachineRateLimited = "machine_rate_limited"
+	// codeDirectoryBusy: the directory answered busy (51) and carried out
+	// nothing, as the clock guard does while a node's clock is behind (#541).
+	codeDirectoryBusy = "directory_busy"
 )
 
 // Static 5xx texts (D218-8). The Keycloak ones are the pre-envelope phrases,
@@ -134,6 +137,8 @@ const (
 	partialFailureMessage = "user creation did not complete: the password step failed and the new entry was not removed as verified; " +
 		"check the entry named in dn (state says what was and was not done), then set its password with POST /api/users/password " +
 		"or remove it with DELETE /api/users?dn="
+	directoryBusyMessage = "the directory server is busy and did not carry out the request; try again later. " +
+		"A server whose clock is behind refuses changes until time has caught up"
 	scanTimeoutMessage = "the listing timed out; narrow it with q or try again later"
 
 	idempotencyCapacityMessage = "idempotency record capacity reached; retry later"
@@ -198,6 +203,7 @@ var codeTable = map[string]codeSpec{
 	codeTokenExpired:              {http.StatusUnauthorized, ""},
 	codeScopeDenied:               {http.StatusForbidden, ""},
 	codeMachineRateLimited:        {http.StatusTooManyRequests, ""},
+	codeDirectoryBusy:             {http.StatusServiceUnavailable, directoryBusyMessage},
 }
 
 // codeForStatus is the default code for a bare echo.NewHTTPError(status, ...)
@@ -255,7 +261,7 @@ func apiErr(status int, code, msg string) *echo.HTTPError {
 func retryableFor(code, method string) bool {
 	switch code {
 	case codeLoginRateLimited, codePasswordChangeRateLimited, codeMachineRateLimited, codeUnavailable, codeScanTimeout, codeBackupBusy, codePersistenceUnavailable,
-		codeIdempotencyKeyConflict, codeIdempotencyCapacity:
+		codeIdempotencyKeyConflict, codeIdempotencyCapacity, codeDirectoryBusy:
 		return true
 	case codeUpstreamFailed:
 		return method == http.MethodGet || method == http.MethodHead
@@ -363,6 +369,8 @@ func domainStatus(err error) (status int, code string, sentinel error, ok bool) 
 		// A conditional write whose If-Match no longer matches (#216). The
 		// sentinel text is fixed; no DN or filter ever reaches the body.
 		return http.StatusPreconditionFailed, codeRevisionConflict, domain.ErrRevisionConflict, true
+	case errors.Is(err, domain.ErrDirectoryBusy):
+		return http.StatusServiceUnavailable, codeDirectoryBusy, domain.ErrDirectoryBusy, true
 	}
 	return 0, "", nil, false
 }
@@ -385,6 +393,11 @@ func respondErr(c echo.Context, err error) error {
 		msg, withheld := publicDomainMessage(sentinel, err)
 		if withheld {
 			log.Printf("error detail withheld from response [%s] %s %s: %s", logQuote(c.Response().Header().Get(echo.HeaderXRequestID)), logQuote(c.Request().Method), c.Path(), logDetail(err))
+		}
+		if code == codeDirectoryBusy {
+			// A server answer that applied nothing: an Idempotency-Key must
+			// stay usable for the retry this 503 asks for.
+			markDefinitive(c)
 		}
 		return writeAPIError(c, status, code, msg, err)
 	}

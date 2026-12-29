@@ -1,0 +1,460 @@
+A client write that the other providers would ignore is refused: ldapium issue #541.
+
+What: change numbers (CSNs) come from the clock. With several providers a change is
+lost on the others, although the client got a success, if its CSN is not newer than
+the newest one they hold of this serverID, or than the entryCSN of the changed entry.
+That happens after a clock was set back, and with clocks seconds apart.
+
+Fix: back-mdb compares inside the write transaction, after the access check, the CSN
+it is about to use with the newest stored or pending CSN of its own serverID and with
+the entryCSN. Up to 50 ms behind (clocks kept by NTP) it uses the next CSN after the
+newer one. Further behind it answers busy (51), stores nothing and logs at most one
+line a minute. A failed or last login that slapd notes itself is then stored on this
+node only. Replicated writes, other databases and single providers are not touched.
+
+Note that with password policy or last bind, one wrong password while
+the clock is ahead is a stored, replicated write: after the clock is corrected the
+node refuses writes until that time has passed.
+
+Deletes leave no entry behind, so syncprov stores contextCSN before it answers the
+first client delete of a second, and at start counts the whole stored second as used.
+Storing costs one commit per second of deleting. A delete that is answered while an
+earlier add or change is still being answered can miss this until the next one.
+A restart within the second of the last change can refuse writes for less than 1 s.
+Adds and changes made since the last checkpoint of contextCSN are still not known
+after a crash until a peer is reached.
+
+LDAP_REPLICATION_CLOCK_GUARD=false in slapd's environment turns all of it off.
+
+Changes no format on disk. For this image only, not for OpenLDAP upstream.
+
+Remove when: the OpenLDAP release compiled here does not lose such a write.
+
+--- a/servers/slapd/back-mdb/add.c
++++ b/servers/slapd/back-mdb/add.c
+@@ -38,6 +38,8 @@
+ 	mdb_op_info opinfo = {{{ 0 }}}, *moi = &opinfo;
+ 	int subentry;
+ 	int numads = mdb->mi_numads;
++	const char	*why;
++	long		busy;
+ 
+ 	int		success;
+ 
+@@ -73,6 +75,8 @@
+ 	}
+ 	txn = moi->moi_txn;
+ 
++	busy = slap_guard_csn( op, NULL, &why );
++
+ 	/* add opattrs to shadow as well, only missing attrs will actually
+ 	 * be added; helps compatibility with older OL versions */
+ 	rs->sr_err = slap_add_opattrs( op, &rs->sr_text, textbuf, textlen, 1 );
+@@ -267,6 +271,11 @@
+ 		rs->sr_err = LDAP_INSUFFICIENT_ACCESS;
+ 		rs->sr_text = "no write access to attribute";
+ 		goto return_results;;
++	}
++
++	if ( busy ) {
++		slap_refuse_csn( op, rs, why, busy );
++		goto return_results;
+ 	}
+ 
+ 	rs->sr_err = mdb_cursor_open( txn, mdb->mi_id2entry, &mc );
+--- a/servers/slapd/back-mdb/delete.c
++++ b/servers/slapd/back-mdb/delete.c
+@@ -42,6 +42,8 @@
+ 
+ 	int	parent_is_glue = 0;
+ 	int parent_is_leaf = 0;
++	const char	*why;
++	long	busy;
+ 
+ 	Debug( LDAP_DEBUG_ARGS, "==> " LDAP_XSTRING(mdb_delete) ": %s\n",
+ 		op->o_req_dn.bv_val );
+@@ -62,6 +64,7 @@
+ 	txn = moi->moi_txn;
+ 
+ 	/* allocate CSN */
++	busy = slap_guard_csn( op, NULL, &why );
+ 	if ( BER_BVISNULL( &op->o_csn ) ) {
+ 		struct berval csn;
+ 		char csnbuf[LDAP_PVT_CSNSTR_BUFSIZE];
+@@ -286,6 +289,11 @@
+ 			rs->sr_err = LDAP_OTHER;
+ 			rs->sr_text = "internal error";
+ 		}
++		goto return_results;
++	}
++
++	if ( busy ) {
++		slap_refuse_csn( op, rs, why, busy );
+ 		goto return_results;
+ 	}
+ 
+--- a/servers/slapd/back-mdb/modify.c
++++ b/servers/slapd/back-mdb/modify.c
+@@ -592,6 +592,8 @@
+ 	LDAPControl *ctrls[SLAP_MAX_RESPONSE_CONTROLS];
+ 	int num_ctrls = 0;
+ 	int numads = mdb->mi_numads;
++	const char	*why;
++	long		busy;
+ 
+ 	Debug( LDAP_DEBUG_ARGS, LDAP_XSTRING(mdb_modify) ": %s\n",
+ 		op->o_req_dn.bv_val );
+@@ -611,14 +613,6 @@
+ 	}
+ 	txn = moi->moi_txn;
+ 
+-	/* Don't touch the opattrs, if this is a contextCSN update
+-	 * initiated from updatedn */
+-	if ( !be_isupdate(op) || !op->orm_modlist || op->orm_modlist->sml_next ||
+-		 op->orm_modlist->sml_desc != slap_schema.si_ad_contextCSN ) {
+-
+-		slap_mods_opattrs( op, &op->orm_modlist, 1 );
+-	}
+-
+ 	/* get entry or ancestor */
+ 	rs->sr_err = mdb_dn2entry( op, txn, NULL, &op->o_req_ndn, &e, NULL, 1 );
+ 
+@@ -707,6 +701,20 @@
+ 				goto return_results;
+ 			}
+ 		}
++	}
++
++	busy = slap_guard_csn( op, e, &why );
++	if ( busy ) {
++		slap_refuse_csn( op, rs, why, busy );
++		goto return_results;
++	}
++
++	/* Don't touch the opattrs, if this is a contextCSN update
++	 * initiated from updatedn */
++	if ( !be_isupdate(op) || !op->orm_modlist || op->orm_modlist->sml_next ||
++		 op->orm_modlist->sml_desc != slap_schema.si_ad_contextCSN ) {
++
++		slap_mods_opattrs( op, &op->orm_modlist, 1 );
+ 	}
+ 
+ 	/* Modify the entry */
+--- a/servers/slapd/back-mdb/modrdn.c
++++ b/servers/slapd/back-mdb/modrdn.c
+@@ -53,6 +53,8 @@
+ 
+ 	int parent_is_glue = 0;
+ 	int parent_is_leaf = 0;
++	const char	*why;
++	long	busy;
+ 
+ 	Debug( LDAP_DEBUG_TRACE, "==>" LDAP_XSTRING(mdb_modrdn) "(%s,%s,%s)\n",
+ 		op->o_req_dn.bv_val,op->oq_modrdn.rs_newrdn.bv_val,
+@@ -73,8 +75,6 @@
+ 	}
+ 	txn = moi->moi_txn;
+ 
+-	slap_mods_opattrs( op, &op->orr_modlist, 1 );
+-
+ 	if ( be_issuffix( op->o_bd, &op->o_req_ndn ) ) {
+ #ifdef MDB_MULTIPLE_SUFFIXES
+ 		/* Allow renaming one suffix entry to another */
+@@ -408,6 +408,14 @@
+ 			}
+ 		}
+ 	}
++
++	busy = slap_guard_csn( op, e, &why );
++	if ( busy ) {
++		slap_refuse_csn( op, rs, why, busy );
++		goto return_results;
++	}
++
++	slap_mods_opattrs( op, &op->orr_modlist, 1 );
+ 
+ 	/* delete old DN
+ 	 * If moving to a new parent, must delete current subtree count,
+--- a/servers/slapd/ctxcsn.c
++++ b/servers/slapd/ctxcsn.c
+@@ -19,7 +19,9 @@
+ 
+ #include <stdio.h>
+ 
++#include <ac/stdlib.h>
+ #include <ac/string.h>
++#include <ac/time.h>
+ #include <ac/socket.h>
+ 
+ #include "lutil.h"
+@@ -216,3 +218,160 @@
+ 
+ 	return LDAP_SUCCESS;
+ }
++
++/* LDAPium #541: with several providers a change is lost on the others if its CSN is not
++ * newer than the newest one they hold of our serverID, or than the entryCSN of the entry
++ * it changes. CSNs come from the clock, so this happens when the clock is behind.
++ */
++#define CSN_MAX_AHEAD	50000	/* microseconds */
++#define CSN_TIME_LEN	STRLENOF("YYYYmmddHHMMSS.uuuuuuZ")
++
++/* Remember the newest CSN of our own serverID that is stored or known to a peer */
++void
++slap_note_csn( BackendDB *be, struct berval *csn )
++{
++	be_pcsn *bp = be->be_pcsn_p;
++
++	if ( csn->bv_len >= sizeof( bp->be_own_csn ) ||
++		slap_parse_csn_sid( csn ) != slap_serverID )
++		return;
++	ldap_pvt_thread_mutex_lock( &bp->be_pcsn_mutex );
++	if ( strcmp( csn->bv_val, bp->be_own_csn ) > 0 )
++		strcpy( bp->be_own_csn, csn->bv_val );
++	ldap_pvt_thread_mutex_unlock( &bp->be_pcsn_mutex );
++}
++
++/* Only writes that start here, and only where other providers take them over */
++int
++slap_csn_guarded( Operation *op )
++{
++	const char *guard;
++
++	if ( !SLAP_MULTIPROVIDER( op->o_bd ) || SLAPD_SYNC_IS_SYNCCONN( op->o_connid ))
++		return 0;
++	guard = getenv( "LDAP_REPLICATION_CLOCK_GUARD" );
++	return !guard || strcmp( guard, "false" );
++}
++
++/* The time of a CSN in microseconds */
++static long long
++csn_usec( const char *csn )
++{
++	struct lutil_tm lt;
++	struct tm tm = {0};
++
++	if ( lutil_parsetime( (char *)csn, &lt ))
++		return 0;
++	tm.tm_year = lt.tm_year;
++	tm.tm_mon = lt.tm_mon;
++	tm.tm_mday = lt.tm_mday;
++	tm.tm_hour = lt.tm_hour;
++	tm.tm_min = lt.tm_min;
++	tm.tm_sec = lt.tm_sec;
++	return (long long)timegm( &tm ) * 1000000 + lt.tm_nsec / 1000;
++}
++
++/* Issue the CSN of a client write. Must be called in the write transaction: there nobody
++ * else can take a CSN or change this entry (e, for modify and modrdn) until we commit.
++ * A CSN that is behind by no more than CSN_MAX_AHEAD, as with clocks kept by NTP, is
++ * replaced by the next one after the CSN that is in its way.
++ * Returns 0, or for how many seconds this write must be refused, and why.
++ */
++long
++slap_guard_csn( Operation *op, Entry *e, const char **why )
++{
++	be_pcsn *bp = op->o_bd->be_pcsn_p;
++	struct slap_csn_entry *csne;
++	Attribute *a;
++	struct berval csn;
++	char csnbuf[LDAP_PVT_CSNSTR_BUFSIZE], newest[LDAP_PVT_CSNSTR_BUFSIZE];
++	long long gap;
++	unsigned long count;
++
++	if ( !BER_BVISEMPTY( &op->o_csn ) || !slap_csn_guarded( op ))
++		return 0;
++	/* a CSN given with the relax control is taken as it is */
++	if ( e ) {
++		Modifications *ml;
++
++		if ( op->orm_no_opattrs )
++			return 0;
++		for ( ml = op->orm_modlist; ml; ml = ml->sml_next )
++			if ( ml->sml_desc == slap_schema.si_ad_entryCSN )
++				return 0;
++	} else if ( op->o_tag == LDAP_REQ_ADD &&
++		attr_find( op->ora_e->e_attrs, slap_schema.si_ad_entryCSN )) {
++		return 0;
++	}
++
++	csn.bv_val = csnbuf;
++	csn.bv_len = sizeof( csnbuf );
++	slap_get_csn( op, &csn, 0 );
++
++	*why = "the clock of this server is behind its own newest change, try again later";
++	ldap_pvt_thread_mutex_lock( &bp->be_pcsn_mutex );
++	strcpy( newest, bp->be_own_csn );
++	LDAP_TAILQ_FOREACH( csne, &bp->be_pcsn_list, ce_csn_link ) {
++		if ( csne->ce_sid == slap_serverID &&
++			csne->ce_csn.bv_len < sizeof( newest ) &&
++			strcmp( csne->ce_csn.bv_val, newest ) > 0 )
++			strcpy( newest, csne->ce_csn.bv_val );
++	}
++	ldap_pvt_thread_mutex_unlock( &bp->be_pcsn_mutex );
++	if ( e && ( a = attr_find( e->e_attrs, slap_schema.si_ad_entryCSN )) &&
++		a->a_nvals[0].bv_len < sizeof( newest ) &&
++		strcmp( a->a_nvals[0].bv_val, newest ) > 0 ) {
++		strcpy( newest, a->a_nvals[0].bv_val );
++		*why = "the clock of this server is behind the last change of this entry, try again later";
++	}
++
++	if ( strcmp( csn.bv_val, newest ) <= 0 ) {
++		gap = csn_usec( newest ) - csn_usec( csn.bv_val );
++		count = strlen( newest ) == csn.bv_len ?
++			strtoul( newest + CSN_TIME_LEN + 1, NULL, 16 ) + 1 : 0x1000000;
++		if ( gap > CSN_MAX_AHEAD || count > 0xffffff ) {
++			/* no access: let the write fail for that reason */
++			if ( e && !acl_check_modlist( op, e, op->orm_modlist ))
++				return 0;
++			/* slapd itself notes a failed or the last login. That must not fail, but
++			 * the others would ignore it: keep it local, and the newer entryCSN too.
++			 */
++			if ( e && op->o_tag == LDAP_REQ_MODIFY &&
++				op->o_dn.bv_val == op->o_bd->be_rootdn.bv_val ) {
++				op->orm_no_opattrs = op->o_dont_replicate = 1;
++				return 0;
++			}
++			return gap / 1000000 + 1;
++		}
++		csn.bv_len = snprintf( csnbuf, sizeof( csnbuf ), "%.*s#%06lx#%03x#000000",
++			(int)CSN_TIME_LEN, newest, count, slap_serverID );
++	}
++	slap_queue_csn( op, &csn );
++	return 0;
++}
++
++/* Refuse a client write, with at most one line a minute in the log */
++void
++slap_refuse_csn( Operation *op, SlapReply *rs, const char *why, long secs )
++{
++	be_pcsn *bp = op->o_bd->be_pcsn_p;
++	struct timespec now;
++	int refused = 0;
++
++	rs->sr_err = LDAP_BUSY;
++	rs->sr_text = why;
++
++	clock_gettime( CLOCK_MONOTONIC, &now );
++	ldap_pvt_thread_mutex_lock( &bp->be_pcsn_mutex );
++	bp->be_refused++;
++	if ( !bp->be_refused_log || now.tv_sec - bp->be_refused_log >= 60 ) {
++		bp->be_refused_log = now.tv_sec;
++		refused = bp->be_refused;
++		bp->be_refused = 0;
++	}
++	ldap_pvt_thread_mutex_unlock( &bp->be_pcsn_mutex );
++	if ( refused ) Debug( LDAP_DEBUG_ANY,
++		"%s clock guard: %d write(s) refused since the last such line; "
++		"\"%s\" can be written in %ld s: %s\n",
++		op->o_log_prefix, refused, op->o_req_dn.bv_val, secs, why );
++}
+--- a/servers/slapd/overlays/syncprov.c
++++ b/servers/slapd/overlays/syncprov.c
+@@ -167,6 +167,7 @@
+ 						 * have been made without updating the csn. */
+ #endif
+ 	time_t	si_chklast;	/* time of last checkpoint */
++	char	si_delsec[15];	/* second of the newest CSN stored for a delete */
+ 	Avlnode	*si_mods;	/* entries being modified */
+ 	sessionlog	*si_logs;
+ 	ldap_pvt_thread_rdwr_t	si_csn_rwlock;
+@@ -2509,6 +2510,7 @@
+ 
+ 	for ( i=0; i<numvals; i++ ) {
+ 		sid = slap_parse_csn_sid( &vals[i] );
++		slap_note_csn( opc->son->on_info->oi_origdb, &vals[i] );
+ 		for ( j=0; j<si->si_numcsns; j++ ) {
+ 			if ( sid < si->si_sids[j] )
+ 				break;
+@@ -2574,6 +2576,8 @@
+ 		maxcsn.bv_len = sizeof(cbuf);
+ 		ldap_pvt_thread_rdwr_wlock( &si->si_csn_rwlock );
+ 
++		if ( !BER_BVISEMPTY( &op->o_csn ))
++			slap_note_csn( op->o_bd, &op->o_csn );
+ 		slap_get_commit_csn( op, &maxcsn, &foundit );
+ 		if ( BER_BVISEMPTY( &maxcsn ) && SLAP_GLUE_SUBORDINATE( op->o_bd )) {
+ 			/* syncrepl queues the CSN values in the db where
+@@ -2672,6 +2676,16 @@
+ 				}
+ 			}
+ 		}
++		/* LDAPium #541: no entry is left to show the CSN of a delete after a crash, so
++		 * store contextCSN before a delete is answered, once per second of its CSN:
++		 * syncprov_db_open() counts the whole stored second as used.
++		 */
++		if ( op->o_tag == LDAP_REQ_DELETE && csn_changed && slap_csn_guarded( op ) &&
++			!dn_match( &op->o_req_ndn, &si->si_contextdn ) &&
++			strncmp( maxcsn.bv_val, si->si_delsec, STRLENOF("YYYYmmddHHMMSS") ) > 0 ) {
++			strncpy( si->si_delsec, maxcsn.bv_val, STRLENOF("YYYYmmddHHMMSS") );
++			do_check = 1;
++		}
+ #ifdef USE_SI_DIRTY
+ 		si->si_dirty = !csn_changed;
+ #endif
+@@ -4106,7 +4120,7 @@
+ 	Operation *op;
+ 	Entry *e = NULL;
+ 	Attribute *a;
+-	int rc;
++	int i, rc;
+ 	void *thrctx = NULL;
+ 
+ 	if ( !SLAP_LASTMOD( be )) {
+@@ -4153,6 +4167,20 @@
+ 			si->si_numcsns = a->a_numvals;
+ 			si->si_sids = slap_parse_csn_sids( si->si_ctxcsn, a->a_numvals, NULL );
+ 			slap_sort_csn_sids( si->si_ctxcsn, si->si_sids, si->si_numcsns, NULL );
++			/* LDAPium #541: later deletes of the stored second may not be stored, and
++			 * back-mdb does not tell a crash from a stop: count that second as used.
++			 */
++			for ( i = 0; i < si->si_numcsns; i++ ) {
++				char end[LDAP_PVT_CSNSTR_BUFSIZE];
++				struct berval csn = { si->si_ctxcsn[i].bv_len, end };
++
++				if ( csn.bv_len >= sizeof( end ) ||
++					csn.bv_len < STRLENOF("YYYYmmddHHMMSS.uuuuuuZ") )
++					continue;
++				strcpy( end, si->si_ctxcsn[i].bv_val );
++				memcpy( end + STRLENOF("YYYYmmddHHMMSS."), "999999", 6 );
++				slap_note_csn( be, &csn );
++			}
+ 		}
+ 		overlay_entry_release_ov( op, e, 0, on );
+ 		if ( si->si_ctxcsn && !SLAP_DBCLEAN( be )) {
+@@ -4208,6 +4236,9 @@
+ 		si->si_numops++;
+ 	}
+ 
++	for ( i = 0; i < si->si_numcsns; i++ )
++		slap_note_csn( be, &si->si_ctxcsn[i] );
++
+ 	/* Initialize the sessionlog mincsn */
+ 	if ( si->si_logs && si->si_numcsns ) {
+ 		sessionlog *sl = si->si_logs;
+--- a/servers/slapd/proto-slap.h
++++ b/servers/slapd/proto-slap.h
+@@ -850,6 +850,10 @@
+ LDAP_SLAPD_F (Entry *) slap_create_context_csn_entry LDAP_P(( Backend *, struct berval *));
+ LDAP_SLAPD_F (int) slap_get_csn LDAP_P(( Operation *, struct berval *, int ));
+ LDAP_SLAPD_F (void) slap_queue_csn LDAP_P(( Operation *, struct berval * ));
++LDAP_SLAPD_F (void) slap_note_csn LDAP_P(( BackendDB *, struct berval * ));
++LDAP_SLAPD_F (int) slap_csn_guarded LDAP_P(( Operation * ));
++LDAP_SLAPD_F (long) slap_guard_csn LDAP_P(( Operation *, Entry *, const char ** ));
++LDAP_SLAPD_F (void) slap_refuse_csn LDAP_P(( Operation *, SlapReply *, const char *, long ));
+ 
+ /*
+  * daemon.c
+--- a/servers/slapd/slap.h
++++ b/servers/slapd/slap.h
+@@ -1801,6 +1801,10 @@
+ typedef struct be_pcsn {
+ 	struct be_pclh			be_pcsn_list;
+ 	ldap_pvt_thread_mutex_t	be_pcsn_mutex;
++	/* newest stored CSN of our own serverID, see slap_guard_csn() */
++	char	be_own_csn[LDAP_PVT_CSNSTR_BUFSIZE];
++	int		be_refused;		/* writes refused since the last log line */
++	time_t	be_refused_log;	/* and its time */
+ } be_pcsn;
+ 
+ #ifndef SLAP_MAX_CIDS

@@ -330,6 +330,7 @@ const ko: Record<DictKey, string> = {
   'writes.inProgress': '같은 요청을 아직 처리하고 있습니다. 잠시 기다린 뒤 다시 시도하세요.',
   'writes.keyReused': '이 요청 식별자가 이미 다른 변경에 사용되었습니다. 창을 닫았다가 다시 열어 시도하세요.',
   'writes.capacity': '서버가 일시적으로 새 변경을 받지 않고 있습니다. 잠시 후 다시 시도하세요.',
+  'writes.directoryBusy': '디렉터리 서버가 busy 응답을 보내 아무것도 변경되지 않았습니다. 나중에 다시 시도하세요. 시계가 뒤처진 서버는 시간이 따라잡을 때까지 변경을 거부하며, 시계가 앞섰던 시간만큼 걸릴 수 있습니다.',
   'userForm.genericError': '사용자 저장에 실패했습니다',
   'userForm.createButton': '사용자 생성',
 

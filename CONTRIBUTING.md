@@ -1,9 +1,10 @@
 # Contributing
 
 Thanks for looking. This project packages upstream OpenLDAP releases. The image
-currently carries five patches: a syncrepl correctness fix (ITS#10664), a
+currently carries six patches: a syncrepl correctness fix (ITS#10664), a
 thread-pool shutdown fix (#539), a replication catch-up fix (#545), one that
-refuses LDAP transactions (#560) and a replication consumer crash fix (#566); see
+refuses LDAP transactions (#560), a replication consumer crash fix (#566) and a clock
+guard (#541); see
 [Carried patches](image/README.md#carried-patches) for their scope and removal
 conditions. Changes to LDAP behaviour itself belong upstream at
 [openldap.org](https://www.openldap.org/).

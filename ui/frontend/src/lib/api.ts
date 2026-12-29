@@ -1,4 +1,6 @@
 import { withBase } from './base-path'
+import en from './i18n/en'
+import ko from './i18n/ko'
 import type {
   ApiErrorBody,
   AuditActionsResponse,
@@ -67,7 +69,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     const err = body as ApiErrorBody | undefined
-    throw new ApiError(res.status, err?.error ?? err?.message ?? res.statusText, err?.code)
+    // Translated here, once, so every write shows it: not all of them go
+    // through useWriteAttempt. LanguageProvider keeps <html lang> current.
+    const message =
+      err?.code === 'directory_busy'
+        ? (document.documentElement.lang === 'ko' ? ko : en)['writes.directoryBusy']
+        : (err?.error ?? err?.message ?? res.statusText)
+    throw new ApiError(res.status, message, err?.code)
   }
   return body as T
 }

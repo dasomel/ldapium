@@ -172,6 +172,7 @@ done
 | `upstream_failed` | 502 | Keycloak 작업 실패 |
 | `keycloak_disabled` | 503 | Keycloak 관리자 연결 비활성(`retryable: false`) |
 | `unavailable` | 503 | 일시적 의존성 장애(`retryable: true`, `Retry-After`) |
+| `directory_busy` | 503 | 디렉터리 서버가 busy(LDAP 51)로 응답했고 아무것도 수행하지 않음(`retryable: true`, `Retry-After`). 복제 노드의 시계가 자기 최신 변경이나 대상 항목의 마지막 변경보다 뒤처지면 이 응답으로 쓰기를 거부합니다(#541). 시계가 앞섰던 시간만큼 계속될 수 있으므로 `Retry-After`는 그때 성공한다는 뜻이 아닙니다([`troubleshooting.md`](troubleshooting.md#writes-are-refused-with-busy-51)). 멱등 키는 소모되지 않습니다. 사용자 생성에서 비밀번호 단계만 거부되면, 새 항목을 되지운 경우에는 이 코드이고 되지우기까지 거부되면 500 `partial_failure`입니다 |
 | `cursor_invalid` | 400 | 목록 커서 변조·잘림·다른 세션/리소스/`q` (원인 구분 없음) |
 | `size_limit_exceeded` | 422 | 디렉터리 크기 제한이 커서 스캔을 막음(부분 결과 없음) |
 | `scan_limit_exceeded` | 422 | 커서 스캔 후보가 요청당 100000건 초과 |
@@ -287,7 +288,7 @@ curl -b jar -H "Idempotency-Key: $(uuidgen)" -H 'Content-Type: application/json'
 | 404 / 405 | 대상 없음·기능 비활성·알 수 없는 경로 / 허용되지 않는 메서드 |
 | 409 / 412 / 428 | 충돌(`idempotency_key_conflict`·`idempotency_outcome_unknown` 포함) / revision·ETag 불일치(`revision_conflict`) / If-Match 필요(프로필·백업) |
 | 500 | 예상치 못한 실패, 또는 `partial_failure`(사용자 생성 후 비밀번호 단계 미완료) |
-| 429 / 502 / 503 | 로그인 제한·머신 bearer 제한(`Retry-After`) / Keycloak 실패 / Keycloak 연결 비활성, 커서 목록의 `scan_timeout`·`unavailable`, 머신 요청의 서명 키 조회 불가·LDAP bind 실패·동시성 소진 |
+| 429 / 502 / 503 | 로그인 제한·머신 bearer 제한(`Retry-After`) / Keycloak 실패 / Keycloak 연결 비활성, 커서 목록의 `scan_timeout`·`unavailable`, 디렉터리 busy(`directory_busy`), 머신 요청의 서명 키 조회 불가·LDAP bind 실패·동시성 소진 |
 
 ## 안전 규칙
 
@@ -373,6 +374,7 @@ list의 `cursor`는 토큰을 갱신해도 이어집니다(issuer+client에 묶�
 | 403 `scope_denied` | 토큰은 유효하지만 (a) 허용 오퍼레이션(읽기 8개, 쓰기 스위치가 켜진 경우 쓰기 10개)이 아닌 오퍼레이션·쓰기 스위치가 꺼진 서버의 비-GET(HEAD 포함)·미등록 경로, (b) 필요한 scope가 토큰 scope ∩ 서버 client 상한에 없음, (c) `getEntry`/`listTree`의 `dn`이 `LDAP_BASE_DN` 밖(`cn=accesslog`·`cn=config`·`cn=Monitor` 포함). bind·핸들러 실행 전에 거부됨 | 아니오 |
 | 429 `machine_rate_limited` | (a) 같은 IP의 실패가 한도(기본 60초에 10회)에 도달 — 서명·JWKS 작업 **이전**에 거부되므로 유효 토큰도 걸림, (b) 검증된 client의 rate/burst/동시 실행 한도. `Retry-After` 정수 초가 항상 있음 | `Retry-After` 후 |
 | 503 `unavailable` | (a) 서명 키(JWKS/discovery) 조회 불가 또는 backoff 중 — `Retry-After`, (b) 전역 인증 동시성 또는 전역 LDAP 슬롯 소진 — `Retry-After: 1`, (c) 머신 LDAP bind 실패·디렉터리 중단·`MACHINE_REQUEST_TIMEOUT` 초과(다른 신원으로 폴백하지 않음) | `Retry-After` 후 |
+| 503 `directory_busy` | 디렉터리가 busy(LDAP 51)로 응답: 요청은 수행되지 않음. 시계가 뒤처진 노드의 쓰기 거부가 여기에 해당(#541) | `Retry-After` 후(시계 문제라면 더 오래) |
 | 422 `size_limit_exceeded` | `listTree`의 자식이 1000개를 넘음(머신 요청만. 잘라 내지 않고 거부) | 아니오 |
 
 비-머신 오류(404 `not_found`, 400 `cursor_invalid` 등)는 위 표의 [오류 형식](#오류-형식)과 같습니다.

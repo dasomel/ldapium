@@ -427,6 +427,9 @@ jobs:
       - name: Assert replication check CronJob chart, alert rule and script copies — #375 T-017
         run: ./scripts/test/test-chart-replication-check.sh
 
+      - name: Assert the clock guard switch renders — #541
+        run: ./scripts/test/test-chart-clock-guard.sh
+
       - name: Validate rendered chart manifests
         run: ./scripts/verify-chart-schema.sh
 

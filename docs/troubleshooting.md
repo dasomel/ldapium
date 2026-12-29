@@ -36,6 +36,11 @@ a patch against one cause of #545 ([what it does not cover](changes/issue-545/CH
 it must be on every node, repairs nothing that is already lost, and does not address #536.
 Restart such a cluster the same way; the upgrade to it still runs unpatched nodes.
 
+Deleted or renamed entries can rarely come back **without any restart** too, when many entries
+are changed, renamed and deleted on several nodes at once (#536; seen in 1 of 4 runs on a loaded
+test machine). Send bulk deletes and renames to one node, let the others catch up before the next
+bulk change, and [compare the nodes](#compare-the-nodes) afterwards.
+
 - **Before a restart:** go to [Restarting safely](#restarting-safely).
 - **Nodes already differ, or may differ:** stop writes, copy your backups somewhere the backup
   retention cannot delete them, then [compare the nodes](#compare-the-nodes) and
@@ -503,7 +508,9 @@ Image behaviour: [image/README.md#replication](../image/README.md#replication).
 
 - Cause: two providers hold a different number of entries under the main suffix although their
   `contextCSN` values match, so replication considers them in step and will not repair it
-  (#524, #536, #545). Entries are missing on one, or deleted entries came back on one.
+  (#524, #536, #545). Entries are missing on one, or deleted entries came back on one. #536 can
+  also happen without a restart, under heavy concurrent writes: after bulk deletes or renames (on
+  one node, one batch at a time) compare the nodes.
 - Check: stop writes first, then [compare the nodes](#compare-the-nodes). The counts are
   `openldap_mdb_entries{context="<base DN>"}` per pod; they say which pod differs, not which
   copy is right.
@@ -765,7 +772,9 @@ clock that was ahead was corrected, or a virtual machine was resumed or restored
 
 - Cause: change numbers are made from the clock. While a node holds a `contextCSN` that is
   ahead of its own clock, other nodes can take its new writes for old ones
-  ([#541](https://github.com/dasomel/ldapium/issues/541), open).
+  ([#541](https://github.com/dasomel/ldapium/issues/541), open). Images after 0.4.1 refuse most
+  such writes instead ([below](#writes-are-refused-with-busy-51)); the steps here still apply to
+  older images, to a guard that is off and to losses that already happened.
 - Symptoms: writes accepted by one node are missing on others, although `contextCSN` is equal
   everywhere and the write succeeded. After a restart they can be gone from that node too.
 - Do: stop writes, also the logins that write ([Restarting safely](#restarting-safely)).
@@ -777,8 +786,8 @@ clock that was ahead was corrected, or a virtual machine was resumed or restored
   an hour.
 - Allow writes again only when all of this is true: every clock is in sync, real time has passed
   the newest `contextCSN` of every node (read it with `ldapsearch ... -b <root DN> -s base
-  contextCSN`; it is UTC, compare with `date -u`), and a new comparison after the repair ends
-  with `OK` (script) or `0 differences`. That does not show entries that are lost on all nodes:
+  contextCSN`; it is UTC, compare with `date -u`), and a new comparison, made after any repair,
+  ends with `OK` (script) or `0 differences`. That does not show entries that are lost on all nodes:
   check your application or audit log and
   [restore them](#restore-an-entry-that-all-nodes-lost).
 - Do not: restart or rebuild nodes before the comparison (a restart can delete the entries from
@@ -798,6 +807,90 @@ clock that was ahead was corrected, or a virtual machine was resumed or restored
   standalone servers (not affected); and pods of an older image (no metric).
 - While a pod's exporter cannot read its server it keeps the last value: a problem that starts
   then is not seen, and an alert can stay on after the clock has caught up.
+
+### Writes are refused with busy (51)
+
+**A write gets result 51 with `the clock of this server is behind ...`**, or the UI/API answers
+503 `directory_busy`. This is the clock guard of images after 0.4.1
+([what it refuses](../image/README.md#writes-are-refused-while-the-clock-is-behind)). Nothing was
+changed. (`slapd` can answer 51 for other reasons too; the guard's answers carry this text and a
+`clock guard:` line in the server log.)
+
+- Why: this node's clock is behind its own newest change (every write is refused), or behind the
+  last change of this entry (modify and rename of it are refused). The other nodes would have
+  ignored the write. Usual causes: a clock was set back, a fast clock was corrected, a peer's
+  clock is ahead.
+- Check the clock of **every** node and correct the wrong one by slewing. Then read the number
+  in the way and compare it with `date -u` (both are UTC):
+  `ldapsearch ... -b <root DN> -s base contextCSN`, or `-b <entry DN> -s base entryCSN`.
+  `contextCSN` has one value per serverID. For "behind its own newest change" read this node's
+  own value: the third field is the serverID in three hex digits (`#001#`, serverID 10 is
+  `#00a#`).
+- How long: until real time has passed that number, so as long as the clock was ahead. The log
+  line says `can be written in S s`. Then repeat the write; nothing has to be restarted.
+- Meanwhile, a node that is not behind its own newest change takes adds and deletes. Modify and
+  rename of the affected entries are refused on every node that is behind their last change.
+- A scheduled or manual backup can succeed while the write of its status record is refused; the
+  job then logs `WARNING: could not record backup status`.
+- Locked accounts: an entry that cannot be modified cannot be unlocked by an administrator
+  either, until then. One wrong password while a node's clock is ahead is enough: after the
+  correction that node refuses all writes until time has caught up.
+- **Emergency switch**: `LDAP_REPLICATION_CLOCK_GUARD=false` (chart: `replication.clockGuard=false`)
+  accepts the writes again. **Price: they can be lost on the other nodes without any error.**
+  Applying it restarts nodes, and a restart can delete entries that only one node has. So stop
+  other writes, [compare the nodes](#compare-the-nodes) and [repair](#repair) any difference
+  first. In the chart, changing the value restarts **all** pods, one after another. What you
+  write with the guard off, an unlock for example, can stay on that node only: check it on every
+  node. Turn the guard on again as soon as the clocks are right, and compare again.
+- Not covered by the guard: see the
+  [list](../image/README.md#writes-are-refused-while-the-clock-is-behind). No refusal does not
+  prove that nothing was lost.
+
+#### A clock was ahead by days
+
+Waiting is then not practical. The way out is to reload the database from one node without the
+change numbers. **Tested only on Docker, not on Kubernetes; there are no Kubernetes steps here.**
+Tested on local Docker with the image of this change: three nodes, one 400 days ahead that had
+written and was then corrected, 3 runs. The comparison of step 1, the step 3 block taken from
+this page, new volumes for the other two nodes: contents and `entryUUID`s as before (change
+numbers are new), and writes were accepted on every node as soon as all three answered and were
+then on all nodes. The stops of the block (second run, empty database, damaged one) were run once
+each on one node. This is a small directory (about 20 entries), not a production size.
+
+1. Stop writes. [Compare the nodes](#compare-the-nodes), [repair](#repair) what you can and take
+   a backup. **Only what node 1 holds survives.**
+2. Correct all clocks, then stop all nodes.
+3. Reload node 1. Set the first line to node 1's data and configuration volumes and the image it
+   runs. The server is not started, and the LDIF files, which contain password hashes, go away
+   with the container.
+
+   ```bash
+   DATA=<data volume> CFG=<config volume> IMAGE=<image>
+   docker run --rm -i --network none --entrypoint bash \
+     -v "$DATA":/var/lib/openldap/data -v "$CFG":/etc/openldap/slapd.d "$IMAGE" -s <<'EOF'
+   set -euo pipefail; umask 077
+   F=/etc/openldap/slapd.d; D=/var/lib/openldap/data/mdb
+   [ ! -e $D/before-541 ] || { echo "STOP: $D/before-541 exists, this has run before"; exit 1; }
+   slapcat -n 1 -F $F -o ldif-wrap=no > /tmp/all.ldif
+   grep -q '^dn:' /tmp/all.ldif || { echo "STOP: the dump has no entries, nothing was changed"; exit 1; }
+   grep -vE '^(entryCSN|contextCSN):' /tmp/all.ldif > /tmp/clean.ldif
+   n=$(grep -c '^dn:' /tmp/clean.ldif)
+   mkdir $D/before-541
+   mv $D/data.mdb $D/lock.mdb $D/before-541/
+   slapadd -n 1 -q -w -S 1 -F $F -l /tmp/clean.ldif
+   m=$(slapcat -n 1 -F $F -o ldif-wrap=no | grep -c '^dn:')
+   [ "$m" = "$n" ] || { echo "STOP: $m of $n entries loaded"; exit 1; }
+   echo "OK: $n entries"
+   EOF
+   ```
+
+4. Go on only if the last line is `OK: ...`. Otherwise keep the other nodes' volumes; the
+   original database is in `mdb/before-541/` on node 1 if that directory exists (move `data.mdb`
+   and `lock.mdb` back before node 1 is started).
+5. Delete the data and configuration volumes of the other nodes.
+6. Start node 1, then the other nodes, which copy from it
+   ([adding empty nodes](#adding-empty-nodes-to-a-node-that-has-data)). Compare the nodes. Remove
+   `mdb/before-541/` once you no longer need it; it contains password hashes.
 
 ### Replication check CronJob and `LDAPiumReplicationCheckFailed`
 
@@ -1038,6 +1131,7 @@ the `requestId` up in the UI log for the cause. The full code table is in
 | 412 `revision_conflict` | The entry's `entryCSN` changed since it was read. Failed binds (ppolicy failure records) and, with lastbind on, every bind also change it | Re-read and retry with the new `etag`. A high rate of `ldapium_ui_api_errors_total{code="revision_conflict"}` points at bookkeeping writes. |
 | 422 `idempotency_unsupported` | `Idempotency-Key` sent to a server with idempotency off, including a chart with `ui.idempotency.enabled=true` but `ui.replicaCount` above 1 (it then renders off and `NOTES.txt` warns) | Run one UI replica, or stop sending the key. |
 | 409 `idempotency_outcome_unknown` | The first attempt's result is unknown, or the fingerprint key file was lost | Read the resource to see what happened. |
+| 503 `directory_busy` | The directory answered busy (51) and changed nothing, usually the clock guard | [Writes are refused with busy (51)](#writes-are-refused-with-busy-51). |
 | 503 `idempotency_capacity` | Store full (10,000 records, 1,000 per identity) | Retry after `Retry-After`. |
 | 422 `size_limit_exceeded` on cursor lists | A non-root identity hit `LDAP_SIZE_LIMIT` (default 10000), which caps the whole paged search | Narrow with `q`, call as the admin DN, or set `LDAP_PAGED_TOTAL_LIMIT` (`ldap.limits.pagedTotal`). |
 | 500 `internal` on cursor lists | The identity cannot read `entryUUID` on some listed entry; the log says `entryUUID of "<dn>" is not readable by this identity` | Grant `read` on `entryUUID` (and `entryCSN` for item ETags). |

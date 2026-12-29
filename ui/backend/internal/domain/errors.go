@@ -16,6 +16,10 @@ var (
 	// isn't "already exists" -- e.g. moving a non-leaf entry, which
 	// OpenLDAP rejects until its children are moved or removed first.
 	ErrConflict = errors.New("operation conflicts with current directory state")
+	// ErrDirectoryBusy: the server answered busy (51) and did not carry out the
+	// request. The image's clock guard answers writes this way while a node's
+	// clock is behind (#541), so it is retryable but may stay for a long time.
+	ErrDirectoryBusy = errors.New("directory server busy")
 )
 
 // ErrCurrentPasswordRejected: a Password Modify that carried an old password

@@ -966,6 +966,21 @@ if [ "$LDAP_REPLICATION_ENABLED" = "true" ] || [ "$LDAP_REPLICATION_ENABLED" = "
   require_bool LDAP_REPLICATION_SESSIONLOG_PEER_CHECK
   LDAP_REPLICATION_SESSIONLOG_WAIT="${LDAP_REPLICATION_SESSIONLOG_WAIT:-60}"
   require_number LDAP_REPLICATION_SESSIONLOG_WAIT
+
+  # D541-1 (#541): while this node's clock is behind its own newest change, or behind the
+  # last change of an entry, its writes would be lost on the other nodes. slapd answers them
+  # with busy (51) (patches/openldap-2.6.16-clock-guard.patch reads this variable). Cost: after
+  # a clock was an hour ahead, the node refuses writes for about an hour. Escape hatch: false
+  # accepts them again, and with them the loss.
+  LDAP_REPLICATION_CLOCK_GUARD="${LDAP_REPLICATION_CLOCK_GUARD:-true}"
+  require_bool LDAP_REPLICATION_CLOCK_GUARD
+  if flag_on "$LDAP_REPLICATION_CLOCK_GUARD"; then
+    LDAP_REPLICATION_CLOCK_GUARD=true
+  else
+    LDAP_REPLICATION_CLOCK_GUARD=false
+    log "WARNING: LDAP_REPLICATION_CLOCK_GUARD=false: a write made while this node's clock is behind is acknowledged but can be LOST on the other nodes (issue #541). Turn the guard on again as soon as the clocks are right"
+  fi
+  export LDAP_REPLICATION_CLOCK_GUARD
 fi
 
 mkdir -p "$RUN_DIR"
