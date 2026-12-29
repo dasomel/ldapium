@@ -429,6 +429,13 @@ installed at `/usr/share/doc/openldap/patches/`.
   the overlays' work when a transaction is rolled back.
   `scripts/test/test-transactions-refused.sh` fails on an image built with
   `--build-arg APPLY_NO_TRANSACTIONS_PATCH=false`.
+- `openldap-2.6.16-refresh-paused.patch` (#566): a consumer that had waited for another
+  consumer's refresh stayed marked as paused when it later got its turn by itself, was then
+  started a second time, and slapd ended with SIGSEGV (exit 139). The mark is now cleared
+  when the consumer gets the turn, and a task is stopped only if it is running. It changes
+  nothing on disk or on the wire. Rebase it on the next OpenLDAP bump, or drop it once the
+  compiled release clears the mark itself. `scripts/test/test-refresh-crash.sh` fails on an
+  image built with `--build-arg APPLY_REFRESH_PAUSED_PATCH=false`.
 - `openldap-2.6.16-clock-guard.patch` (#541): see
   [Writes are refused while the clock is behind](#writes-are-refused-while-the-clock-is-behind).
   It changes no format on disk, is for this image only (not proposed to OpenLDAP) and needs to

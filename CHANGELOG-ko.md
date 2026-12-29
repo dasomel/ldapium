@@ -26,6 +26,12 @@ English | **한국어**
 
 ### 수정
 
+- multi-provider 노드에서 다른 consumer의 refresh를 기다린 적이 있는 복제 consumer가 나중에 두 번
+  시작되면 slapd가 SIGSEGV(exit 139)로 비정상 종료할 수 있었습니다. 이미지에
+  `image/patches/openldap-2.6.16-refresh-paused.patch`를 추가로 적용합니다. 새 이미지가 필요합니다.
+  재현은 스크립트로 만든 peer와 재시도 1초 설정에서 했고, 실제 slapd peer로는 재현하지 못했습니다
+  ([#566](https://github.com/dasomel/ldapium/issues/566),
+  [대응](docs/troubleshooting.md#replication)).
 - 새 클러스터에서 serverID 1 노드가 `contextCSN`을 저장하기 전까지는 metrics exporter에 이 노드의
   `openldap_monitor_replication`과 `openldap_replication_delta`가 없어 복제 알림이 평가할 값이
   없었습니다. 이제 이미지의 exporter는 값으로 필터링하지 않고 읽습니다(두 번째 패치). 새 이미지가
@@ -39,7 +45,7 @@ English | **한국어**
   쓰기가 이제 결과 51(busy)을 받고 아무것도 바뀌지 않습니다. 시계가 앞섰던 시간만큼 계속될 수 있습니다.
   한 시간 앞섰다면 약 한 시간이며, 그동안 해당 항목의 잠긴 계정은 그 노드에서 잠금을 풀 수 없습니다.
   `LDAP_REPLICATION_CLOCK_GUARD=false`(차트 `replication.clockGuard`)면 유실을 포함한 이전 동작으로
-  돌아갑니다. 이미지에는 다섯 번째 패치 `image/patches/openldap-2.6.16-clock-guard.patch`가 포함됩니다.
+  돌아갑니다. 이미지에는 패치 `image/patches/openldap-2.6.16-clock-guard.patch`가 포함됩니다.
   문제를 완화할 뿐 끝내지는 않습니다. 이전 이미지 노드, 오프라인 도구, 아직 받지 못한 변경, 비정상 종료 후 peer 없이
   쓰는 노드는 막지 못합니다. 단독 서버는 영향이 없습니다([대응](docs/troubleshooting.md#writes-are-refused-with-busy-51)).
 - UI와 API는 busy 상태의 디렉터리에 500 대신 503 `directory_busy`(재시도 가능)로 응답합니다.
@@ -73,6 +79,9 @@ English | **한국어**
   ([안내](https://github.com/dasomel/ldapium/blob/v0.4.1/docs/upgrading.md#replication-session-log-524)).
 - 시작 중인 slapd를 멈추면 비정상 종료할 수 있습니다. 알려진 데이터 손실은 없습니다
   ([#554](https://github.com/dasomel/ldapium/issues/554)).
+- multi-provider 노드가 peer들이 다시 연결하는 동안 exit code 139로 비정상 종료할 수 있습니다.
+  Kubernetes가 다시 시작합니다. 릴리스 뒤에 발견했고 다음 릴리스에서 고칩니다
+  ([#566](https://github.com/dasomel/ldapium/issues/566)).
 - 다중 제공자 클러스터(이전 릴리스에도 해당):
   - 어느 노드든 시계가 뒤로 가면(앞서 있던 시계를 교정한 경우 포함) 이후 쓰기가 다른 노드에서 빠질 수
     있고 `contextCSN`은 같게 보이며, 재시작하면 쓰기를 받은 노드에서도 삭제될 수 있습니다

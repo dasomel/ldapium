@@ -1,0 +1,39 @@
+slapd ended with SIGSEGV in ldap_pvt_runqueue_stoptask, called from
+start_refresh(): ldapium issue #566.
+
+What: a consumer that has to wait for another consumer's refresh is marked
+(si_paused). When it later gets its turn by itself, the mark stayed. The next
+consumer to finish then started it a second time, and when one of the two runs
+ended, the other removed a task that was no longer in the run list.
+
+Fix: start_refresh() clears the mark when the consumer gets its turn (the
+cause), and stops the task only if it is running, as the other callers of
+ldap_pvt_runqueue_stoptask() in this file do.
+
+Stores nothing and changes no format or protocol. For this image only, not for
+OpenLDAP upstream.
+
+Remove when: the OpenLDAP release compiled here clears si_paused when a
+consumer takes the refresh turn itself; check that
+scripts/test/test-refresh-crash.sh passes without this patch.
+
+--- a/servers/slapd/syncrepl.c
++++ b/servers/slapd/syncrepl.c
+@@ -512,7 +512,8 @@
+ 		struct re_s* rtask = si->si_re;
+ 
+ 		ldap_pvt_thread_mutex_lock( &slapd_rq.rq_mutex );
+-		ldap_pvt_runqueue_stoptask( &slapd_rq, rtask );
++		if ( ldap_pvt_runqueue_isrunning( &slapd_rq, rtask ) )
++			ldap_pvt_runqueue_stoptask( &slapd_rq, rtask );
+ 		ldap_pvt_thread_mutex_unlock( &slapd_rq.rq_mutex );
+ 
+ 		si->si_paused = 1;
+@@ -523,6 +524,7 @@
+ 		return SYNC_BUSY;
+ 	}
+ 	si->si_cookieState->cs_refreshing = si;
++	si->si_paused = 0;
+ 	ldap_pvt_thread_mutex_unlock( &si->si_cookieState->cs_refresh_mutex );
+ 
+ 	return LDAP_SUCCESS;

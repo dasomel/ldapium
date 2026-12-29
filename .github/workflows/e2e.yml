@@ -128,6 +128,10 @@ jobs:
         timeout-minutes: 10
         run: ./scripts/test/test-transactions-refused.sh ldapium:e2e
 
+      - name: A consumer that waited for its refresh turn does not crash slapd — #566
+        timeout-minutes: 10
+        run: ./scripts/test/test-refresh-crash.sh ldapium:e2e
+
       - name: A write that other nodes would ignore because of the clock is refused — #541
         timeout-minutes: 15
         run: ./scripts/test/test-clock-guard.sh ldapium:e2e
@@ -149,6 +153,12 @@ jobs:
           # ends a hanging cell and prints its nodes before the step limit (#566)
           SUITE_DEADLINE: "1560"
         run: ./scripts/test/test-first-sync.sh ldapium:e2e
+
+      # slapd's image has no debugger. The kernel's line names the faulting address and the
+      # binary or library, which addr2line resolves against the same image (#566).
+      - name: Kernel messages about crashed processes
+        if: failure()
+        run: sudo dmesg | grep -iE 'segfault|general protection|slapd' | tail -20 || true
 
       - name: Returning provider loses no change (2 and 3 providers) — #524
         run: ./scripts/test/test-replication-sessionlog-loss.sh ldapium:e2e
