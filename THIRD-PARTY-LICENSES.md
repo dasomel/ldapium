@@ -10,7 +10,7 @@ is meant to be deployable commercially without obligations beyond attribution.
 
 ## Bundled in the server image
 
-The image compiles OpenLDAP from the upstream source release plus five carried
+The image compiles OpenLDAP from the upstream source release plus six carried
 patches (image/patches/, also in the image at
 /usr/share/doc/openldap/patches/), so the binaries are modified. See [NOTICE](NOTICE) and
 [docs/OPENLDAP-PUBLIC-LICENSE-2.8.txt](docs/OPENLDAP-PUBLIC-LICENSE-2.8.txt).
